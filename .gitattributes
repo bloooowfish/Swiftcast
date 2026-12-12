@@ -1,0 +1,5 @@
+# Keep LF in every checkout (local Windows and CI) so build.ps1's source_hash is identical everywhere.
+* text=auto eol=lf
+
+*.ico binary
+*.png binary
