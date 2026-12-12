@@ -46,3 +46,16 @@
 - 오프라인 전체 검증 실행: `.\run_offline_tests.ps1`
 
 각 최적화의 원본 코드 비효율과 실제 코드/SIMD 기반 개선 원리는 기술 상세 문서([한국어](docs/DEVELOPMENT.ko.md) | [English](docs/DEVELOPMENT.md))를 참고하세요.
+
+## 크레딧
+
+개발 과정에서 아래 프로젝트를 참고했습니다. 두 프로젝트의 코드는 Swiftcast에 포함되어 있지 않습니다.
+
+- [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs): 게임 클라이언트 구조체와 함수 이름 분석 자료
+- [Dalamud](https://github.com/goatcorp/Dalamud): 후킹 방식과 플러그인 호환성 검토
+
+## 고지
+
+Swiftcast는 비공식 서드파티 도구이며 Square Enix Holdings Co., Ltd. 또는 Square Enix Co., Ltd.와 제휴, 보증, 후원, 승인 관계가 없습니다.
+
+FINAL FANTASY는 Square Enix Holdings Co., Ltd.의 등록 상표입니다. FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.

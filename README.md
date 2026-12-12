@@ -46,3 +46,16 @@ Close the game and delete `version.dll` and `swiftcast.ini` (and optionally `swi
 - Offline verification suite: `.\run_offline_tests.ps1`
 
 For code-level details on each optimization and its stock counterpart, see the Technical Reference ([English](docs/DEVELOPMENT.md) | [한국어](docs/DEVELOPMENT.ko.md)).
+
+## Credits
+
+The following projects were used as references during development. No code from either project is included in Swiftcast.
+
+- [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs): research on game client structures and function names
+- [Dalamud](https://github.com/goatcorp/Dalamud): hooking conventions and plugin compatibility
+
+## Disclaimer
+
+Swiftcast is an unofficial third-party tool. It is not affiliated with, endorsed, sponsored, or approved by Square Enix Holdings Co., Ltd. or Square Enix Co., Ltd.
+
+FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.
