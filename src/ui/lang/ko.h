@@ -85,7 +85,7 @@ static constexpr LangStrings kLangKo = {
     .aboutDisclaimer        = L"비공식 팬메이드 도구이며, SQUARE ENIX CO., LTD.와 어떠한 관계도 없습니다.",
     .aboutTrademark         = L"FINAL FANTASY는 Square Enix Holdings Co., Ltd.의 등록 상표입니다.",
     .aboutCopyright         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.",
-    .btnProject             = L"프로젝트 페이지",
+    .btnGitHub              = L"GitHub",
 
     // 하단 푸터 및 안내 메시지
     .btnClose               = L"닫기",

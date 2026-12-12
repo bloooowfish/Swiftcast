@@ -466,7 +466,7 @@ static void paint(HWND h, HDC dstDC)
             text(g_gx.btn, at[i], B.l, B.t, B.r, B.b, warnBtn ? g_th.bad : g_th.text);
         }
 
-        // about card: non-affiliation notice + trademark / copyright lines + project page button
+        // about card: non-affiliation notice + trademark / copyright lines + GitHub button
         const RectF4& Ab = g_aboutCard;
         fill_rr(Ab, 8, g_th.card);
         stroke_rr(Ab, 8, g_th.stroke);
@@ -477,7 +477,7 @@ static void paint(HWND h, HDC dstDC)
             fill_rr(W, 6, hit_is(id) ? g_th.cardHover : g_th.tabBg);
             stroke_rr(W, 6, g_th.stroke);
             if (g_focus == id) focus_ring(W, 6);
-            text(g_gx.btn, S().btnProject, W.l, W.t, W.r, W.b, g_th.text);
+            text(g_gx.btn, S().btnGitHub, W.l, W.t, W.r, W.b, g_th.text);
         }
         text(g_gx.body, S().aboutDisclaimer, Ab.l + 16.0f, Ab.t + 42.0f, Ab.r - 16.0f, Ab.t + 60.0f, g_th.text2);
         text(g_gx.sm, S().aboutTrademark, Ab.l + 16.0f, Ab.t + 62.0f, Ab.r - 16.0f, Ab.t + 78.0f, g_th.text3);

@@ -372,7 +372,7 @@ static void layout()
     g_btnR[B_COPY]  = {g_btnR[B_LOG].r + 8.0f,  abY, g_btnR[B_LOG].r + 144.0f, abY + 32.0f};
     g_btnR[B_RESET] = {g_btnR[B_COPY].r + 8.0f, abY, g_btnR[B_COPY].r + 130.0f, abY + 32.0f};
     g_aboutCard  = {kPad, 418.0f, g_curW - kPad, 522.0f};
-    g_btnR[B_WEB]   = {g_aboutCard.r - 16.0f - 128.0f, g_aboutCard.t + 10.0f, g_aboutCard.r - 16.0f, g_aboutCard.t + 38.0f};
+    g_btnR[B_WEB]   = {g_aboutCard.r - 16.0f - 88.0f, g_aboutCard.t + 10.0f, g_aboutCard.r - 16.0f, g_aboutCard.t + 38.0f};
 
     // footer (status message left + single Close button right)
     const float by = g_curH - 18.0f - 32.0f;

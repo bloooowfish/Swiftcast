@@ -85,7 +85,7 @@ static constexpr LangStrings kLangEn = {
     .aboutDisclaimer        = L"Unofficial fan-made tool, not affiliated with SQUARE ENIX CO., LTD.",
     .aboutTrademark         = L"FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd.",
     .aboutCopyright         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.",
-    .btnProject             = L"Project Page",
+    .btnGitHub              = L"GitHub",
 
     // Footer & status messages
     .btnClose               = L"Close",
