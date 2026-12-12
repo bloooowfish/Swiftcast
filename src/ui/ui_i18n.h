@@ -109,8 +109,8 @@ struct LangStrings {
     const wchar_t* infoTrayHint;
     const wchar_t* aboutTitle;
     const wchar_t* aboutDisclaimer;
-    const wchar_t* aboutCredits;
     const wchar_t* aboutTrademark;
+    const wchar_t* aboutCopyright;
     const wchar_t* btnProject;
 
     const wchar_t* btnClose;
@@ -148,7 +148,7 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.statusTitle && l.verVerifyFmt && l.optAttMisFmt && l.optAttFmt && l.optMisFmt && l.optActiveFmt
         && l.lblVersion && l.lblOptimization && l.lblLatency && l.lblLanguage && l.langAuto
         && l.troubleTitle && l.troubleDesc && l.btnOpenLogs && l.btnCopyDiag && l.btnResetDefaults && l.btnResetConfirm && l.infoTrayHint
-        && l.aboutTitle && l.aboutDisclaimer && l.aboutCredits && l.aboutTrademark && l.btnProject
+        && l.aboutTitle && l.aboutDisclaimer && l.aboutTrademark && l.aboutCopyright && l.btnProject
         && l.btnClose && l.msgAutoSaveFail && l.msgMasterOn && l.msgMasterOff && l.msgTileOn && l.msgTileOff
         && l.msgNextLaunch && l.msgLatencySaved && l.msgLangSaved && l.msgCopied && l.msgCopyFail
         && l.msgReset && l.msgResetArm && l.msgAllOn && l.msgAllOff && l.msgSaved;

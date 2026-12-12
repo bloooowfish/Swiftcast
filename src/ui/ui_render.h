@@ -466,7 +466,7 @@ static void paint(HWND h, HDC dstDC)
             text(g_gx.btn, at[i], B.l, B.t, B.r, B.b, warnBtn ? g_th.bad : g_th.text);
         }
 
-        // about card: disclaimer, credits, trademark + project page button
+        // about card: non-affiliation notice + trademark / copyright lines + project page button
         const RectF4& Ab = g_aboutCard;
         fill_rr(Ab, 8, g_th.card);
         stroke_rr(Ab, 8, g_th.stroke);
@@ -480,8 +480,8 @@ static void paint(HWND h, HDC dstDC)
             text(g_gx.btn, S().btnProject, W.l, W.t, W.r, W.b, g_th.text);
         }
         text(g_gx.body, S().aboutDisclaimer, Ab.l + 16.0f, Ab.t + 42.0f, Ab.r - 16.0f, Ab.t + 60.0f, g_th.text2);
-        text(g_gx.body, S().aboutCredits, Ab.l + 16.0f, Ab.t + 60.0f, Ab.r - 16.0f, Ab.t + 78.0f, g_th.text2);
-        text(g_gx.sm, S().aboutTrademark, Ab.l + 16.0f, Ab.t + 80.0f, Ab.r - 16.0f, Ab.t + 96.0f, g_th.text3);
+        text(g_gx.sm, S().aboutTrademark, Ab.l + 16.0f, Ab.t + 62.0f, Ab.r - 16.0f, Ab.t + 78.0f, g_th.text3);
+        text(g_gx.sm, S().aboutCopyright, Ab.l + 16.0f, Ab.t + 79.0f, Ab.r - 16.0f, Ab.t + 95.0f, g_th.text3);
 
         text(g_gx.sm, S().infoTrayHint,
              kPad + 2.0f, g_aboutCard.b + 6.0f, g_curW - kPad, g_aboutCard.b + 24.0f, g_th.text3);

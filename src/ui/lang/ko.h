@@ -82,9 +82,9 @@ static constexpr LangStrings kLangKo = {
     .btnResetConfirm        = L"복원 확인",
     .infoTrayHint           = L"트레이 아이콘을 숨겨도 최적화는 계속 유지됩니다.",
     .aboutTitle             = L"프로그램 정보",
-    .aboutDisclaimer        = L"비공식 서드파티 도구이며 Square Enix와 제휴 또는 보증 관계가 없습니다.",
-    .aboutCredits           = L"참고 프로젝트: FFXIVClientStructs, Dalamud",
-    .aboutTrademark         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD.",
+    .aboutDisclaimer        = L"비공식 팬메이드 도구이며, SQUARE ENIX CO., LTD.와 어떠한 관계도 없습니다.",
+    .aboutTrademark         = L"FINAL FANTASY는 Square Enix Holdings Co., Ltd.의 등록 상표입니다.",
+    .aboutCopyright         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.",
     .btnProject             = L"프로젝트 페이지",
 
     // 하단 푸터 및 안내 메시지

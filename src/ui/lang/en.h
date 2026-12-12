@@ -82,9 +82,9 @@ static constexpr LangStrings kLangEn = {
     .btnResetConfirm        = L"Confirm Reset",
     .infoTrayHint           = L"Optimizations keep running even if you hide the tray icon.",
     .aboutTitle             = L"About",
-    .aboutDisclaimer        = L"Unofficial third-party tool. Not affiliated with or endorsed by Square Enix.",
-    .aboutCredits           = L"Credits: FFXIVClientStructs, Dalamud",
-    .aboutTrademark         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD.",
+    .aboutDisclaimer        = L"Unofficial fan-made tool, not affiliated with SQUARE ENIX CO., LTD.",
+    .aboutTrademark         = L"FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd.",
+    .aboutCopyright         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.",
     .btnProject             = L"Project Page",
 
     // Footer & status messages
