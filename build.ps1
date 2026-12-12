@@ -29,12 +29,38 @@ if (-not $vsInst -and (Test-Path -LiteralPath $vswhere)) {
 $vcvars = $vcvarsCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if (-not $vcvars) { throw 'vcvars64.bat (Visual Studio C++ x64 build tools) not found.' }
 
-$clangCandidates = @(
+$clangCandidates = @()
+if ($vsInst) { $clangCandidates += (Join-Path $vsInst 'VC\Tools\Llvm\x64\bin\clang-cl.exe') }
+$clangCandidates += @(
     'C:\Program Files\LLVM\bin\clang-cl.exe',
     (Get-Command clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 )
-if ($vsInst) { $clangCandidates += (Join-Path $vsInst 'VC\Tools\Llvm\x64\bin\clang-cl.exe') }
-$clang = $clangCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+$seenClang = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$uniqueClangs = @()
+foreach ($c in $clangCandidates) {
+    if ($c -and (Test-Path -LiteralPath $c) -and $seenClang.Add($c)) {
+        $uniqueClangs += $c
+    }
+}
+$clang = $null
+$clangVer = [version]'0.0'
+$clangMajor = 0
+$clangVerLine = ''
+foreach ($c in $uniqueClangs) {
+    $line = (& $c --version | Select-Object -First 1)
+    if ($line -match 'clang version (\d+)\.(\d+)') {
+        $v = [version]"$($Matches[1]).$($Matches[2])"
+        if (-not $clang -or $v -gt $clangVer) {
+            $clang = $c
+            $clangVer = $v
+            $clangMajor = [int]$Matches[1]
+            $clangVerLine = $line.Trim()
+        }
+    } elseif (-not $clang) {
+        $clang = $c
+        $clangVerLine = if ($line) { $line.Trim() } else { 'unknown' }
+    }
+}
 if (-not $clang) { throw 'clang-cl.exe not found.' }
 
 cmd /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
@@ -63,6 +89,20 @@ Set-Content -LiteralPath "$out\source_hash.txt" -Encoding ASCII -Value $srcHash
 
 $common = @('/nologo', '/O2', '/MT', '/W3', '/std:c++20', '/Zi', '-msse4.2', '/clang:-ffp-contract=off',
             '-Wno-unused-function', "/FI$out\build_info.h")
+Write-Output "Toolchain: $vcvars | $clang ($clangVerLine)"
+if ($env:VCToolsInstallDir) {
+    $yvalsPath = Join-Path $env:VCToolsInstallDir 'include\yvals_core.h'
+    if (Test-Path -LiteralPath $yvalsPath) {
+        $yvalsText = Get-Content -Raw -LiteralPath $yvalsPath
+        if ($yvalsText -match '#\s*if\s+__clang_major__\s*<\s*(\d+)') {
+            $stlMinClang = [int]$Matches[1]
+            if ($clangMajor -gt 0 -and $clangMajor -lt $stlMinClang) {
+                $common += '/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'
+                Write-Output "Note: Clang $clangMajor < MSVC STL min Clang $stlMinClang; defining _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+            }
+        }
+    }
+}
 
 function Invoke-Native([string]$exe, [string[]]$argv) {
     & $exe @argv
