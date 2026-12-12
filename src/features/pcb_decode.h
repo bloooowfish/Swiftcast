@@ -21,7 +21,7 @@ static void* __cdecl pcb_memcpy_decode(void* dst, const void* src, size_t n)
 {
     memcpy(dst, src, n);
     const uint8_t* node = (const uint8_t*)src - 0x30;
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_pcbTestVisit) g_pcbTestVisit(node, dst);
 #endif
     if (kern::pcb_decode_fits(node)) {
@@ -39,7 +39,7 @@ static FStats g_vDec;
 static void pcb_decode_check(const uint8_t* node, const float* buf)
 {
     const long long idx = g_vDec.calls.fetch_add(1, std::memory_order_relaxed);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_pcbTestVisit) g_pcbTestVisit(node, buf);
 #endif
     if (!kern::pcb_decode_fits(node)) { g_vDec.fallbacks.fetch_add(1, std::memory_order_relaxed); return; }   // perf runs the original loop
@@ -47,7 +47,7 @@ static void pcb_decode_check(const uint8_t* node, const float* buf)
     uint16_t nc, nr; memcpy(&nc, node + 0x28, 2); memcpy(&nr, node + 0x2C, 2);
     alignas(16) float mine[768];
     kern::pcb_decode_leaf(mine, node, g_pcb65535);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if ((g_finTestCorrupt & 2) && nc) mine[3 * (size_t)nr + 3 * (size_t)(nc - 1) + 2] += 1.0f;
 #endif
     g_vDec.verified.fetch_add(1, std::memory_order_relaxed);

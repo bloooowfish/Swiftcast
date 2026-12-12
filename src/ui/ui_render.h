@@ -260,9 +260,9 @@ static void paint(HWND h, HDC dstDC)
     // header
     text(g_gx.title, L"Swiftcast", kPad, 16, kPad + 140, 50, g_th.text);
 #ifdef VERIFY_EQUIVALENCE
-    swprintf_s(b, L"v%hs (verify)", FFXIVOPT_VERSION);
+    swprintf_s(b, L"v%hs (verify)", SWIFTCAST_VERSION);
 #else
-    swprintf_s(b, L"v%hs", FFXIVOPT_VERSION);
+    swprintf_s(b, L"v%hs", SWIFTCAST_VERSION);
 #endif
     pill(kPad + text_w(g_gx.title, L"Swiftcast") + 10.0f, 22.0f, b, g_th.text2, g_gx.sm, false, 22.0f);
 
@@ -381,9 +381,9 @@ static void paint(HWND h, HDC dstDC)
 
         wchar_t v1[64], v2[96], v3[64];
 #ifdef VERIFY_EQUIVALENCE
-        swprintf_s(v1, S().verVerifyFmt, FFXIVOPT_VERSION);
+        swprintf_s(v1, S().verVerifyFmt, SWIFTCAST_VERSION);
 #else
-        swprintf_s(v1, L"%hs", FFXIVOPT_VERSION);
+        swprintf_s(v1, L"%hs", SWIFTCAST_VERSION);
 #endif
         if (bad && skipped) swprintf_s(v2, S().optAttMisFmt, on, inst, bad, skipped);
         else if (bad) swprintf_s(v2, S().optAttFmt, on, inst, bad);

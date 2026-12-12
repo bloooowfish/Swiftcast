@@ -6,5 +6,5 @@ EXPORTS
     DllRegisterServer=Proxy_DllRegisterServer PRIVATE
     DllUnregisterServer=Proxy_DllUnregisterServer PRIVATE
     GetdfDIJoystick=Proxy_GetdfDIJoystick
-    ffxivopt_get_status
-    ffxivopt_set_feature
+    swiftcast_get_status
+    swiftcast_set_feature

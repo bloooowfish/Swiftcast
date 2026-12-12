@@ -1,10 +1,10 @@
 // core/config_log.h - build macros, Config, INI loading, thread-safe logging, CPUID helpers, and shared VERIFY stats.
 #pragma once
 
-#ifndef FFXIVOPT_VERSION
-#define FFXIVOPT_VERSION "0.8.0" // x-release-please-version
+#ifndef SWIFTCAST_VERSION
+#define SWIFTCAST_VERSION "0.8.0" // x-release-please-version
 #endif
-#ifdef FFXIVOPT_PROXY_VERSION
+#ifdef SWIFTCAST_PROXY_VERSION
 #define PROXY_DLL_NAME "version"
 #else
 #define PROXY_DLL_NAME "dinput8"
@@ -20,15 +20,15 @@
 
 #include "feature_list.h"
 
-// Runtime features (generated from FFXIVOPT_FEATURES in core/feature_list.h).
-#define FFXIVOPT_FEAT_ENUM(E, ...) E,
-enum Feat { FFXIVOPT_FEATURES(FFXIVOPT_FEAT_ENUM) F_COUNT };
-#undef FFXIVOPT_FEAT_ENUM
+// Runtime features (generated from SWIFTCAST_FEATURES in core/feature_list.h).
+#define SWIFTCAST_FEAT_ENUM(E, ...) E,
+enum Feat { SWIFTCAST_FEATURES(SWIFTCAST_FEAT_ENUM) F_COUNT };
+#undef SWIFTCAST_FEAT_ENUM
 
 struct FeatInfo { const char* key; aob::Target target, depTarget; uint8_t iniOnVal, uiCol, uiOrder; };
-#define FFXIVOPT_FEAT_INFO(E, fld, key, tgt, dep, iniOn, col, ord, ops) {key, aob::tgt, aob::dep, iniOn, col, ord},
-static const FeatInfo kFeat[F_COUNT] = { FFXIVOPT_FEATURES(FFXIVOPT_FEAT_INFO) };
-#undef FFXIVOPT_FEAT_INFO
+#define SWIFTCAST_FEAT_INFO(E, fld, key, tgt, dep, iniOn, col, ord, ops) {key, aob::tgt, aob::dep, iniOn, col, ord},
+static const FeatInfo kFeat[F_COUNT] = { SWIFTCAST_FEATURES(SWIFTCAST_FEAT_INFO) };
+#undef SWIFTCAST_FEAT_INFO
 
 struct CpuCaps { bool ssse3, sse41, avx, avx2; };
 
@@ -41,9 +41,9 @@ struct Config {
     union {
         int feat[F_COUNT];
         struct {
-#define FFXIVOPT_CFG_FIELD(E, fld, ...) int fld;
-            FFXIVOPT_FEATURES(FFXIVOPT_CFG_FIELD)
-#undef FFXIVOPT_CFG_FIELD
+#define SWIFTCAST_CFG_FIELD(E, fld, ...) int fld;
+            SWIFTCAST_FEATURES(SWIFTCAST_CFG_FIELD)
+#undef SWIFTCAST_CFG_FIELD
         };
     };
     int occlAvx, ptDist, ptLines, pcbSkipZero;
@@ -54,9 +54,9 @@ struct Config {
     int verifyLogMax;
 };
 struct ConfigFeatMirror {
-#define FFXIVOPT_CFG_FIELD(E, fld, ...) int fld;
-    FFXIVOPT_FEATURES(FFXIVOPT_CFG_FIELD)
-#undef FFXIVOPT_CFG_FIELD
+#define SWIFTCAST_CFG_FIELD(E, fld, ...) int fld;
+    SWIFTCAST_FEATURES(SWIFTCAST_CFG_FIELD)
+#undef SWIFTCAST_CFG_FIELD
 };
 static_assert(sizeof(ConfigFeatMirror) == F_COUNT * sizeof(int), "feat union field count mismatch");
 static_assert(sizeof(Config::feat) == sizeof(ConfigFeatMirror), "feat union size mismatch");

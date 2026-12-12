@@ -3,9 +3,9 @@
 // ------------------------------------------------------------------------------------------------
 // AOB resolution binding -> every feature's HookDef / RangeDef / SiteDef + status JSON
 // ------------------------------------------------------------------------------------------------
-#define FFXIVOPT_FEATURE_OP(E, fld, key, tgt, dep, iniOn, col, ord, ops) ops,
-static const FeatureOps kFeatureOps[F_COUNT] = { FFXIVOPT_FEATURES(FFXIVOPT_FEATURE_OP) };
-#undef FFXIVOPT_FEATURE_OP
+#define SWIFTCAST_FEATURE_OP(E, fld, key, tgt, dep, iniOn, col, ord, ops) ops,
+static const FeatureOps kFeatureOps[F_COUNT] = { SWIFTCAST_FEATURES(SWIFTCAST_FEATURE_OP) };
+#undef SWIFTCAST_FEATURE_OP
 static const FeatureOps* feature_ops(int f) { return (f >= 0 && f < F_COUNT) ? &kFeatureOps[f] : nullptr; }
 
 static int resolve_image(uint8_t* base)
@@ -54,7 +54,7 @@ static int status_json(char* out, int cap)
     const aob::Result& r = g_res;
     int o = snprintf(out, cap, "{\"version\": \"%s\", \"build\": \"%s\", \"source_hash\": \"%s\", \"exe\": \"%s\", \"time_date_stamp\": \"0x%08X\", "
                      "\"size_of_image\": \"0x%X\", \"scan_ms\": %.2f, \"resolved\": %d, \"targets\": [",
-                     FFXIVOPT_VERSION, BUILD_KIND, SOURCE_HASH, exe_kind(r.im.timeDateStamp, r.im.sizeOfImage), r.im.timeDateStamp, r.im.sizeOfImage,
+                     SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, exe_kind(r.im.timeDateStamp, r.im.sizeOfImage), r.im.timeDateStamp, r.im.sizeOfImage,
                      r.scanMs, r.resolved());
     for (int t = 0; t < aob::T_COUNT && o < cap; ++t) {
         char w[200]; json_esc(w, sizeof(w), r.why[t]);

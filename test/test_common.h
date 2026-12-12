@@ -1,4 +1,4 @@
-// test_common.h - shared by the offline self-tests that include ffxivopt.cpp: which exe to map, resolver, statics.
+// test_common.h - shared by the offline self-tests that include swiftcast.cpp: which exe to map, resolver, statics.
 // The exe is mapped with LoadLibraryExW(DONT_RESOLVE_DLL_REFERENCES): the loader opens the file for reading and maps
 // it as an image section. Hooks / primed statics written by a test land in copy-on-write pages of this process only;
 // the file is never opened for writing.

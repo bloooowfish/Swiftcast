@@ -4,8 +4,8 @@
 //   3) skinning_avx2 (QsToMat4 + SkinLoop): real patched stub + real Bench (3x4) & Retail (4x3) loops incl. dirty bones, VERIFY bit 8192
 //   4) status_json (21 resolved, cull_opt, skinning_avx2)
 // Argument: bench (default) | retail
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include <vector>
 #include <random>

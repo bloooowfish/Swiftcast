@@ -28,7 +28,7 @@ static void hk_CullTrimClear(void* mgr)
     uint8_t* buf = nullptr;
     memcpy(&buf, (const uint8_t*)mgr + 0x20, 8);
     if (!buf) { g_vCullOpt.unverified.fetch_add(1, std::memory_order_relaxed); return; }
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_finTestCorrupt & 4096) buf[12345] ^= 1;
 #endif
     __m128i acc = _mm_setzero_si128();
@@ -72,7 +72,7 @@ static uint64_t hk_CullBucketScan(const void* mgr, uint32_t viewIdx, uint16_t* v
         }
     }
     uint64_t ref = (uint64_t)c6 | ((uint64_t)c7 << 16) | ((uint64_t)c8 << 32);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_finTestCorrupt & 4096) ref ^= 1ull;
 #endif
     g_vCullOpt.verified.fetch_add(1, std::memory_order_relaxed);

@@ -15,7 +15,7 @@
 // for all 4 at once (lane-wise the SAME operations as kern::sst_xz_reject, with s/d broadcast). SST is called only
 // for triangles that pass X/Z; callbacks run in the same order with the same arguments.
 // Why this is exact:
-//   * a triangle rejected in X/Z makes the original SST return 0 without writing n or t (sst_xz_probe, 12M cases),
+//   * a triangle rejected in X/Z makes the original SST return 0 without writing n or t (offline probe, 12M cases),
 //     so the original iteration for it changes nothing - skipping it is unobservable;
 //   * the X/Z decision depends only on s, d and the 3 vertices; IDA Q3: no callback writes s, d, vertices,
 //     triangles, the material mask, *vref or the functor's mask/value, so deciding a batch before running the

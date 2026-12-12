@@ -1,5 +1,5 @@
 // alloc_opt.h - Lock-scope reduction for Client::Graphics::AllocatorPool and Client::Graphics::AllocatorHeap.
-// Shared by ffxivopt.cpp and test/v04_selftest.cpp. Part of source_hash (build.ps1).
+// Shared by swiftcast.cpp and test/v04_selftest.cpp. Part of source_hash (build.ps1).
 //
 // Invariants (all verified against IDA on Bench and Retail):
 //   * 100% identical block headers, slab/chunk data structures, bitmasks, and statistics compared to the originals;

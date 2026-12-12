@@ -56,7 +56,7 @@ static uint32_t hk_Frustum(void* self, uint8_t* outFlags, uint8_t* outIndices, c
         uint8_t* mi = (count <= 256) ? stackIdx   : (uint8_t*)HeapAlloc(GetProcessHeap(), 0, count ? count : 1);
         if (mf && mi) {
             uint32_t rm = kern::frustum_cull_avx2(self, mf, mi, planes, count, sphere);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
             if (g_finTestCorrupt & 2048) { if (rm) mf[0] ^= 1; else ++rm; }
 #endif
             g_vFrustum.verified.fetch_add(1, std::memory_order_relaxed);
@@ -82,7 +82,7 @@ static uint32_t hk_FrustumSph(void* self, const float* planes, const float* sphe
     const uint32_t ro = o_FrustumSph(self, planes, sphere);
     if (fin_verify(g_vFrustum, idx)) {
         uint32_t rm = kern::frustum_sphere_avx2(self, planes, sphere);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 2048) rm ^= 1u;
 #endif
         g_vFrustum.verified.fetch_add(1, std::memory_order_relaxed);
@@ -101,7 +101,7 @@ static uint32_t hk_FrustumAabb(void* self, const float* planes, const float* cen
     const uint32_t ro = o_FrustumAabb(self, planes, center, extent);
     if (fin_verify(g_vFrustum, idx)) {
         uint32_t rm = kern::frustum_aabb_avx2(self, planes, center, extent);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 2048) rm ^= 1u;
 #endif
         g_vFrustum.verified.fetch_add(1, std::memory_order_relaxed);
@@ -169,7 +169,7 @@ static const float* hk_FrustumChunk(void* a1, const float* planes, const uint8_t
             uint32_t* pSh = shVis;
             memcpy(shObj + 32, &pSh, 8);
             const float* rm = kern::frustum_cull_chunk_avx2(shObj, planes, a3, a4, frustumCount, shChunk);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
             if (g_finTestCorrupt & 2048) shVis[a3[0]] ^= 1u;
 #endif
             g_vFrustum.verified.fetch_add(1, std::memory_order_relaxed);

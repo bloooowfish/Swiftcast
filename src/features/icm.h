@@ -21,7 +21,7 @@ static PFN_SST g_icmSst;               // original SST (its trampoline if SST is
 static void* g_icmThunk;               // 0x14213BB90: mov r10,rcx; movsxd rcx,[rcx+0x48]; add rcx,r10; jmp [r10+0x40]
 static void* g_icmCb[4];               // 0x14213BE80, 0x14213BEB0, 0x14213BD30, 0x14213BDA0 (IDA Q3)
 static std::atomic<long long> g_icmFallbacks{0};
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
 static void* g_icmTestCb;              // self-test recorder, accepted like the four game callbacks
 #endif
 
@@ -30,7 +30,7 @@ static inline bool icm_known(void* f)
     if ((*(void***)f)[1] != g_icmThunk) return false;
     void* fn; memcpy(&fn, (uint8_t*)f + 0x40, 8);
     return fn == g_icmCb[0] || fn == g_icmCb[1] || fn == g_icmCb[2] || fn == g_icmCb[3]
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
            || (fn && fn == g_icmTestCb)
 #endif
         ;
@@ -48,7 +48,7 @@ struct IcmStats {
     std::atomic<long long> laneMismatch{0}, origMismatch{0}, hitNoWrite{0}, inputChanged{0}, logged{0};
 };
 static IcmStats g_vICM;
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
 static float g_icmTestRadiusScale = 1.0f;   // negative test: != 1 corrupts the lane decisions
 #endif
 static long long icm_mismatches()
@@ -63,7 +63,7 @@ static void icm_verify_lanes(void* f, const uint8_t* tris, uint32_t count, const
     kern::icm_mask_val(f, &mask, &val);
     kern::XzBatch xb;
     kern::xz_batch_setup(g_xz, s, d, xb);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     xb.R = _mm_mul_ps(xb.R, _mm_set1_ps(g_icmTestRadiusScale));
 #endif
     long long nTri = 0, nRej = 0, nHit = 0;

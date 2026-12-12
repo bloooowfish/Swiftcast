@@ -1,7 +1,7 @@
 // core/proxy_forward.h - lazy System32 forwarding for version.dll or dinput8.dll.
 #pragma once
 
-#ifdef FFXIVOPT_PROXY_VERSION
+#ifdef SWIFTCAST_PROXY_VERSION
 #include "../version_proxy.h"
 #else
 static std::atomic<HMODULE> g_real{nullptr};
@@ -49,4 +49,4 @@ extern "C" LPCVOID WINAPI Proxy_GetdfDIJoystick()
     auto f = (LPCVOID(WINAPI*)())real_proc("GetdfDIJoystick");
     return f ? f() : nullptr;
 }
-#endif  // FFXIVOPT_PROXY_VERSION
+#endif  // SWIFTCAST_PROXY_VERSION

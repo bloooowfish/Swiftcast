@@ -4,8 +4,8 @@
 //      audit-mismatch auto-fallback to lossless prefetch walk, ON/OFF toggle, VERIFY checks)
 //   3) status_json (16 resolved, alloc_lock, posttick_skip_idle)
 // Argument: bench (default) | retail
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include <vector>
 #include <mutex>

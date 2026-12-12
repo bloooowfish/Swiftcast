@@ -58,7 +58,7 @@ static uint64_t rt_verify(bool mat, PFN_RtLoop orig, void* f, const uint8_t* tri
         if (mat && count) { memcpy(&mine.mask, (const uint8_t*)f + 0x10, 8); memcpy(&mine.val, (const uint8_t*)f + 0x18, 8); }
         RtRec ref = mine;
         uint32_t rm = mat ? kern::raytri_loop<true>(&mine, tris, count, vref, s, d, a7, g_rtTri) : kern::raytri_loop<false>(&mine, tris, count, vref, s, d, a7, g_rtTri);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if ((g_finTestCorrupt & 64) && mine.cnt) mine.h ^= 1;
 #endif
         const uint32_t ro = (uint32_t)orig(&ref, tris, count, vref, s, d, a7);

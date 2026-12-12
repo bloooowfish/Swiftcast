@@ -1,5 +1,5 @@
 // kernels.h - Phase 1 lossless kernels for FFXIV EVERCOLD BENCH (ffxiv_dx11.exe, TimeDateStamp 0x6B06A7AF).
-// Shared by the proxy DLL (src/ffxivopt.cpp) and the offline equivalence harness (test/equiv_harness.cpp).
+// Shared by the proxy DLL (src/swiftcast.cpp) and the offline equivalence harness (test/equiv_harness.cpp).
 //
 // Rules (HANDOFF spec section 5):
 //  * q40 / occl are bit-exact re-implementations: same IEEE operations, same operand order, no FMA
@@ -295,7 +295,7 @@ static inline int sst_prefilter(const float* s, const float* d, const float* v0,
 //    cannot raise a divide-by-zero flag the original would not raise.
 // Constants come from the game image (rip-relative operands of the original): 1.0 at 0x1421E5D08,
 // eps (0x358637BE ~ 1e-6) at 0x14228C930, FLT_MAX at 0x14220AAD0.
-// Verified offline against the mapped original: test/sst_xz_probe.cpp (12M cases, 0 mismatches).
+// Verified offline against the mapped original (12M random cases, 0 mismatches).
 // ---------------------------------------------------------------------------------------------
 struct SstXzConst { __m128 one, eps, big; };
 static const uint32_t kSstXzOneBits = 0x3F800000u, kSstXzEpsBits = 0x358637BEu, kSstXzBigBits = 0x7F7FFFFFu;

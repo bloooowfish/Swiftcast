@@ -1,5 +1,5 @@
 #pragma once
-// Included once by ffxivopt.cpp after core/hook_engine.h and before core/aob_bind.h.
+// Included once by swiftcast.cpp after core/hook_engine.h and before core/aob_bind.h.
 #include "dxgi.h"
 #include "sst.h"
 #include "icm.h"

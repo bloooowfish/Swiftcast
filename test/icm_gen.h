@@ -1,4 +1,4 @@
-// icm_gen.h - shared inputs for the offline ICM batch-prefilter tests (icm_probe, hook_selftest, icm_hook_selftest).
+// icm_gen.h - shared inputs for the offline ICM batch-prefilter tests (hook_selftest, icm_hook_selftest, o4_selftest).
 // Leaves = up to 256 vertices + 12-byte triangle records, as ColliderMesh hands them to IntersectCheckMaterial.
 #pragma once
 #include <stdint.h>
@@ -30,7 +30,7 @@ static void maybe_special(float* p, int pct)
 }
 
 struct Sweep { alignas(16) float s[4]; alignas(16) float d[4]; };
-// sphere radius 0.2-1.0, sweep length 0.05-1.5 m (same distribution as sst_xz_probe gen())
+// sphere radius 0.2-1.0, sweep length 0.05-1.5 m (same distribution as the original SST probe)
 static Sweep gen_sweep(float cx, float cy, float cz, bool edge)
 {
     Sweep w = {};
@@ -88,7 +88,7 @@ static void make_grid(Leaf& L, int G, float h, int passPct, uint64_t mask, uint6
     for (uint32_t i = L.count; i > 1; --i) { const uint32_t j = (uint32_t)(g_rng() % i); for (int q = 0; q < 12; ++q) std::swap(L.tris[(size_t)(i - 1) * 12 + q], L.tris[(size_t)j * 12 + q]); }
     L.vb = L.v.data();
 }
-// triangle soup like sst_xz_probe gen(): independent random triangles around one centre
+// triangle soup like the original SST probe: independent random triangles around one centre
 static void make_soup(Leaf& L, int count, int passPct, uint64_t mask, uint64_t val, bool edge)
 {
     L.cx = U(-300, 300); L.cy = U(-50, 50); L.cz = U(-300, 300); L.ext = 16;

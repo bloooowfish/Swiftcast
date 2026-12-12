@@ -163,7 +163,7 @@ static ActiveList g_activeA, g_activeB;   // A = Loop A/C (vtbl[2]), B = Loop B 
 static bool g_skipSeeded, g_skipFallback, g_inSkipWalk, g_skipUnlinkedInWalk;
 static uint32_t g_skipSinceAudit;
 static const uint32_t kSkipAuditEvery = 600;
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
 static bool g_ptSkipForceAudit;
 #endif
 static HookDef kHookNotifLink = {"Notifier.Link", 0, 6, -1, 0, aob::P_NOTIF_LINK, -1};
@@ -333,7 +333,7 @@ static void nt_walk()
     if (wantSkip && !g_skipFallback) {
         if (!g_skipSeeded) pt_skip_seed_locked();
         bool force = false;
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_ptSkipForceAudit) { force = true; g_ptSkipForceAudit = false; }
 #endif
 #ifdef VERIFY_EQUIVALENCE
@@ -347,7 +347,7 @@ static void nt_walk()
             nt_add(g_nt.skipAudits, 1);
             uint32_t sA = 0, sB = 0;
             bool eq = pt_skip_audit_locked(&sA, &sB);
-#if defined(VERIFY_EQUIVALENCE) && defined(FFXIVOPT_SELFTEST)
+#if defined(VERIFY_EQUIVALENCE) && defined(SWIFTCAST_SELFTEST)
             if (g_finTestCorrupt & 256) eq = false;
 #endif
 #ifdef VERIFY_EQUIVALENCE

@@ -1,5 +1,5 @@
 // kernels_ext.h - F_Flip_Final kernels for FFXIV EVERCOLD BENCH (ffxiv_dx11.exe, TimeDateStamp 0x6B06A7AF).
-// Shared by the proxy DLL (src/ffxivopt.cpp) and the offline probes (proto/*_probe.cpp, test/hook_selftest.cpp), so the
+// Shared by the proxy DLL (src/swiftcast.cpp) and the offline probes (proto/*_probe.cpp, test/hook_selftest.cpp), so the
 // code verified offline is the code that ships. Part of source_hash (build.ps1).
 // Same rules as kernels.h: same IEEE operations in the same operand order, no FMA contraction (-ffp-contract=off);
 // any bit difference against the original in an observed output is a defect.

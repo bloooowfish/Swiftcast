@@ -1,8 +1,8 @@
-// version_proxy.h - the version.dll proxy (included by ffxivopt.cpp when FFXIVOPT_PROXY_VERSION is defined).
+// version_proxy.h - the version.dll proxy (included by swiftcast.cpp when SWIFTCAST_PROXY_VERSION is defined).
 //
 // Forwards all 17 exports of %SystemRoot%\System32\version.dll (ordinals 1..17, same names and order) through
 // signature-agnostic thunks:
-//     mov rax, [ffxivopt_ver_fn + 8*i] ; test rax, rax ; jz slow ; jmp rax
+//     mov rax, [swiftcast_ver_fn + 8*i] ; test rax, rax ; jz slow ; jmp rax
 // The registers and the stack are untouched on the fast path, so every argument (also the 5th..8th of VerInstallFile,
 // and the undocumented GetFileVersionInfoByHandle) reaches the system function as the caller passed it; the system
 // function returns straight to the caller.
@@ -20,8 +20,8 @@ static const char* const kVerNames[17] = {
     "VerQueryValueW"};
 
 extern "C" {
-void* volatile ffxivopt_ver_fn[17];             // read by the thunks (asm below)
-uintptr_t __cdecl ffxivopt_ver_fail()           // jumped to with the caller's arguments; ignores them
+void* volatile swiftcast_ver_fn[17];             // read by the thunks (asm below)
+uintptr_t __cdecl swiftcast_ver_fail()           // jumped to with the caller's arguments; ignores them
 {
     SetLastError(ERROR_PROC_NOT_FOUND);
     return 0;
@@ -44,37 +44,37 @@ static BOOL CALLBACK ver_init(PINIT_ONCE, PVOID, PVOID*)
     g_verReal = h;
     for (int i = 0; i < 17; ++i) {
         FARPROC f = h ? GetProcAddress(h, kVerNames[i]) : nullptr;
-        InterlockedExchangePointer((PVOID volatile*)&ffxivopt_ver_fn[i], f ? (void*)f : (void*)&ffxivopt_ver_fail);
+        InterlockedExchangePointer((PVOID volatile*)&swiftcast_ver_fn[i], f ? (void*)f : (void*)&swiftcast_ver_fail);
     }
     return TRUE;
 }
 
-extern "C" void* __cdecl ffxivopt_ver_resolve(int i)
+extern "C" void* __cdecl swiftcast_ver_resolve(int i)
 {
     InitOnceExecuteOnce(&g_verOnce, ver_init, nullptr, nullptr);
-    return (i >= 0 && i < 17) ? ffxivopt_ver_fn[i] : (void*)&ffxivopt_ver_fail;
+    return (i >= 0 && i < 17) ? swiftcast_ver_fn[i] : (void*)&swiftcast_ver_fail;
 }
 
 // ---- thunks (module-level asm; the common slow path has its own unwind info) ----
 #define VER_THUNK(i)                                                   \
     ".p2align 4\n"                                                     \
-    ".globl ffxivopt_ver_thunk_" #i "\n"                               \
-    "ffxivopt_ver_thunk_" #i ":\n"                                     \
-    "  mov rax, qword ptr [rip + ffxivopt_ver_fn + 8*" #i "]\n"        \
+    ".globl swiftcast_ver_thunk_" #i "\n"                               \
+    "swiftcast_ver_thunk_" #i ":\n"                                     \
+    "  mov rax, qword ptr [rip + swiftcast_ver_fn + 8*" #i "]\n"        \
     "  test rax, rax\n"                                                \
     "  jz 1f\n"                                                        \
     "  jmp rax\n"                                                      \
     "1:\n"                                                             \
     "  mov eax, " #i "\n"                                              \
-    "  jmp ffxivopt_ver_slow\n"
+    "  jmp swiftcast_ver_slow\n"
 
 __asm__(
     ".intel_syntax noprefix\n"
     ".text\n"
     ".p2align 4\n"
-    ".def ffxivopt_ver_slow; .scl 3; .type 32; .endef\n"
-    "ffxivopt_ver_slow:\n"
-    ".seh_proc ffxivopt_ver_slow\n"
+    ".def swiftcast_ver_slow; .scl 3; .type 32; .endef\n"
+    "swiftcast_ver_slow:\n"
+    ".seh_proc swiftcast_ver_slow\n"
     "  push rcx\n"
     ".seh_pushreg rcx\n"
     "  push rdx\n"
@@ -87,7 +87,7 @@ __asm__(
     ".seh_stackalloc 0x28\n"
     ".seh_endprologue\n"
     "  mov ecx, eax\n"
-    "  call ffxivopt_ver_resolve\n"
+    "  call swiftcast_ver_resolve\n"
     "  add rsp, 0x28\n"
     "  pop r9\n"
     "  pop r8\n"

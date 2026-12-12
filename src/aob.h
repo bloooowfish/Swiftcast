@@ -1,4 +1,4 @@
-// aob.h - masked AOB scanner + RIP-relative decoder + structural resolver for the FFXIVOpt targets.
+// aob.h - masked AOB scanner + RIP-relative decoder + structural resolver for the Swiftcast targets.
 // Works on any mapping of ffxiv_dx11.exe laid out as an image (the running process, or LoadLibraryEx with
 // DONT_RESOLVE_DLL_REFERENCES in the offline tests). Reads only; never writes to the image.
 //
@@ -30,7 +30,7 @@
 
 namespace aob {
 
-#define FFXIVOPT_TARGETS(X) \
+#define SWIFTCAST_TARGETS(X) \
     X(T_SST2,      "sst2",       "IntersectSweptSphereTriangle") \
     X(T_ICM,       "icm",        "IntersectCheckMaterial") \
     X(T_POSTTICK,  "posttick",   "DeviceDX11.PostTick loops A/C/B") \
@@ -53,15 +53,15 @@ namespace aob {
     X(T_CULLOPT,   "cull_opt",   "Culling vis trim-clear + bucket bitscan") \
     X(T_SKINNING,  "skinning",   "Skinning matrix loop + get4x4ColumnMajor")
 
-#define FFXIVOPT_TARGET_ENUM(e, n, d) e,
-enum Target { FFXIVOPT_TARGETS(FFXIVOPT_TARGET_ENUM) T_COUNT };
-#undef FFXIVOPT_TARGET_ENUM
-#define FFXIVOPT_TARGET_NAME(e, n, d) n,
-static const char* const kTargetName[T_COUNT] = { FFXIVOPT_TARGETS(FFXIVOPT_TARGET_NAME) };
-#undef FFXIVOPT_TARGET_NAME
-#define FFXIVOPT_TARGET_DESC(e, n, d) d,
-static const char* const kTargetDesc[T_COUNT] = { FFXIVOPT_TARGETS(FFXIVOPT_TARGET_DESC) };
-#undef FFXIVOPT_TARGET_DESC
+#define SWIFTCAST_TARGET_ENUM(e, n, d) e,
+enum Target { SWIFTCAST_TARGETS(SWIFTCAST_TARGET_ENUM) T_COUNT };
+#undef SWIFTCAST_TARGET_ENUM
+#define SWIFTCAST_TARGET_NAME(e, n, d) n,
+static const char* const kTargetName[T_COUNT] = { SWIFTCAST_TARGETS(SWIFTCAST_TARGET_NAME) };
+#undef SWIFTCAST_TARGET_NAME
+#define SWIFTCAST_TARGET_DESC(e, n, d) d,
+static const char* const kTargetDesc[T_COUNT] = { SWIFTCAST_TARGETS(SWIFTCAST_TARGET_DESC) };
+#undef SWIFTCAST_TARGET_DESC
 
 // q32_batch constants: Q32K instruction offset, disp32 offset, instruction length (field order of kern::Q32K)
 struct RipRef { uint16_t at; uint8_t disp, end; };

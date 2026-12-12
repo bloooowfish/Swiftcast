@@ -123,7 +123,7 @@ static void hk_WakeAllThreads(uint8_t* pool)
         const uint32_t n = pool ? *(const uint32_t*)(pool + 0x10) : 0;
         const uintptr_t arr = pool ? *(const uintptr_t*)(pool + 0x08) : 0;
         bool ok = pool != nullptr && (n == 0 || arr != 0);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 512) ok = false;
 #endif
         g_vChainWake.verified.fetch_add(1, std::memory_order_relaxed);

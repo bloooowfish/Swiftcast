@@ -23,7 +23,7 @@ static char rs_verify(const float* o, const float* d, const float* s, float* out
     float in[11];
     memcpy(in, o, 12); memcpy(in + 3, d, 12); memcpy(in + 6, s, 16);
     char mine = g_rsCode(o, d, s, out);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_finTestCorrupt & 8) mine = (char)(mine ^ 1);
 #endif
     const char r = o_RaySphere(o, d, s, out);   // the game always gets the original result (and its *out) in this build

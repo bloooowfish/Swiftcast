@@ -1,5 +1,5 @@
-// ffxivopt.cpp - removable proxy DLL for ffxiv_dx11.exe: dinput8.dll (EVERCOLD BENCH) or version.dll (retail client,
-// built with FFXIVOPT_PROXY_VERSION; the retail exe imports VERSION.dll statically and the slot is free there).
+// swiftcast.cpp - removable proxy DLL for ffxiv_dx11.exe: dinput8.dll (EVERCOLD BENCH) or version.dll (retail client,
+// built with SWIFTCAST_PROXY_VERSION; the retail exe imports VERSION.dll statically and the slot is free there).
 //
 //  * Forwards every export of the proxied system DLL to %SystemRoot%\System32\<dll> (loaded lazily, never in DllMain).
 //  * No build-specific address anywhere: every hook / patch / constant is found at startup by the masked AOB resolver
@@ -30,7 +30,7 @@
 //  * VERIFY_EQUIVALENCE build: every hooked call also runs the original through the trampoline, returns the
 //    ORIGINAL result to the game and compares; mismatches are logged with their inputs and mark the run FAIL.
 //
-// Nothing on disk is modified. Configuration: ffxivopt.ini next to this DLL. Logs: [ffxivopt] log_dir.
+// Nothing on disk is modified. Configuration: swiftcast.ini next to this DLL. Logs: [swiftcast] log_dir.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -145,7 +145,7 @@ static void write_result_json(bool final)
         "  \"q40\":  {\"calls\": %lld, \"verified\": %lld, \"bit_exact\": %lld, \"within_tol\": %lld, \"mismatches\": %lld},\n"
         "  \"occl\": {\"calls\": %lld, \"verified\": %lld, \"bit_exact\": %lld, \"within_tol\": %lld, \"mismatches\": %lld},\n"
         "%s%s%s  \"frames\": %lld,\n  \"log\": \"%ls\"\n}\n",
-        BUILD_KIND, FFXIVOPT_VERSION, SOURCE_HASH, GetCurrentProcessId(), final ? "true" : "false", result, feat, g_cfg.sst, g_vSST.calls.load(), g_vSST.rej[0].load(), g_vSST.rejXz.load(),
+        BUILD_KIND, SWIFTCAST_VERSION, SOURCE_HASH, GetCurrentProcessId(), final ? "true" : "false", result, feat, g_cfg.sst, g_vSST.calls.load(), g_vSST.rej[0].load(), g_vSST.rejXz.load(),
         g_cfg.sst == 2 ? 0LL : g_vSST.rej[1].load(), g_cfg.sst == 2 ? 0LL : g_vSST.rej[2].load(), g_cfg.sst == 2 ? 0LL : g_vSST.rej[3].load(), g_vSST.compared.load(), g_vSST.mismatches.load(),
         g_vSST.sideEffects.load(), g_vQ40.calls.load(), g_vQ40.compared.load(), g_vQ40.bitExact.load(), g_vQ40.withinTol.load(),
         g_vQ40.mismatches.load(), g_vOCCL.calls.load(), g_vOCCL.compared.load(), g_vOCCL.bitExact.load(), g_vOCCL.withinTol.load(),
@@ -155,7 +155,7 @@ static void write_result_json(bool final)
     int n = snprintf(buf, sizeof(buf),
         "{\n  \"build\": \"%s\",\n  \"version\": \"%s\",\n  \"source_hash\": \"%s\",\n  \"pid\": %lu,\n  \"final\": %s,\n"
         "%s%s%s%s  \"frames\": %lld,\n  \"tearing_frames\": %lld,\n  \"log\": \"%ls\"\n}\n",
-        BUILD_KIND, FFXIVOPT_VERSION, SOURCE_HASH, GetCurrentProcessId(), final ? "true" : "false", feat, pt, ic, ff, g_swap.frames.load(),
+        BUILD_KIND, SWIFTCAST_VERSION, SOURCE_HASH, GetCurrentProcessId(), final ? "true" : "false", feat, pt, ic, ff, g_swap.frames.load(),
         g_swap.tearingFrames.load(), g_logPath);
 #endif
     // JSON-escape the only backslashes in the text (those of the log path).
@@ -230,7 +230,7 @@ static void startup()
     load_config();
     open_log();
     uint8_t* base = (uint8_t*)GetModuleHandleW(nullptr);
-    logf("swiftcast %s build=%s source=%s proxy=%s pid=%lu exe=%ls base=%p", FFXIVOPT_VERSION, BUILD_KIND, SOURCE_HASH, PROXY_DLL_NAME,
+    logf("swiftcast %s build=%s source=%s proxy=%s pid=%lu exe=%ls base=%p", SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, PROXY_DLL_NAME,
          GetCurrentProcessId(), exe, base);
     {
         char cfgLine[2048];
@@ -276,10 +276,10 @@ static void startup()
 // ------------------------------------------------------------------------------------------------
 // C exports (both proxies): status as JSON text, runtime switch by ini key.
 // ------------------------------------------------------------------------------------------------
-extern "C" __declspec(noinline) int __cdecl ffxivopt_get_status(char* buf, int cap) { return status_json(buf, cap); }
-extern "C" __declspec(noinline) int __cdecl ffxivopt_set_feature(const char* key, int on) { return feature_set(feature_index(key), on != 0); }
+extern "C" __declspec(noinline) int __cdecl swiftcast_get_status(char* buf, int cap) { return status_json(buf, cap); }
+extern "C" __declspec(noinline) int __cdecl swiftcast_set_feature(const char* key, int on) { return feature_set(feature_index(key), on != 0); }
 
-#ifndef FFXIVOPT_SELFTEST
+#ifndef SWIFTCAST_SELFTEST
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -297,4 +297,4 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
     }
     return TRUE;
 }
-#endif  // FFXIVOPT_SELFTEST
+#endif  // SWIFTCAST_SELFTEST

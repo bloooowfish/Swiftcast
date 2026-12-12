@@ -177,7 +177,7 @@ static void* map_verify_common(const char* kind, uint8_t* a1, uint32_t off, uint
         const size_t safeCap = staging::hybrid_safe_getsize((const uint8_t*)alloc, r);
         const size_t cap = safeCap ? safeCap : allocopt::vt_getsize(alloc, r);
         bool ok = (((uintptr_t)r & 15) == 0) && cap >= (size_t)reqSz;
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 1024) ok = false;
 #endif
         g_vStaging.verified.fetch_add(1, std::memory_order_relaxed);
@@ -192,7 +192,7 @@ static void upload_verify_slot(const char* kind, uint8_t* bufObj, uint32_t d3dOf
     void* p = upload_slot_impl(bufObj, d3dOff, stOff, dxCtx, alloc);
     if (p && fin_verify(g_vStaging, idx)) {
         bool ok = (((uintptr_t)p & 15) == 0);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 1024) ok = false;
 #endif
         g_vStaging.verified.fetch_add(1, std::memory_order_relaxed);

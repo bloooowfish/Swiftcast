@@ -83,7 +83,7 @@ static uint64_t pose_space_verify(uint8_t* pose, const uint8_t* arr, PFN_Pose or
     if (src == dst && bytes) memcpy(sdst, src, bytes);
     uint64_t rMine = 0;
     const bool took = kern::pose_set_space_avx2<ModelSpace>(sp, arr, &rMine);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if ((g_finTestCorrupt & 16) && bytes) sdst[bytes - 1] ^= 0x40;
 #endif
     const uint64_t r = orig(pose, arr);
@@ -138,7 +138,7 @@ static const float* hk_CalcBone(uint8_t* pose, int32_t boneIdx)
     memcpy(sp + 0x28, &sFlags, 8);
     const float* minePtr = nullptr;
     const bool took = kern::pose_calc_bone_model_space(sp, boneIdx, &minePtr);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if ((g_finTestCorrupt & 16) && sModel) sModel[(size_t)boneIdx * 48] ^= 0x40;
 #endif
     const float* origPtr = o_CalcBone(pose, boneIdx);

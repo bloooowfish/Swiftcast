@@ -83,7 +83,7 @@ foreach ($f in $srcFiles) {
 }
 $srcHash = -join ($sha.ComputeHash([byte[]]$src)[0..5] | ForEach-Object { $_.ToString('x2') })
 $buildInfo = "#define SOURCE_HASH `"$srcHash`""
-if ($Version) { $buildInfo += "`r`n#define FFXIVOPT_VERSION `"$Version`"" }
+if ($Version) { $buildInfo += "`r`n#define SWIFTCAST_VERSION `"$Version`"" }
 Set-Content -LiteralPath "$out\build_info.h" -Encoding ASCII -Value $buildInfo
 Set-Content -LiteralPath "$out\source_hash.txt" -Encoding ASCII -Value $srcHash
 
@@ -134,13 +134,10 @@ foreach ($kind in $kinds) {
         Invoke-Native 'rc.exe' @('/nologo', "/I$root\src", "/fo$out\res_${kind}_$proxy.res", "$out\res_${kind}_$proxy.rc")
         $defs = @()
         if ($kind -eq 'verify') { $defs += '/DVERIFY_EQUIVALENCE' }
-        if ($proxy -eq 'version') { $defs += '/DFFXIVOPT_PROXY_VERSION' }
-        Invoke-Native $clang ($common + $defs + @('/LD', "$root\src\ffxivopt.cpp", "$out\res_${kind}_$proxy.res",
+        if ($proxy -eq 'version') { $defs += '/DSWIFTCAST_PROXY_VERSION' }
+        Invoke-Native $clang ($common + $defs + @('/LD', "$root\src\swiftcast.cpp", "$out\res_${kind}_$proxy.res",
             "/Fo$obj\", "/Fe$out\$kind\$proxy.dll", "/Fd$obj\", '/link', "/DEF:$root\src\$proxy.def",
             "/PDB:$out\$kind\$proxy.pdb", '/INCREMENTAL:NO', '/OPT:REF'))
-    }
-    if (-not $ReleaseOnly) {
-        Copy-Item -LiteralPath "$root\config\swiftcast_retail.ini" -Destination "$out\$kind\swiftcast_retail.ini" -Force
     }
 }
 
@@ -155,12 +152,6 @@ Invoke-Native $clang ($common + @("$root\test\hook_selftest.cpp", "/Fo$out\obj_t
 Invoke-Native $clang ($common + @("$root\test\dxgi_selftest.cpp", "/Fo$out\obj_test\", "/Fe$out\dxgi_selftest.exe", "/Fd$out\obj_test\",
     '/link', '/INCREMENTAL:NO'))
 Invoke-Native $clang ($common + @("$root\test\equiv_harness.cpp", "/Fo$out\obj_test\", "/Fe$out\equiv_harness.exe", "/Fd$out\obj_test\",
-    '/link', '/INCREMENTAL:NO'))
-Invoke-Native $clang ($common + @("$root\test\sst_xz_probe.cpp", "/Fo$out\obj_test\", "/Fe$out\sst_xz_probe.exe", "/Fd$out\obj_test\",
-    '/link', '/INCREMENTAL:NO'))
-Invoke-Native $clang ($common + @("$root\test\notifier_walk_model.cpp", "/Fo$out\obj_test\", "/Fe$out\notifier_walk_model.exe", "/Fd$out\obj_test\",
-    '/link', '/INCREMENTAL:NO'))
-Invoke-Native $clang ($common + @("$root\test\icm_probe.cpp", "/Fo$out\obj_test\", "/Fe$out\icm_probe.exe", "/Fd$out\obj_test\",
     '/link', '/INCREMENTAL:NO'))
 Invoke-Native $clang ($common + @("$root\test\icm_hook_selftest.cpp", "/Fo$out\obj_test\", "/Fe$out\icm_hook_selftest.exe", "/Fd$out\obj_test\",
     '/link', '/INCREMENTAL:NO'))

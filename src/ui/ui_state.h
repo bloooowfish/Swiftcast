@@ -34,7 +34,7 @@ static UINT g_msgTaskbarCreated;
 static NOTIFYICONDATAW g_nid;
 static HWND g_gameWnd;
 static HICON g_iconSmall, g_iconBig;
-static uint8_t g_want[F_COUNT];           // desired state per feature (auto-saved to ffxivopt.ini)
+static uint8_t g_want[F_COUNT];           // desired state per feature (auto-saved to swiftcast.ini)
 static int g_wantLat;                     // desired dxgi_max_latency
 static bool g_dirty;
 static wchar_t g_msg[160];                // footer message
@@ -153,7 +153,7 @@ static void tip(wchar_t* d, size_t n)
 {
     int on = 0, inst = 0;
     for (int f = 0; f < F_COUNT; ++f) { inst += g_feat[f].installed; on += g_feat[f].installed && g_feat[f].on.load(); }
-    swprintf_s(d, n, S().trayTipFmt, FFXIVOPT_VERSION, on, inst);
+    swprintf_s(d, n, S().trayTipFmt, SWIFTCAST_VERSION, on, inst);
 }
 
 static bool icon_add(HWND h)
@@ -287,7 +287,7 @@ static size_t format_diag(wchar_t* out, size_t cap)
         va_end(ap);
         if (k > 0) o += (size_t)k;
     };
-    app(L"Swiftcast %hs (%hs) source=%hs lang=%ls\r\n", FFXIVOPT_VERSION, BUILD_KIND, SOURCE_HASH, lang_ini_val(g_langMode));
+    app(L"Swiftcast %hs (%hs) source=%hs lang=%ls\r\n", SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, lang_ini_val(g_langMode));
     app(L"Client: %s (%hs, TimeDateStamp=%08X) Proxy=%hs.dll\r\n",
         en, exe_kind(r.im.timeDateStamp, r.im.sizeOfImage), r.im.timeDateStamp, PROXY_DLL_NAME);
     app(L"AOB: %d/%d resolved (%.1f ms) | DXGI: %s (flip=%d, wantLat=%d)\r\n",

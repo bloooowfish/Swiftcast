@@ -65,7 +65,7 @@ static uint64_t hk_Q32C(void* rcx, uint8_t** pp, int32_t n, int32_t deg, int32_t
             check = false;
         }
         if (check) kern::q32_batch(g_q32k, src, mine, cnt);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (check && (g_finTestCorrupt & 4)) ((uint32_t*)mine)[4 * (cnt - 1) + 1] ^= 1u;
 #endif
     }

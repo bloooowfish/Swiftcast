@@ -1,6 +1,6 @@
 // version_proxy_selftest.cpp - loads the built version.dll proxy (default: ..\out\perf\version.dll next to this exe's
 // folder, or argv[1]) into this ordinary process and checks that it is a pure pass-through here:
-//   * export table: the 17 names of %SystemRoot%\System32\version.dll with the same ordinals (1..17) + the 2 FFXIVOpt
+//   * export table: the 17 names of %SystemRoot%\System32\version.dll with the same ordinals (1..17) + the 2 Swiftcast
 //     C exports; all 17 resolve with GetProcAddress
 //   * the first calls come from 8 threads at once (lazy InitOnce load of the system DLL)
 //   * GetFileVersionInfoSize[Ex]W/A, GetFileVersionInfo[Ex]W/A, VerQueryValueW/A, VerLanguageNameW/A, VerFindFileW/A
@@ -136,9 +136,9 @@ int wmain(int argc, wchar_t** argv)
 
     // export table vs System32 (read from the files' export directories once both are loaded)
     for (int i = 0; i < 17; ++i) check(GetProcAddress(px, kNames[i]) != nullptr, "GetProcAddress(proxy, %s)", kNames[i]);
-    auto st = P<int(__cdecl*)(char*, int)>(px, "ffxivopt_get_status");
-    auto sf = P<int(__cdecl*)(const char*, int)>(px, "ffxivopt_set_feature");
-    check(st && sf, "ffxivopt_get_status / ffxivopt_set_feature exported");
+    auto st = P<int(__cdecl*)(char*, int)>(px, "swiftcast_get_status");
+    auto sf = P<int(__cdecl*)(const char*, int)>(px, "swiftcast_set_feature");
+    check(st && sf, "swiftcast_get_status / swiftcast_set_feature exported");
 
     // first calls: 8 threads at once
     std::atomic<int> go{0}; DWORD sizes[8] = {};
@@ -227,8 +227,8 @@ int wmain(int argc, wchar_t** argv)
     {
         char js[8192] = {};
         const int n = st ? st(js, sizeof(js)) : 0;
-        check(n > 0 && strstr(js, "\"resolved\": 0") != nullptr, "ffxivopt_get_status: %d bytes, nothing resolved in this host", n);
-        check(sf && sf("q40", 1) == 0 && sf("no_such_feature", 1) == -1, "ffxivopt_set_feature: not installed -> 0, unknown key -> -1");
+        check(n > 0 && strstr(js, "\"resolved\": 0") != nullptr, "swiftcast_get_status: %d bytes, nothing resolved in this host", n);
+        check(sf && sf("q40", 1) == 0 && sf("no_such_feature", 1) == -1, "swiftcast_set_feature: not installed -> 0, unknown key -> -1");
     }
     const int ours2 = thread_count(lo, hi);
     check(ours2 == 0, "no thread of the proxy running (%d)", ours2);

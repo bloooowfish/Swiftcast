@@ -1,4 +1,4 @@
-// dxgi_selftest.cpp - exercises the rank-2 DXGI code of ffxivopt.cpp in a small D3D11 window:
+// dxgi_selftest.cpp - exercises the rank-2 DXGI code of swiftcast.cpp in a small D3D11 window:
 // IAT hooks on this exe's own CreateDXGIFactory / D3D11CreateDevice imports, a legacy windowed BLT
 // swap chain (DISCARD, 1 buffer, like the bench) that must come back FLIP_DISCARD, Present with the
 // tearing flag, RTV re-binding after Present, and ResizeBuffers with the game's original arguments.
@@ -7,8 +7,8 @@
 // "noflip N" = the retail configuration (dxgi_flip=0, dxgi_max_latency=N) through the DLL's own dxgi_install(): only the
 // D3D11CreateDevice import may be hooked; CreateDXGIFactory, the factory / swap chain vtables, Present and ResizeBuffers
 // must stay untouched (the swap chain keeps the game's DISCARD model), and the frame latency must still be N.
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "user32.lib")
@@ -46,9 +46,9 @@ int wmain(int argc, wchar_t** argv)
         if (!o_D3D11CreateDevice) o_D3D11CreateDevice = &D3D11CreateDevice;
     }
 
-    WNDCLASSW wc = {}; wc.lpfnWndProc = wndproc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"ffxivopt_dxgi_selftest";
+    WNDCLASSW wc = {}; wc.lpfnWndProc = wndproc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"swiftcast_dxgi_selftest";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"ffxivopt dxgi self-test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 336, 279, nullptr, nullptr,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"swiftcast dxgi self-test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 336, 279, nullptr, nullptr,
                               wc.hInstance, nullptr);
     if (!hwnd) return fail("CreateWindow", HRESULT_FROM_WIN32(GetLastError()));
 

@@ -1,4 +1,4 @@
-// final_selftest.cpp - F_Flip_Final hooks (ffxivopt.cpp items 1-6) installed by the DLL's own setup functions on a
+// final_selftest.cpp - F_Flip_Final hooks (swiftcast.cpp items 1-6) installed by the DLL's own setup functions on a
 // DONT_RESOLVE mapping of the stock exe (a private copy-on-write image; the file on disk is never written), then driven
 // through the patched entry points / call sites and compared with the ORIGINAL code of the same mapping.
 // build.ps1 builds it twice:
@@ -13,8 +13,8 @@
 //   occl       PrepareOcclusion hook (early-exit path) + occl kernel reading the snapshot vs the original occl on live mgr
 //   pcb        synthetic PCB trees: leaf visit sequence + return through the replaced wrapper, final 3 KB buffer through
 //              IntersectImpl, single leaves incl. numRaw+numCompressed > 256 (original-loop fallback), wrapper pass-through
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include <random>
 #include <vector>
@@ -782,7 +782,7 @@ int wmain(int argc, wchar_t** argv)
     report(mm == 0, "verify mismatches over all new hooks (negative tests excluded): %lld", mm);
 #endif
     g_cfg.occl = 1; g_cfg.occlSnap = 1; g_cfg.pcbWrap = g_cfg.pcbDecode = g_cfg.q32 = g_cfg.raySphere = g_cfg.pose = 1;
-    if (GetEnvironmentVariableW(L"FFXIVOPT_SELFTEST_JSON_DIR", g_cfg.logDir, MAX_PATH)) write_result_json(true);
+    if (GetEnvironmentVariableW(L"SWIFTCAST_SELFTEST_JSON_DIR", g_cfg.logDir, MAX_PATH)) write_result_json(true);
     printf("final self-test (%s, %s exe): %s (%d failed checks)\n", BUILD_KIND, exe_kind(g_res.im.timeDateStamp, g_res.im.sizeOfImage),
            g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;

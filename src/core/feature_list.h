@@ -4,10 +4,10 @@
 //   1. Add/remove its module (src/features/<name>.h + src/sigs/<name>.h) and include line in all_features.h / aob_sigs.h.
 //   2. Add/remove its row below.
 //   3. Add/remove LANG_EN_<ENUM> and LANG_KO_<ENUM> in src/ui/lang/{en,ko}.h.
-// Nothing in config_log.h, hook_engine.h, aob_bind.h, ffxivopt.cpp, or src/ui/ needs editing.
+// Nothing in config_log.h, hook_engine.h, aob_bind.h, swiftcast.cpp, or src/ui/ needs editing.
 //
 // X(ENUM, cfgField, iniKey, target, depTarget, iniOnVal, uiCol, uiOrder, opsSym)
-#define FFXIVOPT_FEATURES(X) \
+#define SWIFTCAST_FEATURES(X) \
     X(F_SST,       sst,         "sst_prefilter",      T_SST2,      T_COUNT,    2, 1, 4, kOps_Sst)       \
     X(F_ICM,       icm,         "icm_batch",          T_ICM,       T_COUNT,    1, 1, 5, kOps_Icm)       \
     X(F_POSTTICK,  posttick,    "posttick_prefetch",  T_POSTTICK,  T_COUNT,    1, 0, 0, kOps_Posttick)  \

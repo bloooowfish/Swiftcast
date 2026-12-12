@@ -1,4 +1,4 @@
-// aob_selftest.cpp - the AOB resolver of the DLL (aob.h via resolve_image() of ffxivopt.cpp) on read-only mappings of
+// aob_selftest.cpp - the AOB resolver of the DLL (aob.h via resolve_image() of swiftcast.cpp) on read-only mappings of
 // both builds, checked against the static analysis table (HANDOFF_Retail_VersionProxy_Prompt.md / IDA_Findings_Phase2.md)
 // and against an independent capstone decode of the derived operands (tools/, pe_ro.py):
 //   12 targets + kNotifierHead, g_pcbImpl, o_RaySphere, the ICM thunk / callbacks, the PCB decode sites, the matrix
@@ -8,8 +8,8 @@
 // the targets that depend on it, with a reason, and leave the others resolved.
 // --equiv (default when the sibling test exes exist): runs the bit-exact equivalence self-tests on both mappings
 // (hook_selftest, icm_hook_selftest, final_selftest_perf, final_selftest_verify) and collects their verdicts.
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include <vector>
 #include <string>
@@ -405,7 +405,7 @@ static int run_child(const std::wstring& exe, const wchar_t* arg, std::string* l
     std::wstring path = std::wstring(self) + L"\\" + exe;
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) { *last = "(missing)"; return -1; }
     wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
-    std::wstring logPath = std::wstring(tmp) + L"ffxivopt_aob_child.txt";
+    std::wstring logPath = std::wstring(tmp) + L"swiftcast_aob_child.txt";
     SECURITY_ATTRIBUTES sa = {sizeof(sa), nullptr, TRUE};
     HANDLE out = CreateFileW(logPath.c_str(), GENERIC_WRITE | GENERIC_READ, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     STARTUPINFOW si = {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = out; si.hStdError = out;

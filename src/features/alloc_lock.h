@@ -41,7 +41,7 @@ static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4)
     if (fin_verify(g_vAlloc, idx)) {
         g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);
         bool ok = true;
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 128) ok = false;
 #endif
         if (!ok) { if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (PoolRealloc)"); }
@@ -80,7 +80,7 @@ static void* hk_AllocHeapAlloc(void* a1, size_t a2, size_t a3)
         const size_t maxSlab = s0 > s1 ? s0 : s1;
         const uint16_t tag = *(const uint16_t*)((const uint8_t*)r - 16);
         bool ok = !(maxSlab > 0 && v6 + 1024 > maxSlab && tag != 0xFFFFu);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 128) ok = false;
 #endif
         g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);

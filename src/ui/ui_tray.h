@@ -1,11 +1,11 @@
-// ui_tray.h - optional tray icon + status / settings window (ui_tray=1). Included by ffxivopt.cpp.
+// ui_tray.h - optional tray icon + status / settings window (ui_tray=1). Included by swiftcast.cpp.
 //
 // * Its own low-priority thread with its own hidden window and message loop; nothing of the game is touched: no
 //   Present / ResizeBuffers / WndProc hook, no overlay.
 // * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
 //   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed
 //   dark Windows 11 settings style with 3 tabs ("기본 / Basic", "세부 항목 / Details", "정보 / Info"), Korean/English
-//   language selection (auto = Korean on Korean Windows, English otherwise), and immediate auto-save to ffxivopt.ini.
+//   language selection (auto = Korean on Korean Windows, English otherwise), and immediate auto-save to swiftcast.ini.
 // * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the
 //   DLL's own import table stays KERNEL32 / USER32 / GDI32.
 // * The thread is created from DllMain but only starts running once the loader lock is released; DllMain never waits
@@ -397,7 +397,7 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static DWORD WINAPI thread_main(void*)
 {
-#ifndef FFXIVOPT_SELFTEST
+#ifndef SWIFTCAST_SELFTEST
     HMODULE selfRef = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void*)&thread_main, &selfRef);
 #endif
@@ -478,7 +478,7 @@ static DWORD WINAPI thread_main(void*)
     }
     g_threadExit.fetch_add(1);
     logf("ui: tray thread ended");
-#ifndef FFXIVOPT_SELFTEST
+#ifndef SWIFTCAST_SELFTEST
     if (selfRef) FreeLibraryAndExitThread(selfRef, 0);
 #endif
     return 0;

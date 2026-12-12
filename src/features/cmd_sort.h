@@ -44,7 +44,7 @@ static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi)
         memcpy(t_sortBuf + n, src + lo, n * sizeof(kern::Cmd));
         contract = n <= 7 || memcmp(t_sortBuf, t_sortBuf + n, n * sizeof(kern::Cmd)) == 0;
         kern::cmd_sort(t_sortBuf, t_sortBuf + n, 0, (int32_t)n - 1);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 32) t_sortBuf[n - 1].c ^= 1;
 #endif
     }

@@ -5,7 +5,7 @@ namespace ui {
 enum LangMode : int { LANG_AUTO = 0, LANG_EN = 1, LANG_KO = 2, LANG_COUNT = 3 };
 
 static int g_langMode = LANG_AUTO;        // ui_lang=auto|en|ko
-static wchar_t g_iniPath[MAX_PATH];       // where auto-save writes (ffxivopt.ini next to DLL; tests: temp file)
+static wchar_t g_iniPath[MAX_PATH];       // where auto-save writes (swiftcast.ini next to DLL; tests: temp file)
 
 // ---------------------------------------------------------------- language helpers
 static inline bool is_ko()
@@ -30,9 +30,9 @@ static void load_lang()
 // ---------------------------------------------------------------- string table
 struct FeatText { const wchar_t* name; const wchar_t* desc; };
 struct FeatTextTable {
-#define FFXIVOPT_FT_FIELD(E, fld, ...) FeatText fld;
-    FFXIVOPT_FEATURES(FFXIVOPT_FT_FIELD)
-#undef FFXIVOPT_FT_FIELD
+#define SWIFTCAST_FT_FIELD(E, fld, ...) FeatText fld;
+    SWIFTCAST_FEATURES(SWIFTCAST_FT_FIELD)
+#undef SWIFTCAST_FT_FIELD
 };
 static_assert(sizeof(FeatTextTable) == sizeof(FeatText) * F_COUNT && alignof(FeatTextTable) == alignof(FeatText), "FeatTextTable layout");
 
@@ -141,9 +141,9 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.btnClose && l.msgAutoSaveFail && l.msgMasterOn && l.msgMasterOff && l.msgTileOn && l.msgTileOff
         && l.msgNextLaunch && l.msgLatencySaved && l.msgLangSaved && l.msgCopied && l.msgCopyFail
         && l.msgReset && l.msgAllOn && l.msgAllOff && l.msgSaved;
-#define FFXIVOPT_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc
-    return uiOk FFXIVOPT_FEATURES(FFXIVOPT_FT_CHK);
-#undef FFXIVOPT_FT_CHK
+#define SWIFTCAST_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc
+    return uiOk SWIFTCAST_FEATURES(SWIFTCAST_FT_CHK);
+#undef SWIFTCAST_FT_CHK
 }
 
 } // namespace ui

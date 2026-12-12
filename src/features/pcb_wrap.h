@@ -32,7 +32,7 @@ static uint64_t hk_PcbWrap(void* a, void* b, void* c, void* d)
     const long long idx = g_vWrap.calls.fetch_add(1, std::memory_order_relaxed);
     alignas(16) uint8_t buf[kern::kPcbBufBytes];
     kern::pcb_zero3k_sse(buf);   // the verify build always zeroes (pcb_skip_zero is a perf-only option)
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_finTestCorrupt & 1) buf[1234] = 1;
 #endif
     if (fin_verify(g_vWrap, idx)) {

@@ -5,8 +5,8 @@
 //      8-thread concurrent Map + render Upload + live ON/OFF drain stress, hook integrity, VERIFY checks)
 //   3) status_json (18 resolved, worker_chain_wake, staging_pool)
 // Argument: bench (default) | retail
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include <vector>
 #include <thread>

@@ -1,4 +1,4 @@
-// hook_selftest.cpp - installs the real hook engine of ffxivopt.cpp (VERIFY_EQUIVALENCE build) on a
+// hook_selftest.cpp - installs the real hook engine of swiftcast.cpp (VERIFY_EQUIVALENCE build) on a
 // DONT_RESOLVE mapping of the stock exe, then calls the hooked entry points. Every call goes
 // target -> jmp rel32 -> relay -> verify detour -> trampoline (relocated prologue) -> original,
 // and the detour compares the new kernel against the original result.
@@ -13,9 +13,9 @@
 // (sphere radius halved inside the lane computation only) must be caught by both the replica and the original-SST check.
 // Argument: bench (default) | retail | exe path. Every address comes from the AOB resolver; SST / q40 / occl run under the
 // default MXCSR and FTZ|DAZ (alternating blocks of 1024 calls).
-#define FFXIVOPT_SELFTEST
+#define SWIFTCAST_SELFTEST
 #define VERIFY_EQUIVALENCE
-#include "../src/ffxivopt.cpp"
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include "icm_gen.h"
 #include <random>
@@ -397,7 +397,7 @@ int wmain(int argc, wchar_t** argv)
 
     const long long mm = sstMism + g_vSST.mismatches + g_vQ40.mismatches + g_vOCCL.mismatches + g_nt.orderMismatch + icm_mismatches();
     g_cfg.sst = 2; g_cfg.q40 = g_cfg.occl = 1; g_cfg.posttick = 1; g_cfg.icm = 1;
-    if (GetEnvironmentVariableW(L"FFXIVOPT_SELFTEST_JSON_DIR", g_cfg.logDir, MAX_PATH)) write_result_json(true);   // exercises the verify-gate input
+    if (GetEnvironmentVariableW(L"SWIFTCAST_SELFTEST_JSON_DIR", g_cfg.logDir, MAX_PATH)) write_result_json(true);   // exercises the verify-gate input
     const bool pass = mm == 0 && g_ptFail == 0 && g_icmFail == 0 && g_rtFail == 0 && g_vSST.rejXz.load() > 0;
     printf("hook self-test (%s): SST hits v1=%lld v2=%lld, X/Z-rejected (v2) %lld, verify mismatches=%lld, posttick failures=%d, icm failures=%d, runtime toggle failures=%d -> %s\n", exe_kind(g_res.im.timeDateStamp, g_res.im.sizeOfImage),
            hits[1], hits[2], g_vSST.rejXz.load(), mm, g_ptFail, g_icmFail, g_rtFail, pass ? "PASS" : "FAIL");

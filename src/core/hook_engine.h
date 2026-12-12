@@ -275,7 +275,7 @@ static uint8_t* g_imageBase;
 // Main-thread-only counters, read racily by the stats thread: plain load + store, no lock prefix.
 static inline void nt_add(std::atomic<long long>& a, long long v) { a.store(a.load(std::memory_order_relaxed) + v, std::memory_order_relaxed); }
 
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
 static void (*g_pcbTestVisit)(const uint8_t* node, const void* buf);   // leaf visit recorder
 static unsigned g_finTestCorrupt;   // negative tests of the VERIFY paths: 1 wrap, 2 decode, 4 q32, 8 raysphere, 16 pose,
                                     // 32 cmd_sort, 64 raytri, 128 alloc_lock, 256 pt_skip, 512 chainwake, 1024 staging, 2048 frustum,

@@ -1,13 +1,13 @@
 // ui_selftest.cpp - smoke test of the tray UI (src/ui_tray.h) in this process: thread start, tray icon, status window
 // (Direct2D software target, fixed dark theme, 3 tabs: 기본 / 세부 항목 / 정보), group & individual runtime switches
 // by mouse clicks and keyboard, startup-fixed / not-installed tiles (next start only), overwritten tile, frame-latency
-// segments, diagnostic formatting/copy, ffxivopt.ini save (temp file), clean exit paths, no handle / GDI / USER
+// segments, diagnostic formatting/copy, swiftcast.ini save (temp file), clean exit paths, no handle / GDI / USER
 // object growth over repeated lifetimes, and screenshots (basic, detail, info, states).
 // Status comes from the resolver on a read-only mapping of the retail exe; the "installed" features are simulated
 // (relay slots and patch bytes in this test's memory), so nothing is patched anywhere.
 //   ui_selftest.exe [screenshot dir]   (default: out\reports\retail_port next to the exe's out folder)
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")

@@ -32,7 +32,7 @@ static void hk_QsToMat4(const float* qs, float* out)
     if (!fin_verify(g_vSkinning, idx)) return;
     alignas(16) float m[16];
     kern::qs_to_mat4_sse(qs, m);
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_finTestCorrupt & 8192) { uint32_t u; memcpy(&u, &m[0], 4); u ^= 1u; memcpy(&m[0], &u, 4); }
 #endif
     g_vSkinning.verified.fetch_add(1, std::memory_order_relaxed);
@@ -97,7 +97,7 @@ static void hk_SkinLoop(kern::SkinLoopArgs* a)
             rd[8] = r2[2]; rd[9] = r0[3]; rd[10] = r1[3]; rd[11] = r2[3];
         }
     }
-#ifdef FFXIVOPT_SELFTEST
+#ifdef SWIFTCAST_SELFTEST
     if (g_finTestCorrupt & 8192) ref[0] = -ref[0] - 1.0f;
 #endif
     g_vSkinning.verified.fetch_add(1, std::memory_order_relaxed);

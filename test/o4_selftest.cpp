@@ -15,8 +15,8 @@
 //   raytri     single decisions (random, hits, edges, det ~ 0.001, degenerate, NaN/Inf), both whole loops with callbacks
 //              that change the ray or the vertex array; runtime OFF; switching from a second thread
 // usage: o4_selftest_{perf,verify} [bench|retail|path] [time]     time = perf build only: cost of both loops and the sort
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include "icm_gen.h"
 #include <random>
@@ -582,7 +582,7 @@ int wmain(int argc, wchar_t** argv)
     }
     char st[8192]; status_json(st, sizeof(st));
     report(strstr(st, "\"key\": \"cmd_sort\", \"state\": \"ON\"") && strstr(st, "\"key\": \"raytri_batch\", \"state\": \"ON\"") && strstr(st, "\"resolved\": 21") &&
-               feature_index("cmd_sort") == F_CMDSORT && feature_index("raytri_batch") == F_RAYTRI, "status json / ffxivopt_set_feature keys (21 resolved, %zu bytes)", strlen(st));
+               feature_index("cmd_sort") == F_CMDSORT && feature_index("raytri_batch") == F_RAYTRI, "status json / swiftcast_set_feature keys (21 resolved, %zu bytes)", strlen(st));
     printf("  near stub page: %zu of %zu bytes used\n", g_stubUsed, kStubSize);
 #ifdef VERIFY_EQUIVALENCE
     report(fin_mismatches() == 0, "verify mismatches (negative tests excluded): %lld", fin_mismatches());
@@ -593,7 +593,7 @@ int wmain(int argc, wchar_t** argv)
         for (size_t i = 0; i < t0.size(); ++i) printf("  %-48s %9.2f -> %9.2f  %5.2fx\n", t0[i].name, t0[i].ns, t1[i].ns, t0[i].ns / t1[i].ns);
     }
 #endif
-    if (GetEnvironmentVariableW(L"FFXIVOPT_SELFTEST_JSON_DIR", g_cfg.logDir, MAX_PATH)) write_result_json(true);
+    if (GetEnvironmentVariableW(L"SWIFTCAST_SELFTEST_JSON_DIR", g_cfg.logDir, MAX_PATH)) write_result_json(true);
     printf("o4 self-test (%s, %s exe): %s (%d failed checks)\n", BUILD_KIND, exe, g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }

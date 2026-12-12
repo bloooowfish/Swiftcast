@@ -1,5 +1,5 @@
 // staging_pool.h - In-place staging reuse & lock-free SLIST_HEADER buffer pool for Client::Graphics::Kernel::DynamicBuffer.
-// Shared by ffxivopt.cpp and test/v05_selftest.cpp. Part of source_hash (build.ps1).
+// Shared by swiftcast.cpp and test/v05_selftest.cpp. Part of source_hash (build.ps1).
 #pragma once
 #include <windows.h>
 #include <stdint.h>
@@ -67,7 +67,7 @@ struct StagingPool {
 
     inline void add_stat(StatIdx idx)
     {
-#if defined(FFXIVOPT_SELFTEST) || defined(VERIFY_EQUIVALENCE)
+#if defined(SWIFTCAST_SELFTEST) || defined(VERIFY_EQUIVALENCE)
         long long one[S_COUNT] = {};
         one[idx] = 1;
         flush_stat_array(one);

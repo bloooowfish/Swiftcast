@@ -1,5 +1,5 @@
 // icm_hook_selftest.cpp - the SHIPPED (perf build) IntersectCheckMaterial detour, offline. No game run.
-// Installs the real hook engine of ffxivopt.cpp on a DONT_RESOLVE mapping of the stock exe:
+// Installs the real hook engine of swiftcast.cpp on a DONT_RESOLVE mapping of the stock exe:
 //   ICM 0x14213AA80 -> jmp rel32 -> relay -> hk_ICM -> kern::icm_batched -> survivors call SST
 // and compares every call with the ORIGINAL ICM (its trampoline) on the same inputs:
 //   * recorder functor: vtbl[1] = the game's delegate thunk 0x14213BB90, [f+0x40] = a recorder that forwards to one of
@@ -13,8 +13,8 @@
 // trampoline; the original ICM's own SST call goes through hk_SST_v2 = the F_Flip_K2 configuration).
 // Both phases run with the default MXCSR and with FTZ|DAZ. Finally a cost comparison K2 vs K3 through the real entry.
 // Exit code 0 = PASS.
-#define FFXIVOPT_SELFTEST
-#include "../src/ffxivopt.cpp"
+#define SWIFTCAST_SELFTEST
+#include "../src/swiftcast.cpp"
 #include "test_common.h"
 #include "icm_gen.h"
 #include <float.h>
