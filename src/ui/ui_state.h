@@ -9,7 +9,8 @@ enum : UINT_PTR { TIMER_WATCH = 1, TIMER_REFRESH = 2, TIMER_TEST_TIMEOUT = 3, TI
 enum : int { IDM_OPEN = 1001, IDM_LOGDIR = 1002, IDM_HIDE = 1003 };
 enum Tab : int { TAB_BASIC = 0, TAB_DETAIL = 1, TAB_INFO = 2, TAB_COUNT = 3 };
 enum HitKind : int { H_NONE, H_TAB, H_MASTER, H_TILE, H_SEG, H_LANG, H_BTN };
-enum : int { B_CLOSE, B_ALL, B_LOG, B_COPY, B_RESET, B_COUNT };
+enum : int { B_CLOSE, B_ALL, B_LOG, B_COPY, B_RESET, B_WEB, B_COUNT };
+static const wchar_t* const kProjectUrl = L"https://github.com/bloooowfish/Swiftcast";
 
 typedef BOOL(WINAPI* PFN_ShellNotifyIconW)(DWORD, PNOTIFYICONDATAW);
 typedef HINSTANCE(WINAPI* PFN_ShellExecuteW)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
@@ -38,6 +39,9 @@ static uint8_t g_want[F_COUNT];           // desired state per feature (auto-sav
 static int g_wantLat;                     // desired dxgi_max_latency
 static bool g_dirty;
 static wchar_t g_msg[160];                // footer message
+static ULONGLONG g_msgTick;               // when g_msg was set (cleared after kMsgMs unless saving failed)
+static ULONGLONG g_resetArmUntil;         // Reset Defaults armed (first click) until this tick; 0 = not armed
+static const ULONGLONG kMsgMs = 4000, kResetArmMs = 3000;
 static int g_tab = TAB_BASIC;
 // test / diagnostics
 static std::atomic<int> g_iconAdded{0}, g_iconDeleted{0}, g_saves{0}, g_copies{0}, g_threadExit{0}, g_paints{0}, g_paintErrors{0};
@@ -306,10 +310,11 @@ static size_t format_diag(wchar_t* out, size_t cap)
 
 // ---------------------------------------------------------------- layout & shared interaction state
 static const float kPad = 24.0f;
+static const float kDetailTop = 134.0f;   // TAB_DETAIL: first tile row (group headers sit above it)
 static float g_curW = 560.0f, g_curH = 348.0f;
 struct RectF4 { float l, t, r, b; };
 static RectF4 g_tabR[TAB_COUNT], g_masterR, g_tileR[F_COUNT], g_segR[5], g_langR[LANG_COUNT], g_btnR[B_COUNT];
-static RectF4 g_dxCard, g_tabBar, g_infoCard, g_langCard, g_actionCard;
+static RectF4 g_dxCard, g_tabBar, g_infoCard, g_langCard, g_actionCard, g_aboutCard;
 static UINT g_dpi = 96;
 static float g_scale = 1.0f;              // fit-to-work-area scale of the whole content
 static int g_hot = -1, g_press = -1, g_focus = -1;   // packed hit ids: kind * 100 + index
@@ -320,8 +325,8 @@ static float g_masterKnob;                // animated master toggle knob positio
 static void tab_size(int tab, float* w, float* h)
 {
     detail_layout_init();
-    if (tab == TAB_DETAIL) { *w = 680.0f; *h = 106.0f + g_detailRows * 36.0f + 88.0f; }
-    else if (tab == TAB_INFO) { *w = 560.0f; *h = 486.0f; }
+    if (tab == TAB_DETAIL) { *w = 680.0f; *h = kDetailTop + g_detailRows * 36.0f + 104.0f; }
+    else if (tab == TAB_INFO) { *w = 560.0f; *h = 600.0f; }
     else { *w = 560.0f; *h = 348.0f; }
 }
 
@@ -340,21 +345,23 @@ static void layout()
     g_masterR = {kPad, 106.0f, g_curW - kPad, 186.0f};
     g_dxCard  = {kPad, 196.0f, g_curW - kPad, 288.0f};
     g_segN = g_wantLat > 3 ? 5 : 4;
-    const float sy = g_dxCard.t + 13.0f, sw = g_segN > 4 ? 44.0f : 54.0f;
-    const float sx = g_dxCard.r - 16.0f - g_segN * sw;
-    for (int k = 0; k < g_segN; ++k) g_segR[k] = {sx + k * sw, sy, sx + (k + 1) * sw, sy + 30.0f};
+    // segment 0 ("Game" = keep the game's own value) is wider than the numeric ones
+    const float sy = g_dxCard.t + 13.0f, sw = g_segN > 4 ? 40.0f : 46.0f, sw0 = g_segN > 4 ? 70.0f : 76.0f;
+    const float sx = g_dxCard.r - 16.0f - sw0 - (g_segN - 1) * sw;
+    g_segR[0] = {sx, sy, sx + sw0, sy + 30.0f};
+    for (int k = 1; k < g_segN; ++k) g_segR[k] = {sx + sw0 + (k - 1) * sw, sy, sx + sw0 + k * sw, sy + 30.0f};
 
-    // TAB_DETAIL (680 x (106 + g_detailRows * 36 + 88)): 2 columns x g_detailRows compact tiles
+    // TAB_DETAIL (680 x (kDetailTop + g_detailRows * 36 + 104)): 2 group headers + 2 columns x g_detailRows compact tiles
     const float cgap = 12.0f, cw = (g_curW - 2 * kPad - cgap) / 2.0f, th = 32.0f, tgap = 4.0f;
     for (int c = 0; c < 2; ++c) {
         const float cx = kPad + c * (cw + cgap);
         for (int r = 0; r < g_colCount[c]; ++r) {
-            const float y = 106.0f + r * (th + tgap);
+            const float y = kDetailTop + r * (th + tgap);
             g_tileR[g_colFeat[c][r]] = {cx, y, cx + cw, y + th};
         }
     }
 
-    // TAB_INFO (560x486): status card (3 rows) + language card + troubleshooting card (3 buttons)
+    // TAB_INFO (560x600): status card (3 rows) + language card + troubleshooting card (3 buttons) + about card
     g_infoCard   = {kPad, 106.0f, g_curW - kPad, 236.0f};
     g_langCard   = {kPad, 246.0f, g_curW - kPad, 302.0f};
     const float lw = 76.0f, lx0 = g_langCard.r - 16.0f - (float)LANG_COUNT * lw, ly = g_langCard.t + 13.0f;
@@ -364,6 +371,8 @@ static void layout()
     g_btnR[B_LOG]   = {g_actionCard.l + 16.0f,  abY, g_actionCard.l + 134.0f, abY + 32.0f};
     g_btnR[B_COPY]  = {g_btnR[B_LOG].r + 8.0f,  abY, g_btnR[B_LOG].r + 144.0f, abY + 32.0f};
     g_btnR[B_RESET] = {g_btnR[B_COPY].r + 8.0f, abY, g_btnR[B_COPY].r + 130.0f, abY + 32.0f};
+    g_aboutCard  = {kPad, 418.0f, g_curW - kPad, 522.0f};
+    g_btnR[B_WEB]   = {g_aboutCard.r - 16.0f - 128.0f, g_aboutCard.t + 10.0f, g_aboutCard.r - 16.0f, g_aboutCard.t + 38.0f};
 
     // footer (status message left + single Close button right)
     const float by = g_curH - 18.0f - 32.0f;
@@ -387,6 +396,7 @@ static int hit(float x, float y)   // DIP
         if (in(g_btnR[B_LOG])) return H_BTN * 100 + B_LOG;
         if (in(g_btnR[B_COPY])) return H_BTN * 100 + B_COPY;
         if (in(g_btnR[B_RESET])) return H_BTN * 100 + B_RESET;
+        if (in(g_btnR[B_WEB])) return H_BTN * 100 + B_WEB;
     }
     return -1;
 }
@@ -401,7 +411,7 @@ static bool hit_point(int kind, int idx, POINT* pt)
     else if (kind == H_LANG && g_tab == TAB_INFO && idx >= 0 && idx < LANG_COUNT) r = &g_langR[idx];
     else if (kind == H_BTN && idx >= 0 && idx < B_COUNT) {
         if (idx == B_CLOSE || (idx == B_ALL && g_tab == TAB_DETAIL) ||
-            ((idx == B_LOG || idx == B_COPY || idx == B_RESET) && g_tab == TAB_INFO))
+            ((idx == B_LOG || idx == B_COPY || idx == B_RESET || idx == B_WEB) && g_tab == TAB_INFO))
             r = &g_btnR[idx];
     }
     if (!r) return false;
@@ -430,7 +440,16 @@ static bool save_ini()
     return true;
 }
 
-static void set_msg(const wchar_t* s) { wcscpy_s(g_msg, s); }
+static void set_msg(const wchar_t* s) { wcscpy_s(g_msg, s); g_msgTick = GetTickCount64(); }
+// 1 s refresh tick: drop a stale footer message (a failed save stays visible) and disarm Reset Defaults; true = repaint
+static bool ui_expire()
+{
+    const ULONGLONG now = GetTickCount64();
+    bool changed = false;
+    if (g_msg[0] && !g_dirty && now - g_msgTick >= kMsgMs) { g_msg[0] = 0; changed = true; }
+    if (g_resetArmUntil && now >= g_resetArmUntil) { g_resetArmUntil = 0; changed = true; }
+    return changed;
+}
 
 static void auto_save(const wchar_t* okMsg)
 {

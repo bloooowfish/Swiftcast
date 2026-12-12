@@ -74,7 +74,6 @@ struct LangStrings {
     const wchar_t* masterDesc;
 
     const wchar_t* latTitle;
-    const wchar_t* latRestart;
     const wchar_t* latDefault;
     const wchar_t* latDesc;
     const wchar_t* latHintPending;
@@ -86,6 +85,9 @@ struct LangStrings {
     const wchar_t* badgeRestart;
     const wchar_t* badgeDisabled;
     const wchar_t* detailHoverHint;
+    const wchar_t* grpRender;
+    const wchar_t* grpAnim;
+    const wchar_t* grpCountFmt;
 
     const wchar_t* statusTitle;
     const wchar_t* verVerifyFmt;
@@ -103,7 +105,13 @@ struct LangStrings {
     const wchar_t* btnOpenLogs;
     const wchar_t* btnCopyDiag;
     const wchar_t* btnResetDefaults;
+    const wchar_t* btnResetConfirm;
     const wchar_t* infoTrayHint;
+    const wchar_t* aboutTitle;
+    const wchar_t* aboutDisclaimer;
+    const wchar_t* aboutCredits;
+    const wchar_t* aboutTrademark;
+    const wchar_t* btnProject;
 
     const wchar_t* btnClose;
     const wchar_t* msgAutoSaveFail;
@@ -117,6 +125,7 @@ struct LangStrings {
     const wchar_t* msgCopied;
     const wchar_t* msgCopyFail;
     const wchar_t* msgReset;
+    const wchar_t* msgResetArm;
     const wchar_t* msgAllOn;
     const wchar_t* msgAllOff;
     const wchar_t* msgSaved;
@@ -133,14 +142,16 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.btnTurnAllOff && l.btnTurnAllOn && l.pillAttentionFmt && l.pillMismatchFmt && l.pillActiveFmt && l.pillAllOff
         && l.tabGeneral && l.tabDetails && l.tabInfo
         && l.masterPillAttentionFmt && l.masterPillMismatchFmt && l.masterPillRestart && l.masterPillPartialFmt && l.masterTitle && l.masterDesc
-        && l.latTitle && l.latRestart && l.latDefault && l.latDesc && l.latHintPending && l.latHintRec
+        && l.latTitle && l.latDefault && l.latDesc && l.latHintPending && l.latHintRec
         && l.badgeOverwritten && l.badgeFailed && l.badgeMismatch && l.badgeRestart && l.badgeDisabled && l.detailHoverHint
+        && l.grpRender && l.grpAnim && l.grpCountFmt
         && l.statusTitle && l.verVerifyFmt && l.optAttMisFmt && l.optAttFmt && l.optMisFmt && l.optActiveFmt
         && l.lblVersion && l.lblOptimization && l.lblLatency && l.lblLanguage && l.langAuto
-        && l.troubleTitle && l.troubleDesc && l.btnOpenLogs && l.btnCopyDiag && l.btnResetDefaults && l.infoTrayHint
+        && l.troubleTitle && l.troubleDesc && l.btnOpenLogs && l.btnCopyDiag && l.btnResetDefaults && l.btnResetConfirm && l.infoTrayHint
+        && l.aboutTitle && l.aboutDisclaimer && l.aboutCredits && l.aboutTrademark && l.btnProject
         && l.btnClose && l.msgAutoSaveFail && l.msgMasterOn && l.msgMasterOff && l.msgTileOn && l.msgTileOff
         && l.msgNextLaunch && l.msgLatencySaved && l.msgLangSaved && l.msgCopied && l.msgCopyFail
-        && l.msgReset && l.msgAllOn && l.msgAllOff && l.msgSaved;
+        && l.msgReset && l.msgResetArm && l.msgAllOn && l.msgAllOff && l.msgSaved;
 #define SWIFTCAST_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc
     return uiOk SWIFTCAST_FEATURES(SWIFTCAST_FT_CHK);
 #undef SWIFTCAST_FT_CHK

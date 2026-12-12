@@ -46,8 +46,7 @@ static constexpr LangStrings kLangKo = {
     .masterDesc             = L"프레임 저하를 유발하는 CPU 연산 병목을 줄여 성능을 높입니다.",
 
     .latTitle               = L"입력 반응 속도",
-    .latRestart             = L"재시작",
-    .latDefault             = L"기본",
+    .latDefault             = L"게임 기본",
     .latDesc                = L"미리 쌓는 프레임을 줄여 조작 응답 지연을 낮춥니다.",
     .latHintPending         = L"변경 사항은 자동 저장되며, 다음 실행부터 적용됩니다. (권장: 2)",
     .latHintRec             = L"'2'를 권장하며, 변경 시 다음 실행부터 적용됩니다.",
@@ -59,6 +58,9 @@ static constexpr LangStrings kLangKo = {
     .badgeRestart           = L"재시작 적용",
     .badgeDisabled          = L"비활성",
     .detailHoverHint        = L"항목에 마우스를 올리면 설명이 표시됩니다. 스위치는 즉시 적용됩니다.",
+    .grpRender              = L"렌더링 및 엔진",
+    .grpAnim                = L"애니메이션 및 충돌",
+    .grpCountFmt            = L"%d/%d 켜짐",
 
     // 정보 탭
     .statusTitle            = L"상태",
@@ -77,7 +79,13 @@ static constexpr LangStrings kLangKo = {
     .btnOpenLogs            = L"로그 폴더 열기",
     .btnCopyDiag            = L"진단 정보 복사",
     .btnResetDefaults       = L"기본값 복원",
+    .btnResetConfirm        = L"복원 확인",
     .infoTrayHint           = L"트레이 아이콘을 숨겨도 최적화는 계속 유지됩니다.",
+    .aboutTitle             = L"프로그램 정보",
+    .aboutDisclaimer        = L"비공식 서드파티 도구이며 Square Enix와 제휴 또는 보증 관계가 없습니다.",
+    .aboutCredits           = L"참고 프로젝트: FFXIVClientStructs, Dalamud",
+    .aboutTrademark         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD.",
+    .btnProject             = L"프로젝트 페이지",
 
     // 하단 푸터 및 안내 메시지
     .btnClose               = L"닫기",
@@ -92,6 +100,7 @@ static constexpr LangStrings kLangKo = {
     .msgCopied              = L"진단 정보를 클립보드에 복사했습니다",
     .msgCopyFail            = L"클립보드 복사에 실패했습니다",
     .msgReset               = L"권장 설정으로 복원 및 저장되었습니다",
+    .msgResetArm            = L"3초 안에 한 번 더 누르면 권장 설정으로 복원합니다",
     .msgAllOn               = L"모든 최적화를 켜고 저장했습니다",
     .msgAllOff              = L"모든 최적화를 끄고 저장했습니다",
     .msgSaved               = L"설정이 저장되었습니다",

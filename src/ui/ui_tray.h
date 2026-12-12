@@ -62,8 +62,10 @@ static void switch_tab(HWND h, int t)
     g_press = -1;
     const int k = g_focus >= 0 ? g_focus / 100 : -1;
     if (k == H_MASTER || k == H_SEG || k == H_TILE || k == H_LANG ||
-        (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET)))
+        (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET ||
+                        g_focus % 100 == B_WEB)))
         g_focus = H_TAB * 100 + t;
+    g_resetArmUntil = 0;
     resize_to_tab(h);
 }
 
@@ -71,6 +73,7 @@ static void activate(HWND h, int id)
 {
     if (id < 0) return;
     const int kind = id / 100, idx = id % 100;
+    if (!(kind == H_BTN && idx == B_RESET)) g_resetArmUntil = 0;   // any other action disarms Reset Defaults
     if (kind == H_TAB) {
         switch_tab(h, idx);
     } else if (kind == H_MASTER) {
@@ -118,6 +121,14 @@ static void activate(HWND h, int id)
             if (copy_diag()) set_msg(S().msgCopied);
             else set_msg(S().msgCopyFail);
         } else if (idx == B_RESET) {
+            // two-step: the first click only arms the button (no modal over the game), a second one within 3 s resets
+            if (!g_resetArmUntil || GetTickCount64() >= g_resetArmUntil) {
+                g_resetArmUntil = GetTickCount64() + kResetArmMs;
+                set_msg(S().msgResetArm);
+                InvalidateRect(h, nullptr, FALSE);
+                return;
+            }
+            g_resetArmUntil = 0;
             for (int f = 0; f < F_COUNT; ++f) {
                 if (!tile_state(f).enabled) continue;
                 g_want[f] = 1;
@@ -129,6 +140,8 @@ static void activate(HWND h, int id)
             anim_start(h);
             logf("ui: reset to defaults");
             auto_save(S().msgReset);
+        } else if (idx == B_WEB) {
+            if (p_ShellExecuteW && !g_test) p_ShellExecuteW(nullptr, L"open", kProjectUrl, nullptr, nullptr, SW_SHOWNORMAL);
         } else if (idx == B_CLOSE) { DestroyWindow(h); return; }
         else if (idx == B_ALL) {
             int lt = 0, lo = 0; batch_counts(&lt, &lo);
@@ -169,6 +182,7 @@ static int focus_list(int* out)
         out[n++] = H_BTN * 100 + B_LOG;
         out[n++] = H_BTN * 100 + B_COPY;
         out[n++] = H_BTN * 100 + B_RESET;
+        out[n++] = H_BTN * 100 + B_WEB;
     }
     out[n++] = H_BTN * 100 + B_CLOSE;
     return n;
@@ -275,7 +289,7 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         break;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_TIMER:
-        if (w == TIMER_REFRESH) { icon_tip_update(); if (anim_step()) anim_start(h); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (w == TIMER_REFRESH) { icon_tip_update(); ui_expire(); if (anim_step()) anim_start(h); InvalidateRect(h, nullptr, FALSE); return 0; }
         if (w == TIMER_ANIM) { if (!anim_step()) KillTimer(h, TIMER_ANIM); InvalidateRect(h, nullptr, FALSE); return 0; }
         break;
     case WM_CLOSE: DestroyWindow(h); return 0;
@@ -297,7 +311,7 @@ static void open_window()
     if (!g_test) load_lang();
     for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
     g_wantLat = g_cfg.maxLatency;
-    g_dirty = false; g_msg[0] = 0; g_tab = TAB_BASIC;
+    g_dirty = false; g_msg[0] = 0; g_resetArmUntil = 0; g_tab = TAB_BASIC;
     layout();
     for (int f = 0; f < F_COUNT; ++f) g_knob[f] = tile_state(f).on ? 1.0f : 0.0f;
     g_masterKnob = master_state().toggleOn ? 1.0f : 0.0f;

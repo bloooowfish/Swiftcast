@@ -46,8 +46,7 @@ static constexpr LangStrings kLangEn = {
     .masterDesc             = L"Reduces CPU bottlenecks to improve frame rate and smoothness.",
 
     .latTitle               = L"Input Latency",
-    .latRestart             = L"Restart",
-    .latDefault             = L"Default",
+    .latDefault             = L"Game",
     .latDesc                = L"Reduces queued frames to lower input-to-display latency.",
     .latHintPending         = L"Saved automatically. Takes effect after restarting the game. (Rec: 2)",
     .latHintRec             = L"'2' is recommended. Changes take effect on next launch.",
@@ -59,6 +58,9 @@ static constexpr LangStrings kLangEn = {
     .badgeRestart           = L"Restart",
     .badgeDisabled          = L"Disabled",
     .detailHoverHint        = L"Hover an item to view its description. Switches apply immediately.",
+    .grpRender              = L"Rendering & Engine",
+    .grpAnim                = L"Animation & Collision",
+    .grpCountFmt            = L"%d/%d on",
 
     // Info tab
     .statusTitle            = L"Status",
@@ -77,7 +79,13 @@ static constexpr LangStrings kLangEn = {
     .btnOpenLogs            = L"Open Logs",
     .btnCopyDiag            = L"Copy Diagnostics",
     .btnResetDefaults       = L"Reset Defaults",
+    .btnResetConfirm        = L"Confirm Reset",
     .infoTrayHint           = L"Optimizations keep running even if you hide the tray icon.",
+    .aboutTitle             = L"About",
+    .aboutDisclaimer        = L"Unofficial third-party tool. Not affiliated with or endorsed by Square Enix.",
+    .aboutCredits           = L"Credits: FFXIVClientStructs, Dalamud",
+    .aboutTrademark         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD.",
+    .btnProject             = L"Project Page",
 
     // Footer & status messages
     .btnClose               = L"Close",
@@ -92,6 +100,7 @@ static constexpr LangStrings kLangEn = {
     .msgCopied              = L"Diagnostics copied to clipboard",
     .msgCopyFail            = L"Failed to copy diagnostics",
     .msgReset               = L"Restored default settings and saved",
+    .msgResetArm            = L"Click again within 3 seconds to restore defaults",
     .msgAllOn               = L"All optimizations enabled and saved",
     .msgAllOff              = L"All optimizations disabled and saved",
     .msgSaved               = L"Settings saved",

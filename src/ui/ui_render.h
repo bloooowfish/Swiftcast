@@ -329,10 +329,8 @@ static void paint(HWND h, HDC dstDC)
         text(g_gx.name, latTitle, lx, D.t + 14.0f, lx + 110.0f, D.t + 38.0f, g_th.text);
         Tone tn; dxgi_status(b, ARRAYSIZE(b), &tn);
         const float px = lx + text_w(g_gx.name, latTitle) + 8.0f;
-        const float pw = pill(px, D.t + 15.0f, b, tone(tn), g_gx.sm, false, 22.0f);
-        const bool latPending = g_wantLat != g_cfg.maxLatency;
-        if (latPending && px + pw + 66.0f < g_segR[0].l)
-            pill(px + pw + 6.0f, D.t + 15.0f, S().latRestart, g_th.accent, g_gx.sm, false, 22.0f);
+        pill(px, D.t + 15.0f, b, tone(tn), g_gx.sm, false, 22.0f);
+        const bool latPending = g_wantLat != g_cfg.maxLatency;   // spelled out once, in the accent hint line below
 
         for (int k = 0; k < g_segN; ++k) {
             const RectF4& S_ = g_segR[k];
@@ -352,24 +350,41 @@ static void paint(HWND h, HDC dstDC)
              latPending ? S().latHintPending : S().latHintRec,
              lx, D.t + 68.0f, D.r - 16.0f, D.b - 8.0f, latPending ? g_th.accent : g_th.text3);
     } else if (g_tab == TAB_DETAIL) {
+        // group headers (kFeat[].uiCol): name left, "n/m on" right, over each column
+        for (int c = 0; c < 2; ++c) {
+            if (!g_colCount[c]) continue;
+            const RectF4& T0 = g_tileR[g_colFeat[c][0]];
+            int con = 0;
+            for (int r = 0; r < g_colCount[c]; ++r) {
+                const int f = g_colFeat[c][r];
+                con += g_feat[f].installed && g_feat[f].on.load();
+            }
+            wchar_t cnt[32]; swprintf_s(cnt, S().grpCountFmt, con, g_colCount[c]);
+            const float cy0 = kDetailTop - 26.0f, cy1 = kDetailTop - 4.0f;
+            const float cntW = text_w(g_gx.sm, cnt);
+            text(g_gx.h2, c == 0 ? S().grpRender : S().grpAnim, T0.l + 4.0f, cy0, T0.r - cntW - 16.0f, cy1, g_th.text2);
+            text(g_gx.sm, cnt, T0.r - 4.0f - cntW, cy0, T0.r, cy1, g_th.text3);
+        }
         for (int c = 0; c < 2; ++c)
             for (int row = 0; row < g_colCount[c]; ++row) paint_tile(g_colFeat[c][row]);
 
-        const float hy = 106.0f + g_detailRows * 36.0f + 2.0f;
+        // 2-line description area: line 1 = name + state, line 2 = description
+        const float hy = kDetailTop + g_detailRows * 36.0f + 4.0f;
         int active = -1;
         if (g_hot >= H_TILE * 100 && g_hot < H_TILE * 100 + F_COUNT) active = g_hot - H_TILE * 100;
         else if (g_focus >= H_TILE * 100 && g_focus < H_TILE * 100 + F_COUNT) active = g_focus - H_TILE * 100;
         if (active >= 0) {
             const TileState st = tile_state(active);
             const FeatText& ft = feat_text(active);
-            if (st.tone == T_BAD || st.tone == T_WARN || *st.tag)
-                swprintf_s(b, L"%s (%s) — %s", ft.name, *st.tag ? st.tag : st.label, ft.desc);
-            else
-                swprintf_s(b, L"%s — %s", ft.name, ft.desc);
-            text(g_gx.body, b, kPad + 2.0f, hy, g_curW - kPad, hy + 24.0f, g_th.text2);
+            const float nameW = text_w(g_gx.tileName, ft.name);
+            text(g_gx.tileName, ft.name, kPad + 2.0f, hy, g_curW - kPad, hy + 20.0f, g_th.text);
+            const wchar_t* stateTxt = *st.tag ? st.tag : st.label;
+            const D2D1_COLOR_F scol = st.tone == T_BAD ? g_th.bad : st.tone == T_WARN ? g_th.warn : *st.tag ? g_th.accent
+                                    : st.tone == T_OK ? g_th.ok : g_th.text3;
+            text(g_gx.body, stateTxt, kPad + 2.0f + nameW + 10.0f, hy, g_curW - kPad, hy + 20.0f, scol);
+            text(g_gx.body, ft.desc, kPad + 2.0f, hy + 21.0f, g_curW - kPad, hy + 41.0f, g_th.text2);
         } else {
-            text(g_gx.body, S().detailHoverHint,
-                 kPad + 2.0f, hy, g_curW - kPad, hy + 24.0f, g_th.text3);
+            text(g_gx.body, S().detailHoverHint, kPad + 2.0f, hy, g_curW - kPad, hy + 20.0f, g_th.text3);
         }
     } else {
         // TAB_INFO: 3-row status card + language card + troubleshooting card (3 buttons)
@@ -379,12 +394,13 @@ static void paint(HWND h, HDC dstDC)
         const float lx = I.l + 16.0f, vx = I.l + 132.0f, rx = I.r - 16.0f;
         text(g_gx.name, S().statusTitle, lx, I.t + 12.0f, rx, I.t + 34.0f, g_th.text);
 
-        wchar_t v1[64], v2[96], v3[64];
+        wchar_t v0[48], v1[96], v2[96], v3[64];
 #ifdef VERIFY_EQUIVALENCE
-        swprintf_s(v1, S().verVerifyFmt, SWIFTCAST_VERSION);
+        swprintf_s(v0, S().verVerifyFmt, SWIFTCAST_VERSION);
 #else
-        swprintf_s(v1, L"%hs", SWIFTCAST_VERSION);
+        swprintf_s(v0, L"%hs", SWIFTCAST_VERSION);
 #endif
+        swprintf_s(v1, L"%s  (%hs)", v0, SOURCE_HASH);
         if (bad && skipped) swprintf_s(v2, S().optAttMisFmt, on, inst, bad, skipped);
         else if (bad) swprintf_s(v2, S().optAttFmt, on, inst, bad);
         else if (skipped) swprintf_s(v2, S().optMisFmt, on, inst, skipped);
@@ -433,23 +449,42 @@ static void paint(HWND h, HDC dstDC)
         text(g_gx.body, S().troubleDesc,
              A.l + 16.0f, A.t + 31.0f, A.r - 16.0f, A.t + 50.0f, g_th.text2);
         const int ab[3] = {B_LOG, B_COPY, B_RESET};
+        const bool armed = g_resetArmUntil != 0;
         const wchar_t* const at[3] = {
             S().btnOpenLogs,
             S().btnCopyDiag,
-            S().btnResetDefaults,
+            armed ? S().btnResetConfirm : S().btnResetDefaults,
         };
         for (int i = 0; i < 3; ++i) {
             const RectF4& B = g_btnR[ab[i]];
             const int id = H_BTN * 100 + ab[i];
             const bool hot = hit_is(id);
-            fill_rr(B, 6, hot ? g_th.cardHover : g_th.tabBg);
-            stroke_rr(B, 6, g_th.stroke);
+            const bool warnBtn = armed && ab[i] == B_RESET;
+            fill_rr(B, 6, warnBtn ? D2D1::ColorF(g_th.bad.r, g_th.bad.g, g_th.bad.b, hot ? 0.30f : 0.20f) : (hot ? g_th.cardHover : g_th.tabBg));
+            stroke_rr(B, 6, warnBtn ? g_th.bad : g_th.stroke);
             if (g_focus == id) focus_ring(B, 6);
-            text(g_gx.btn, at[i], B.l, B.t, B.r, B.b, g_th.text);
+            text(g_gx.btn, at[i], B.l, B.t, B.r, B.b, warnBtn ? g_th.bad : g_th.text);
         }
 
+        // about card: disclaimer, credits, trademark + project page button
+        const RectF4& Ab = g_aboutCard;
+        fill_rr(Ab, 8, g_th.card);
+        stroke_rr(Ab, 8, g_th.stroke);
+        const RectF4& W = g_btnR[B_WEB];
+        text(g_gx.name, S().aboutTitle, Ab.l + 16.0f, Ab.t + 12.0f, W.l - 12.0f, Ab.t + 36.0f, g_th.text);
+        {
+            const int id = H_BTN * 100 + B_WEB;
+            fill_rr(W, 6, hit_is(id) ? g_th.cardHover : g_th.tabBg);
+            stroke_rr(W, 6, g_th.stroke);
+            if (g_focus == id) focus_ring(W, 6);
+            text(g_gx.btn, S().btnProject, W.l, W.t, W.r, W.b, g_th.text);
+        }
+        text(g_gx.body, S().aboutDisclaimer, Ab.l + 16.0f, Ab.t + 42.0f, Ab.r - 16.0f, Ab.t + 60.0f, g_th.text2);
+        text(g_gx.body, S().aboutCredits, Ab.l + 16.0f, Ab.t + 60.0f, Ab.r - 16.0f, Ab.t + 78.0f, g_th.text2);
+        text(g_gx.sm, S().aboutTrademark, Ab.l + 16.0f, Ab.t + 80.0f, Ab.r - 16.0f, Ab.t + 96.0f, g_th.text3);
+
         text(g_gx.sm, S().infoTrayHint,
-             kPad + 2.0f, g_actionCard.b + 6.0f, g_curW - kPad, g_actionCard.b + 24.0f, g_th.text3);
+             kPad + 2.0f, g_aboutCard.b + 6.0f, g_curW - kPad, g_aboutCard.b + 24.0f, g_th.text3);
     }
 
     // footer (auto-save status left, Close button right)

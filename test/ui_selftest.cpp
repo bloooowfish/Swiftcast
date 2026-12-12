@@ -153,9 +153,9 @@ static void cycle(int n, bool verbose)
     check(click(ui::H_SEG, 3) && ui::g_wantLat == 3, "cycle %d: segment 3 -> dxgi_max_latency wish 3", n);
     check(click(ui::H_SEG, 0) && ui::g_wantLat == 0, "cycle %d: segment '기본' -> 0", n);
     check(click(ui::H_SEG, 2) && ui::g_wantLat == 2, "cycle %d: segment 2 -> 2", n);
-    // switch to TAB_DETAIL: resizes to 680x554 scaled
-    check(click(ui::H_TAB, ui::TAB_DETAIL) && ui::g_tab == ui::TAB_DETAIL && size_matches(680.0f, 554.0f),
-          "cycle %d: switch to TAB_DETAIL (680x554 scaled)", n);
+    // switch to TAB_DETAIL: resizes to 680x598 scaled (group headers + 2-line description area)
+    check(click(ui::H_TAB, ui::TAB_DETAIL) && ui::g_tab == ui::TAB_DETAIL && size_matches(680.0f, 598.0f),
+          "cycle %d: switch to TAB_DETAIL (680x598 scaled)", n);
     // mouse: sst_prefilter (runtime relay)
     check(click(ui::H_TILE, F_SST) && g_slot[F_SST] == (void*)&g_trampMark[F_SST] && g_feat[F_SST].on.load() == 0 && tile_has(F_SST, L"꺼짐 (원본 코드)"),
           "cycle %d: click sst_prefilter -> OFF: relay slot = trampoline, tile '꺼짐 (원본 코드)'", n);
@@ -191,9 +191,9 @@ static void cycle(int n, bool verbose)
     const void* before = g_slot[F_PCBWRAP];
     check(click(ui::H_TILE, F_PCBWRAP) && g_slot[F_PCBWRAP] == before && g_feat[F_PCBWRAP].on.load() == 1, "cycle %d: overwritten tile ignores clicks", n);
     check(!tile_has(F_Q32, L"패턴 불일치"), "cycle %d: q32_batch resolved (no '패턴 불일치')", n);
-    // switch to TAB_INFO: resizes to 560x486 scaled, diagnostic format, copy, language switch, auto-saved ini, reset
-    check(click(ui::H_TAB, ui::TAB_INFO) && ui::g_tab == ui::TAB_INFO && size_matches(560.0f, 486.0f),
-          "cycle %d: switch to TAB_INFO (560x486 scaled)", n);
+    // switch to TAB_INFO: resizes to 560x600 scaled, diagnostic format, copy, language switch, auto-saved ini, reset
+    check(click(ui::H_TAB, ui::TAB_INFO) && ui::g_tab == ui::TAB_INFO && size_matches(560.0f, 600.0f),
+          "cycle %d: switch to TAB_INFO (560x600 scaled)", n);
     wchar_t diag[2048];
     const size_t dlen = ui::format_diag(diag, ARRAYSIZE(diag));
     check(dlen > 100 && wcsstr(diag, L"sst_prefilter") != nullptr && wcsstr(diag, L"+") != nullptr,
@@ -226,10 +226,16 @@ static void cycle(int n, bool verbose)
     check(sst == 2 && pt == 0 && sn == 0 && q40 == 1 && cs == 1 && rt == 1 && al == 1 && ps == 1 && cw == 1 && sp == 1 && lat == 2 && tray == 1,
           "cycle %d: auto-saved ini values sst_prefilter=%d posttick_prefetch=%d occl_snapshot=%d q40=%d cmd_sort=%d raytri_batch=%d alloc_lock=%d pt_skip=%d chain_wake=%d staging=%d lat=%d tray=%d",
           n, sst, pt, sn, q40, cs, rt, al, ps, cw, sp, lat, tray);
-    // Reset Defaults restores enabled features ON + latency 2 (from 3) while keeping language
+    // Reset Defaults is two-step: the first click only arms it, the second (within 3 s) restores enabled features ON +
+    // latency 2 (from 3) while keeping language; any other action in between disarms it
     click(ui::H_TAB, ui::TAB_BASIC); click(ui::H_SEG, 3); click(ui::H_TAB, ui::TAB_INFO);
-    check(click(ui::H_BTN, ui::B_RESET) && g_feat[F_OCCLSNAP].on.load() == 1 && ui::g_want[F_POSTTICK] == 1 && ui::g_wantLat == 2 && ui::g_langMode == ui::LANG_KO,
-          "cycle %d: Reset Defaults restores features & latency=2, preserves language", n);
+    check(click(ui::H_BTN, ui::B_RESET) && ui::g_resetArmUntil != 0 && ui::g_wantLat == 3 && g_feat[F_OCCLSNAP].on.load() == 0,
+          "cycle %d: Reset Defaults first click only arms (nothing changed)", n);
+    click(ui::H_LANG, ui::LANG_KO);
+    check(ui::g_resetArmUntil == 0, "cycle %d: another action disarms Reset Defaults", n);
+    click(ui::H_BTN, ui::B_RESET);
+    check(click(ui::H_BTN, ui::B_RESET) && ui::g_resetArmUntil == 0 && g_feat[F_OCCLSNAP].on.load() == 1 && ui::g_want[F_POSTTICK] == 1 && ui::g_wantLat == 2 && ui::g_langMode == ui::LANG_KO,
+          "cycle %d: Reset Defaults second click restores features & latency=2, preserves language", n);
     check(GetPrivateProfileIntW(L"swiftcast", L"posttick_prefetch", -1, ui::g_iniPath) == 1 && GetPrivateProfileIntW(L"swiftcast", L"occl_snapshot", -1, ui::g_iniPath) == 1 &&
           GetPrivateProfileIntW(L"swiftcast", L"dxgi_max_latency", -1, ui::g_iniPath) == 2,
           "cycle %d: Reset Defaults auto-saved to ini", n);
