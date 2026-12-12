@@ -1,0 +1,21 @@
+// aob_sigs.h - umbrella header including per-module IDA-style signatures under src/sigs/.
+// Bench TimeDateStamp 0x6b06a7af SizeOfImage 0x3946000 | Retail TimeDateStamp 0x6b05c702 SizeOfImage 0x3822000
+#pragma once
+#include "sigs/sig_types.h"
+#include "sigs/sst.h"
+#include "sigs/icm.h"
+#include "sigs/posttick.h"
+#include "sigs/q40.h"
+#include "sigs/q32.h"
+#include "sigs/occl.h"
+#include "sigs/pcb.h"
+#include "sigs/raysphere.h"
+#include "sigs/pose.h"
+#include "sigs/cmd_sort.h"
+#include "sigs/raytri.h"
+#include "sigs/alloc_lock.h"
+#include "sigs/chain_wake.h"
+#include "sigs/staging_pool.h"
+#include "sigs/frustum.h"
+#include "sigs/cull_opt.h"
+#include "sigs/skinning.h"

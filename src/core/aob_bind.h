@@ -1,0 +1,86 @@
+#pragma once
+
+// ------------------------------------------------------------------------------------------------
+// AOB resolution binding -> every feature's HookDef / RangeDef / SiteDef + status JSON
+// ------------------------------------------------------------------------------------------------
+#define FFXIVOPT_FEATURE_OP(E, fld, key, tgt, dep, iniOn, col, ord, ops) ops,
+static const FeatureOps kFeatureOps[F_COUNT] = { FFXIVOPT_FEATURES(FFXIVOPT_FEATURE_OP) };
+#undef FFXIVOPT_FEATURE_OP
+static const FeatureOps* feature_ops(int f) { return (f >= 0 && f < F_COUNT) ? &kFeatureOps[f] : nullptr; }
+
+static int resolve_image(uint8_t* base)
+{
+    aob::resolve(base, &g_res);
+    for (int f = 0; f < F_COUNT; ++f) if (kFeatureOps[f].bind) kFeatureOps[f].bind(g_res);
+    return g_res.resolved();
+}
+
+static void log_resolution()
+{
+    const aob::Result& r = g_res;
+    logf("aob: %s (TimeDateStamp 0x%08X SizeOfImage 0x%X), .text 0x%X+0x%X, one-pass scan %.1f ms, %d/%d targets resolved",
+         exe_kind(r.im.timeDateStamp, r.im.sizeOfImage), r.im.timeDateStamp, r.im.sizeOfImage, r.im.textRva, r.im.textSize, r.scanMs,
+         r.resolved(), (int)aob::T_COUNT);
+    for (int t = 0; t < aob::T_COUNT; ++t)
+        logf("aob: %-9s %-36s %s%s%08X  %s", aob::kTargetName[t], aob::kTargetDesc[t], r.ok[t] ? "OK  " : "--  ", r.ok[t] ? "+" : " ",
+             r.ok[t] ? r.rva[t] : 0u, r.why[t]);
+    for (int f = 0; f < F_COUNT; ++f) if (kFeatureOps[f].log_res) kFeatureOps[f].log_res(r);
+}
+
+// feature state as text (log, JSON, UI): OK / SKIPPED (pattern) / DISABLED (ini or setup)
+static const char* feat_state(int f)
+{
+    const FeatState& s = g_feat[f];
+    if (!feat_resolved(f)) return "SKIPPED";
+    if (!s.requested) return "DISABLED";
+    if (!s.installed) return "FAILED";
+    if (!feat_intact(f)) return "OVERWRITTEN";
+    return s.on.load() ? "ON" : "OFF";
+}
+
+// reason text for JSON: quotes and backslashes are replaced (the result writer doubles every backslash it sees)
+static int json_esc(char* d, size_t n, const char* s)
+{
+    size_t j = 0;
+    for (; *s && j + 1 < n; ++s) d[j++] = *s == '"' ? '\'' : *s == '\\' ? '/' : *s;
+    d[j] = 0;
+    return (int)j;
+}
+
+// Status as JSON text (exported; also written into the result json).
+static int status_json(char* out, int cap)
+{
+    if (!out || cap <= 0) return 0;
+    const aob::Result& r = g_res;
+    int o = snprintf(out, cap, "{\"version\": \"%s\", \"build\": \"%s\", \"source_hash\": \"%s\", \"exe\": \"%s\", \"time_date_stamp\": \"0x%08X\", "
+                     "\"size_of_image\": \"0x%X\", \"scan_ms\": %.2f, \"resolved\": %d, \"targets\": [",
+                     FFXIVOPT_VERSION, BUILD_KIND, SOURCE_HASH, exe_kind(r.im.timeDateStamp, r.im.sizeOfImage), r.im.timeDateStamp, r.im.sizeOfImage,
+                     r.scanMs, r.resolved());
+    for (int t = 0; t < aob::T_COUNT && o < cap; ++t) {
+        char w[200]; json_esc(w, sizeof(w), r.why[t]);
+        o += snprintf(out + o, cap - o, "%s{\"name\": \"%s\", \"ok\": %d, \"rva\": \"0x%X\", \"why\": \"%s\"}", t ? ", " : "", aob::kTargetName[t],
+                      r.ok[t] ? 1 : 0, r.ok[t] ? r.rva[t] : 0u, w);
+    }
+    if (o < cap) o += snprintf(out + o, cap - o, "], \"features\": [");
+    for (int f = 0; f < F_COUNT && o < cap; ++f)
+        o += snprintf(out + o, cap - o, "%s{\"key\": \"%s\", \"state\": \"%s\", \"requested\": %d, \"installed\": %d, \"on\": %d, \"runtime\": %d}",
+                      f ? ", " : "", kFeat[f].key, feat_state(f), g_feat[f].requested, g_feat[f].installed ? 1 : 0, (int)g_feat[f].on.load(),
+                      g_feat[f].runtime ? 1 : 0);
+    if (o < cap) o += snprintf(out + o, cap - o, "], \"dxgi_flip\": %d, \"dxgi_max_latency\": %d, \"latency_before\": %d, \"latency_applied\": %d}",
+                               g_cfg.flip, g_cfg.maxLatency, g_latBefore.load(), g_latApplied.load());
+    if (o >= cap) { out[cap - 1] = 0; return cap - 1; }
+    return o;
+}
+
+#ifdef VERIFY_EQUIVALENCE
+static long long fin_mismatches()
+{
+    long long mm = 0;
+    for (int f = 0; f < F_COUNT; ++f) {
+        if (kFeatureOps[f].fstats) {
+            if (FStats* fs = kFeatureOps[f].fstats()) mm += fs->mismatches.load();
+        }
+    }
+    return mm;
+}
+#endif

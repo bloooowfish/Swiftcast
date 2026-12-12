@@ -1,0 +1,48 @@
+<div align="center">
+
+# Swiftcast
+
+[English](README.md) | **한국어**
+
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square&logo=windows)
+[![CI](https://github.com/bloooowfish/Swiftcast/actions/workflows/ci.yml/badge.svg)](https://github.com/bloooowfish/Swiftcast/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bloooowfish/Swiftcast?style=flat-square)](https://github.com/bloooowfish/Swiftcast/releases)
+
+파이널 판타지 XIV가 더 효율적으로 돌아가게 해 주는 경량 최적화 도구입니다.
+
+</div>
+
+---
+
+## 주요 특징
+
+- **간편한 설치와 제거**: 디스크상의 게임 파일을 수정하지 않고 바로 적용할 수 있습니다.
+- **원본과 동일한 결과**: 충돌, 애니메이션, 컬링, 메모리 할당, 워커 깨우기 등 주요 CPU 병목 구간을 원본과 동일한 계산 결과로 더 빠르게 처리합니다.
+- **입력 지연 단축 옵션**: `Present`나 `ResizeBuffers`를 후킹하지 않고 DXGI 선행 프레임 큐만 제한(`dxgi_max_latency=2` 권장)할 수 있습니다.
+- **실시간 트레이 UI**: 작업 표시줄 트레이 아이콘에서 각 최적화를 게임 도중 바로 켜고 끌 수 있으며, 영어/한국어 전환과 `swiftcast.ini` 자동 저장을 지원합니다.
+
+## 설치 및 사용법
+
+> 게임을 종료한 상태에서 진행하세요. 게임 폴더에 이미 다른 모드의 `version.dll`이 있다면 덮어쓰지 마세요.
+
+1. 릴리즈 압축 파일에서 `version.dll`을 꺼내 파이널 판타지 XIV의 `game` 폴더에 복사합니다.
+2. 게임을 실행하면 첫 실행 시 권장 설정이 담긴 `swiftcast.ini`가 같은 폴더에 자동 생성되며, 로그는 `swiftcast_logs` 폴더에 기록됩니다.
+3. 시스템 트레이의 **Swiftcast** 아이콘을 열어 실행 중에 기능을 켜고 끄거나 언어 및 입력 지연 설정을 바꿀 수 있습니다.
+
+### 제거
+
+게임을 종료한 뒤 `game` 폴더에서 `version.dll`과 `swiftcast.ini`(필요 시 `swiftcast_logs`)를 삭제하면 즉시 원래 상태로 돌아갑니다.
+
+## 호환성 및 주의사항
+
+- **이용 약관**: 런타임에 게임 클라이언트 메모리를 패치하므로 서비스 약관상 위험이 따릅니다.
+- **파일명 충돌 방지**: 릴리즈 배포본은 `version.dll`로 제공되므로 XivAlexander(`dinput8.dll`), ReShade(`dxgi.dll`), OptiScaler(`winmm.dll`)와 파일명이 겹치지 않습니다.
+- **Dalamud 플러그인**: 특정 플러그인이 동일한 게임 함수를 후킹하거나 패턴 검사해 충돌할 경우 해당 항목만 끄면 됩니다.
+
+## 빌드 및 상세 문서
+
+- 전체 빌드 (전체 DLL 변형 + 오프라인 셀프테스트 17종): `.\build.ps1`
+- 릴리즈 단일 DLL 빌드 (`out\perf\version.dll`): `.\build.ps1 -ReleaseOnly`
+- 오프라인 전체 검증 실행: `.\run_offline_tests.ps1`
+
+각 최적화의 원본 코드 비효율과 실제 코드/SIMD 기반 개선 원리는 기술 상세 문서([한국어](docs/DEVELOPMENT.ko.md) | [English](docs/DEVELOPMENT.md))를 참고하세요.

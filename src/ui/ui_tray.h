@@ -1,0 +1,519 @@
+// ui_tray.h - optional tray icon + status / settings window (ui_tray=1). Included by ffxivopt.cpp.
+//
+// * Its own low-priority thread with its own hidden window and message loop; nothing of the game is touched: no
+//   Present / ResizeBuffers / WndProc hook, no overlay.
+// * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
+//   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed
+//   dark Windows 11 settings style with 3 tabs ("기본 / Basic", "세부 항목 / Details", "정보 / Info"), Korean/English
+//   language selection (auto = Korean on Korean Windows, English otherwise), and immediate auto-save to ffxivopt.ini.
+// * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the
+//   DLL's own import table stays KERNEL32 / USER32 / GDI32.
+// * The thread is created from DllMain but only starts running once the loader lock is released; DllMain never waits
+//   for it. It ends by itself (NIM_DELETE, DestroyWindow, WM_QUIT) when the game's main window ("FFXIVGAME") goes
+//   away, when "숨기기 / Hide" is chosen, or on ui_stop() (tests).
+#pragma once
+#include "ui_i18n.h"
+#include "ui_state.h"
+#include "ui_render.h"
+
+namespace ui {
+
+// window size for 'dpi' on the monitor of 'pt': content scaled down only if it would not fit the work area
+static void fit(UINT dpi, POINT pt, int* cw, int* ch)
+{
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+    const float k = dpi / 96.0f;
+    const float availH = (mi.rcWork.bottom - mi.rcWork.top) - 60 * k, availW = (mi.rcWork.right - mi.rcWork.left) - 40 * k;
+    float s = 1.0f;
+    if (g_curH * k > availH) s = availH / (g_curH * k);
+    if (g_curW * k * s > availW) s = availW / (g_curW * k);
+    if (s < 0.5f) s = 0.5f;
+    g_scale = s;
+    *cw = (int)(g_curW * k * s + 0.5f); *ch = (int)(g_curH * k * s + 0.5f);
+}
+
+static void resize_to_tab(HWND h)
+{
+    if (!h) return;
+    RECT wr; GetWindowRect(h, &wr);
+    POINT c = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+    int cw, ch; fit(g_dpi, c, &cw, &ch);
+    RECT rc = {0, 0, cw, ch};
+    AdjustWindowRectEx(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, 0);
+    const int nw = rc.right - rc.left, nh = rc.bottom - rc.top;
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi);
+    int nx = wr.left, ny = wr.top;
+    if (nx + nw > mi.rcWork.right) nx = mi.rcWork.right - nw;
+    if (ny + nh > mi.rcWork.bottom) ny = mi.rcWork.bottom - nh;
+    if (nx < mi.rcWork.left) nx = mi.rcWork.left;
+    if (ny < mi.rcWork.top) ny = mi.rcWork.top;
+    gfx_buf_free();
+    SetWindowPos(h, nullptr, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void switch_tab(HWND h, int t)
+{
+    if (t < 0 || t >= TAB_COUNT || g_tab == t) return;
+    g_tab = t;
+    layout();
+    g_hot = -1;
+    g_press = -1;
+    const int k = g_focus >= 0 ? g_focus / 100 : -1;
+    if (k == H_MASTER || k == H_SEG || k == H_TILE || k == H_LANG ||
+        (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET)))
+        g_focus = H_TAB * 100 + t;
+    resize_to_tab(h);
+}
+
+static void activate(HWND h, int id)
+{
+    if (id < 0) return;
+    const int kind = id / 100, idx = id % 100;
+    if (kind == H_TAB) {
+        switch_tab(h, idx);
+    } else if (kind == H_MASTER) {
+        const MasterState ms = master_state();
+        if (ms.enabledCount == 0) return;
+        const bool target = !ms.toggleOn;
+        int changed = 0;
+        for (int f = 0; f < F_COUNT; ++f) {
+            if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+                g_want[f] = target ? 1 : 0;
+                feature_set(f, target);
+                ++changed;
+            }
+        }
+        anim_start(h);
+        logf("ui: master toggle -> %s (%d features)", target ? "ON" : "OFF", changed);
+        auto_save(target ? S().msgMasterOn : S().msgMasterOff);
+    } else if (kind == H_TILE) {
+        const int f = idx;
+        if (!tile_state(f).enabled) return;
+        g_want[f] = g_want[f] ? 0 : 1;
+        const FeatState& s = g_feat[f];
+        if (s.installed && s.runtime) {
+            feature_set(f, g_want[f] != 0);
+            auto_save(g_want[f] ? S().msgTileOn : S().msgTileOff);
+        } else {
+            auto_save(S().msgNextLaunch);
+        }
+        anim_start(h);
+    } else if (kind == H_SEG) {
+        const int val = idx < 4 ? kSegVal[idx] : g_wantLat;
+        if (val != g_wantLat) {
+            g_wantLat = val;
+            auto_save(S().msgLatencySaved);
+        }
+    } else if (kind == H_LANG) {
+        if (idx >= 0 && idx < LANG_COUNT && g_langMode != idx) {
+            g_langMode = idx;
+            auto_save(S().msgLangSaved);
+        }
+    } else if (kind == H_BTN) {
+        if (idx == B_LOG) {
+            if (p_ShellExecuteW && !g_test) p_ShellExecuteW(nullptr, L"open", g_cfg.logDir, nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (idx == B_COPY) {
+            if (copy_diag()) set_msg(S().msgCopied);
+            else set_msg(S().msgCopyFail);
+        } else if (idx == B_RESET) {
+            for (int f = 0; f < F_COUNT; ++f) {
+                if (!tile_state(f).enabled) continue;
+                g_want[f] = 1;
+                if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f))
+                    feature_set(f, true);
+            }
+            g_wantLat = 2;
+            layout();
+            anim_start(h);
+            logf("ui: reset to defaults");
+            auto_save(S().msgReset);
+        } else if (idx == B_CLOSE) { DestroyWindow(h); return; }
+        else if (idx == B_ALL) {
+            int lt = 0, lo = 0; batch_counts(&lt, &lo);
+            if (lt == 0) return;
+            const bool target = (lo == 0);
+            int changed = 0;
+            for (int f = 0; f < F_COUNT; ++f) {
+                if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+                    g_want[f] = target ? 1 : 0;
+                    feature_set(f, target);
+                    ++changed;
+                }
+            }
+            anim_start(h);
+            logf("ui: batch toggle -> %s (%d features)", target ? "ON" : "OFF", changed);
+            auto_save(target ? S().msgAllOn : S().msgAllOff);
+        }
+    }
+    icon_tip_update();
+    InvalidateRect(h, nullptr, FALSE);
+}
+
+// focus order for the active tab
+static int focus_list(int* out)
+{
+    detail_layout_init();
+    int n = 0;
+    if (g_tab == TAB_DETAIL) out[n++] = H_BTN * 100 + B_ALL;
+    for (int i = 0; i < TAB_COUNT; ++i) out[n++] = H_TAB * 100 + i;
+    if (g_tab == TAB_BASIC) {
+        out[n++] = H_MASTER * 100;
+        for (int k = 0; k < g_segN; ++k) out[n++] = H_SEG * 100 + k;
+    } else if (g_tab == TAB_DETAIL) {
+        for (int c = 0; c < 2; ++c)
+            for (int r = 0; r < g_colCount[c]; ++r) out[n++] = H_TILE * 100 + g_colFeat[c][r];
+    } else {
+        for (int i = 0; i < LANG_COUNT; ++i) out[n++] = H_LANG * 100 + i;
+        out[n++] = H_BTN * 100 + B_LOG;
+        out[n++] = H_BTN * 100 + B_COPY;
+        out[n++] = H_BTN * 100 + B_RESET;
+    }
+    out[n++] = H_BTN * 100 + B_CLOSE;
+    return n;
+}
+static void focus_move(HWND h, int d)
+{
+    int L[F_COUNT + 16]; const int n = focus_list(L);
+    int i = 0; while (i < n && L[i] != g_focus) ++i;
+    i = i >= n ? (d > 0 ? 0 : n - 1) : (i + d + n) % n;
+    g_focus = L[i]; g_focusVisible = true;
+    InvalidateRect(h, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- window
+static void apply_dwm(HWND h)
+{
+    if (!p_DwmSetWindowAttribute) return;
+    const BOOL dark = TRUE;
+    p_DwmSetWindowAttribute(h, 20, &dark, sizeof(dark));                 // DWMWA_USE_IMMERSIVE_DARK_MODE
+    const COLORREF cap = cref(g_th.bg), txt = cref(g_th.text);
+    p_DwmSetWindowAttribute(h, 35, &cap, sizeof(cap));                   // DWMWA_CAPTION_COLOR (Windows 11)
+    p_DwmSetWindowAttribute(h, 36, &txt, sizeof(txt));                   // DWMWA_TEXT_COLOR
+}
+static UINT window_dpi(HWND h)
+{
+    UINT d = p_GetDpiForWindow && h ? p_GetDpiForWindow(h) : 0;
+    if (!d) { HDC dc = GetDC(nullptr); d = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSY) : 96; if (dc) ReleaseDC(nullptr, dc); }
+    return d < 96 ? 96 : d;
+}
+
+static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; BeginPaint(h, &ps);
+        if (gfx_target(h)) paint(h, ps.hdc); else g_paintErrors.fetch_add(1);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_SIZE:
+        gfx_buf_free();
+        return 0;
+    case WM_DPICHANGED: {
+        g_dpi = HIWORD(w);
+        const RECT* s = (const RECT*)l;
+        POINT pt = {(s->left + s->right) / 2, (s->top + s->bottom) / 2};
+        int cw, ch; fit(g_dpi, pt, &cw, &ch);
+        RECT rc = {0, 0, cw, ch};
+        AdjustWindowRectEx(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, 0);
+        if (g_gx.rt) g_gx.rt->SetDpi((float)g_dpi, (float)g_dpi);
+        gfx_buf_free();
+        SetWindowPos(h, nullptr, s->left, s->top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        const float k = g_scale * g_dpi / 96.0f;
+        const int id = hit((short)LOWORD(l) / k, (short)HIWORD(l) / k);
+        if (id != g_hot) {
+            g_hot = id;
+            InvalidateRect(h, nullptr, FALSE);
+            TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, h, 0};
+            TrackMouseEvent(&t);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE: g_hot = -1; g_press = -1; InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONDOWN: {
+        const float k = g_scale * g_dpi / 96.0f;
+        g_press = hit((short)LOWORD(l) / k, (short)HIWORD(l) / k);
+        g_hot = g_press;
+        g_focusVisible = false;
+        if (g_press >= 0) g_focus = g_press;
+        SetCapture(h);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        ReleaseCapture();
+        const float k = g_scale * g_dpi / 96.0f;
+        const int id = hit((short)LOWORD(l) / k, (short)HIWORD(l) / k);
+        const int p = g_press;
+        g_press = -1;
+        if (id >= 0 && id == p) activate(h, id); else InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (w == VK_TAB) { focus_move(h, GetKeyState(VK_SHIFT) < 0 ? -1 : 1); return 0; }
+        if (w == VK_DOWN || w == VK_RIGHT) { focus_move(h, 1); return 0; }
+        if (w == VK_UP || w == VK_LEFT) { focus_move(h, -1); return 0; }
+        if (w == VK_SPACE || w == VK_RETURN) { g_focusVisible = true; activate(h, g_focus); return 0; }
+        if (w == VK_ESCAPE) { DestroyWindow(h); return 0; }
+        if (w == 'S' && GetKeyState(VK_CONTROL) < 0) {
+            auto_save(S().msgSaved);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (w == 'T' && GetKeyState(VK_CONTROL) < 0) { activate(h, H_BTN * 100 + B_ALL); return 0; }
+        if ((w == '1' || w == '2' || w == '3') && GetKeyState(VK_CONTROL) < 0) {
+            activate(h, H_TAB * 100 + (int)(w - '1'));
+            return 0;
+        }
+        break;
+    case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
+    case WM_TIMER:
+        if (w == TIMER_REFRESH) { icon_tip_update(); if (anim_step()) anim_start(h); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (w == TIMER_ANIM) { if (!anim_step()) KillTimer(h, TIMER_ANIM); InvalidateRect(h, nullptr, FALSE); return 0; }
+        break;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY:
+        KillTimer(h, TIMER_REFRESH); KillTimer(h, TIMER_ANIM);
+        gfx_target_free();
+        g_win = nullptr; g_hot = g_press = g_focus = -1;
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static void open_window()
+{
+    if (g_win) { ShowWindow(g_win, g_test ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL); if (!g_test) SetForegroundWindow(g_win); return; }
+    g_d2dOk = gfx_init();
+    if (!g_d2dOk) { logf("ui: Direct2D / DirectWrite not available - status window not opened"); return; }
+    theme_load();
+    if (!g_test) load_lang();
+    for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
+    g_wantLat = g_cfg.maxLatency;
+    g_dirty = false; g_msg[0] = 0; g_tab = TAB_BASIC;
+    layout();
+    for (int f = 0; f < F_COUNT; ++f) g_knob[f] = tile_state(f).on ? 1.0f : 0.0f;
+    g_masterKnob = master_state().toggleOn ? 1.0f : 0.0f;
+    POINT cur; GetCursorPos(&cur);
+    g_dpi = window_dpi(nullptr);
+    int cw, ch; fit(g_dpi, cur, &cw, &ch);
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT rc = {0, 0, cw, ch};
+    AdjustWindowRectEx(&rc, style, FALSE, 0);
+    g_win = CreateWindowExW(0, L"SwiftcastStatus", L"Swiftcast", style, CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
+                            nullptr, nullptr, (HINSTANCE)g_self, nullptr);
+    if (!g_win) return;
+    const UINT d = window_dpi(g_win);
+    if (d != g_dpi) {
+        g_dpi = d;
+        RECT wr; GetWindowRect(g_win, &wr);
+        POINT c = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+        fit(g_dpi, c, &cw, &ch);
+        rc = {0, 0, cw, ch}; AdjustWindowRectEx(&rc, style, FALSE, 0);
+        SetWindowPos(g_win, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (g_iconBig) SendMessageW(g_win, WM_SETICON, ICON_BIG, (LPARAM)g_iconBig);
+    if (g_iconSmall) SendMessageW(g_win, WM_SETICON, ICON_SMALL, (LPARAM)g_iconSmall);
+    apply_dwm(g_win);
+    SetTimer(g_win, TIMER_REFRESH, 1000, nullptr);
+    ShowWindow(g_win, g_test ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+    UpdateWindow(g_win);
+    if (!g_test) SetForegroundWindow(g_win);
+}
+
+// ---------------------------------------------------------------- hidden window: tray callbacks, menu, game-window watch
+static BOOL CALLBACK find_game(HWND h, LPARAM)
+{
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    wchar_t cls[32];
+    if (pid == GetCurrentProcessId() && GetClassNameW(h, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"FFXIVGAME") == 0) { g_gameWnd = h; return FALSE; }
+    return TRUE;
+}
+
+static void shutdown(HWND h)
+{
+    icon_delete();
+    if (g_win) DestroyWindow(g_win);
+    DestroyWindow(h);
+}
+
+static void menu(HWND h)
+{
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, IDM_OPEN, S().menuOpen);
+    AppendMenuW(m, MF_STRING, IDM_LOGDIR, S().menuLogs);
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, IDM_HIDE, S().menuHide);
+    SetMenuDefaultItem(m, IDM_OPEN, FALSE);
+    POINT pt; GetCursorPos(&pt);
+    SetForegroundWindow(h);
+    const UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, nullptr);
+    PostMessageW(h, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    if (cmd == IDM_OPEN) open_window();
+    else if (cmd == IDM_LOGDIR) { if (p_ShellExecuteW) p_ShellExecuteW(nullptr, L"open", g_cfg.logDir, nullptr, nullptr, SW_SHOWNORMAL); }
+    else if (cmd == IDM_HIDE) { logf("ui: hidden by the user (optimizations stay as they are)"); shutdown(h); }
+}
+
+static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == g_msgTaskbarCreated && g_msgTaskbarCreated) { icon_add(h); return 0; }
+    switch (m) {
+    case WM_TRAY:
+        switch (LOWORD(l)) {
+        case NIN_SELECT: case NIN_KEYSELECT: case WM_LBUTTONUP: open_window(); return 0;
+        case WM_CONTEXTMENU: case WM_RBUTTONUP: menu(h); return 0;
+        }
+        return 0;
+    case WM_UI_OPEN: open_window(); return 0;
+    case WM_UI_QUIT: case WM_CLOSE: shutdown(h); return 0;
+    case WM_TIMER:
+        if (w == TIMER_WATCH) {
+            if (!g_gameWnd) EnumWindows(find_game, 0);
+            else if (!IsWindow(g_gameWnd)) {
+                g_gameWnd = nullptr;
+                EnumWindows(find_game, 0);
+                if (!g_gameWnd) { logf("ui: game window closed - tray icon removed"); shutdown(h); }
+            }
+            return 0;
+        }
+        if (w == TIMER_TEST_TIMEOUT) { shutdown(h); return 0; }
+        break;
+    case WM_DESTROY:
+        KillTimer(h, TIMER_WATCH); KillTimer(h, TIMER_TEST_TIMEOUT);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static DWORD WINAPI thread_main(void*)
+{
+#ifndef FFXIVOPT_SELFTEST
+    HMODULE selfRef = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void*)&thread_main, &selfRef);
+#endif
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32) {
+        auto setCtx = (PFN_SetThreadDpiAwarenessContext)GetProcAddress(u32, "SetThreadDpiAwarenessContext");
+        if (setCtx && !setCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) setCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+        p_GetDpiForWindow = (PFN_GetDpiForWindow)GetProcAddress(u32, "GetDpiForWindow");
+    }
+    wchar_t p[MAX_PATH];
+    const UINT n = GetSystemDirectoryW(p, MAX_PATH);
+    bool comInit = false;
+    HMODULE dwm = nullptr;
+    if (n && n < MAX_PATH - 16) {
+        p[n] = 0; wcscat_s(p, L"\\ole32.dll");
+        g_ole32 = LoadLibraryW(p);
+        auto coInit = g_ole32 ? (PFN_CoInitializeEx)GetProcAddress(g_ole32, "CoInitializeEx") : nullptr;
+        comInit = coInit && SUCCEEDED(coInit(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+        p[n] = 0; wcscat_s(p, L"\\shell32.dll");
+        g_shell32 = LoadLibraryW(p);
+        if (g_shell32) {
+            p_Shell_NotifyIconW = (PFN_ShellNotifyIconW)GetProcAddress(g_shell32, "Shell_NotifyIconW");
+            p_ShellExecuteW = (PFN_ShellExecuteW)GetProcAddress(g_shell32, "ShellExecuteW");
+        }
+        p[n] = 0; wcscat_s(p, L"\\dwmapi.dll");
+        dwm = LoadLibraryW(p);
+        p_DwmSetWindowAttribute = dwm ? (PFN_DwmSetWindowAttribute)GetProcAddress(dwm, "DwmSetWindowAttribute") : nullptr;
+    }
+    if (!g_test) load_lang();
+    g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    auto load_app_icon = [](int px) -> HICON {
+        HMODULE mod = g_self ? (HMODULE)g_self : GetModuleHandleW(nullptr);
+        HICON ic = (HICON)LoadImageW(mod, MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, LR_DEFAULTCOLOR);
+        return ic ? ic : make_icon(px);
+    };
+    const int smPx = GetSystemMetrics(SM_CXSMICON) * 2 > 64 ? 64 : GetSystemMetrics(SM_CXSMICON) * 2;
+    const int bgPx = GetSystemMetrics(SM_CXICON) * 2 > 128 ? 128 : GetSystemMetrics(SM_CXICON) * 2;
+    g_iconSmall = load_app_icon(smPx);
+    g_iconBig = load_app_icon(bgPx);
+
+    WNDCLASSEXW wc = {}; wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = hidden_proc; wc.hInstance = (HINSTANCE)g_self; wc.lpszClassName = L"SwiftcastTray";
+    RegisterClassExW(&wc);
+    WNDCLASSEXW wc2 = {}; wc2.cbSize = sizeof(wc2);
+    wc2.lpfnWndProc = win_proc; wc2.hInstance = (HINSTANCE)g_self; wc2.lpszClassName = L"SwiftcastStatus";
+    wc2.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); wc2.hbrBackground = nullptr;
+    wc2.hIcon = g_iconBig; wc2.hIconSm = g_iconSmall;
+    RegisterClassExW(&wc2);
+
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, L"SwiftcastTray", L"Swiftcast", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, (HINSTANCE)g_self, nullptr);
+    g_hidden.store(h);
+    if (h) {
+        if (!icon_add(h)) logf("ui: tray icon could not be added (shell32 %p)", (void*)g_shell32);
+        SetTimer(h, TIMER_WATCH, 250, nullptr);
+        if (g_test) SetTimer(h, TIMER_TEST_TIMEOUT, g_testTimeoutMs, nullptr);
+        logf("ui: tray thread %lu running", GetCurrentThreadId());
+    } else logf("ui: hidden window could not be created (%lu)", GetLastError());
+    SetEvent(g_ready);
+    MSG msg;
+    while (h && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    g_hidden.store(nullptr);
+    gfx_free();
+    UnregisterClassW(L"SwiftcastStatus", (HINSTANCE)g_self);
+    UnregisterClassW(L"SwiftcastTray", (HINSTANCE)g_self);
+    if (g_iconSmall) { DestroyIcon(g_iconSmall); g_iconSmall = nullptr; }
+    if (g_iconBig) { DestroyIcon(g_iconBig); g_iconBig = nullptr; }
+    p_Shell_NotifyIconW = nullptr; p_ShellExecuteW = nullptr; p_DwmSetWindowAttribute = nullptr;
+    if (dwm) FreeLibrary(dwm);
+    if (g_shell32) { FreeLibrary(g_shell32); g_shell32 = nullptr; }
+    if (g_ole32) {
+        auto coUninit = comInit ? (PFN_CoUninitialize)GetProcAddress(g_ole32, "CoUninitialize") : nullptr;
+        if (coUninit) coUninit();
+        FreeLibrary(g_ole32); g_ole32 = nullptr;
+    }
+    g_threadExit.fetch_add(1);
+    logf("ui: tray thread ended");
+#ifndef FFXIVOPT_SELFTEST
+    if (selfRef) FreeLibraryAndExitThread(selfRef, 0);
+#endif
+    return 0;
+}
+
+} // namespace ui
+
+static bool ui_start(bool test)
+{
+    if (ui::g_thread) return false;
+    ui::g_test = test;
+    wcscpy_s(ui::g_iniPath, g_cfg.iniPath);
+    ui::g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ui::g_thread = CreateThread(nullptr, 0, ui::thread_main, nullptr, 0, nullptr);
+    if (!ui::g_thread) { logf("ui: thread could not be created (%lu)", GetLastError()); return false; }
+    return true;
+}
+
+static bool ui_stop(DWORD timeoutMs)
+{
+    if (!ui::g_thread) return true;
+    if (ui::g_ready) WaitForSingleObject(ui::g_ready, timeoutMs);
+    HWND h = ui::g_hidden.load();
+    if (h) PostMessageW(h, ui::WM_UI_QUIT, 0, 0);
+    const bool ended = WaitForSingleObject(ui::g_thread, timeoutMs) == WAIT_OBJECT_0;
+    if (ended) {
+        CloseHandle(ui::g_thread); ui::g_thread = nullptr;
+        if (ui::g_ready) { CloseHandle(ui::g_ready); ui::g_ready = nullptr; }
+    }
+    return ended;
+}
+
+static void ui_detach(bool terminating)
+{
+    if (!ui::g_thread || terminating) return;
+    HWND h = ui::g_hidden.load();
+    if (h) PostMessageW(h, ui::WM_UI_QUIT, 0, 0);
+}

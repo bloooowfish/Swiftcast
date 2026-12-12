@@ -1,0 +1,22 @@
+# Build & test outputs
+out/
+
+# Local profiling and research scratch
+analysis/
+proto/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Compiled binaries, objects, debug info & logs
+*.obj
+*.o
+*.pdb
+*.lib
+*.exp
+*.dll
+*.exe
+*.bmp
+*.log
+*.tmp

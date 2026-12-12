@@ -1,0 +1,48 @@
+<div align="center">
+
+# Swiftcast
+
+**English** | [한국어](README.ko.md)
+
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square&logo=windows)
+[![CI](https://github.com/bloooowfish/Swiftcast/actions/workflows/ci.yml/badge.svg)](https://github.com/bloooowfish/Swiftcast/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bloooowfish/Swiftcast?style=flat-square)](https://github.com/bloooowfish/Swiftcast/releases)
+
+A lightweight performance tool that helps FINAL FANTASY XIV run more efficiently on Windows.
+
+</div>
+
+---
+
+## Overview
+
+- **Drop-in and removable**: Works cleanly with zero modifications to any game files on disk.
+- **Bit-exact or output-equivalent**: Speeds up CPU bottlenecks across collision, animation, culling, memory allocation, and worker scheduling while keeping original client behavior.
+- **Optional latency reduction**: Limits queued frames (`dxgi_max_latency=2` by default) without hooking swap-chain `Present` or `ResizeBuffers`.
+- **Live tray UI**: Toggle individual optimizations on the fly from the Windows system tray, switch between English and Korean, and auto-save settings to `swiftcast.ini`.
+
+## Quick Start
+
+> Make sure the game is closed before installing, and do not overwrite an existing `version.dll` from another mod.
+
+1. Extract `version.dll` from the release archive into your FINAL FANTASY XIV `game` folder.
+2. Launch the game. On first run, `swiftcast.ini` is created automatically with recommended settings, and logs are saved under `swiftcast_logs`.
+3. Open **Swiftcast** from the system tray to toggle features on the fly or adjust language and frame latency settings.
+
+### Uninstall
+
+Close the game and delete `version.dll` and `swiftcast.ini` (and optionally `swiftcast_logs`) from your `game` folder.
+
+## Compatibility & Notice
+
+- **Terms of Service**: Swiftcast patches executable code in memory at runtime; use at your own risk.
+- **Filename compatibility**: Releases ship as `version.dll`, avoiding filename clashes with XivAlexander (`dinput8.dll`), ReShade (`dxgi.dll`), and OptiScaler (`winmm.dll`).
+- **Dalamud plugins**: If a plugin hooks or signature-scans the same function bytes, disable that single item in the tray UI or INI.
+
+## Build & Documentation
+
+- Full build (all DLL variants + 17 offline self-tests): `.\build.ps1`
+- Release DLL only (`out\perf\version.dll`): `.\build.ps1 -ReleaseOnly`
+- Offline verification suite: `.\run_offline_tests.ps1`
+
+For code-level details on each optimization and its stock counterpart, see the Technical Reference ([English](docs/DEVELOPMENT.md) | [한국어](docs/DEVELOPMENT.ko.md)).

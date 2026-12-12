@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build DLLs and offline tests
+        run: .\build.ps1
+
+      - name: Verify static PE imports
+        run: |
+          python -c @"
+          import struct
+          def pe_imports(path):
+              with open(path, 'rb') as f: d = f.read()
+              e_lfanew, = struct.unpack_from('<I', d, 0x3C)
+              num_sec, = struct.unpack_from('<H', d, e_lfanew + 6)
+              opt_sz, = struct.unpack_from('<H', d, e_lfanew + 20)
+              opt_off = e_lfanew + 24
+              imp_rva, _ = struct.unpack_from('<II', d, opt_off + 112 + 8)
+              sec_off = opt_off + opt_sz
+              secs = [struct.unpack_from('<8sIIIIIIHHI', d, sec_off + i * 40) for i in range(num_sec)]
+              def rva2off(rva):
+                  for _, vs, va, rs, rp, *_ in secs:
+                      if va <= rva < va + max(vs, rs):
+                          return rp + (rva - va)
+                  raise ValueError(f'bad rva {rva:#x}')
+              names, off = [], rva2off(imp_rva)
+              while True:
+                  oft, ts, fwd, nrva, ft = struct.unpack_from('<5I', d, off)
+                  if not (oft or ts or fwd or nrva or ft): break
+                  noff = rva2off(nrva)
+                  names.append(d[noff:d.index(0, noff)].decode('ascii'))
+                  off += 20
+              return sorted(names)
+          expected = ['GDI32.dll', 'KERNEL32.dll', 'USER32.dll']
+          for p in ['out/perf/version.dll', 'out/verify/version.dll', 'out/perf/dinput8.dll', 'out/verify/dinput8.dll']:
+              got = pe_imports(p)
+              print(p, got)
+              assert got == expected, f'{p}: {got} != {expected}'
+          "@
+
+      - name: Upload version.dll artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: swiftcast-ci-${{ github.sha }}
+          path: out/perf/version.dll
+          if-no-files-found: error
