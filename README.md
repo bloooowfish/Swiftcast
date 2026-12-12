@@ -54,8 +54,14 @@ The following projects were used as references during development. No code from 
 - [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs): research on game client structures and function names
 - [Dalamud](https://github.com/goatcorp/Dalamud): hooking conventions and plugin compatibility
 
+## License
+
+Swiftcast is released under the [MIT License](LICENSE).
+
 ## Disclaimer
 
-Swiftcast is an unofficial third-party tool. It is not affiliated with, endorsed, sponsored, or approved by Square Enix Holdings Co., Ltd. or Square Enix Co., Ltd.
+Swiftcast is an unofficial, fan-made tool and is not affiliated with, endorsed, sponsored, or approved by SQUARE ENIX CO., LTD. or any of its affiliates.
 
-FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.
+FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd.<br>
+FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.<br>
+All other trademarks are the property of their respective owners.

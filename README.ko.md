@@ -54,8 +54,14 @@
 - [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs): 게임 클라이언트 구조체와 함수 이름 분석 자료
 - [Dalamud](https://github.com/goatcorp/Dalamud): 후킹 방식과 플러그인 호환성 검토
 
+## 라이선스
+
+Swiftcast는 [MIT 라이선스](LICENSE)로 배포됩니다.
+
 ## 고지
 
-Swiftcast는 비공식 서드파티 도구이며 Square Enix Holdings Co., Ltd. 또는 Square Enix Co., Ltd.와 제휴, 보증, 후원, 승인 관계가 없습니다.
+Swiftcast는 비공식 팬메이드 도구이며, SQUARE ENIX CO., LTD. 및 그 계열사와 제휴, 보증, 후원, 승인 등 어떠한 관계도 없습니다.
 
-FINAL FANTASY는 Square Enix Holdings Co., Ltd.의 등록 상표입니다. FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.
+FINAL FANTASY는 Square Enix Holdings Co., Ltd.의 등록 상표입니다.<br>
+FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.<br>
+그 밖의 모든 상표는 각 소유자의 자산입니다.

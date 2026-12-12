@@ -537,3 +537,13 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 ```
 
 - **정확성 및 안전장치**: 리테일 기본값(`dxgi_flip=0`)에서는 `CreateDXGIFactory`, `Present`, `ResizeBuffers` 등 스왑체인 vtable 훅을 전혀 설치하지 않아(vtable 훅 `0개`) 외부 오버레이와 충돌하지 않습니다. (벤치마크 창 모드 지연 측정용 `dxgi_flip=1` 설정 시에만 `FLIP_DISCARD` + `ALLOW_TEARING` + RTV 재바인딩 활성화.)
+
+---
+
+## 고지
+
+Swiftcast는 비공식 팬메이드 도구이며, SQUARE ENIX CO., LTD. 및 그 계열사와 제휴, 보증, 후원, 승인 등 어떠한 관계도 없습니다.
+
+FINAL FANTASY는 Square Enix Holdings Co., Ltd.의 등록 상표입니다.<br>
+FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.<br>
+그 밖의 모든 상표는 각 소유자의 자산입니다.

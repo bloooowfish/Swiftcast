@@ -532,3 +532,13 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 ```
 
 - **Equivalence & Safety**: With `dxgi_flip=0` (retail default), `CreateDXGIFactory`, `Present`, `SetFullscreenState`, and `ResizeBuffers` are never hooked (`0` vtable hooks), preventing overlay/mod conflicts. (`dxgi_flip=1` upgrades legacy windowed BLT swap chains to `FLIP_DISCARD` + `ALLOW_TEARING` + RTV rebinding strictly for benchmark latency testing.)
+
+---
+
+## Disclaimer
+
+Swiftcast is an unofficial, fan-made tool and is not affiliated with, endorsed, sponsored, or approved by SQUARE ENIX CO., LTD. or any of its affiliates.
+
+FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd.<br>
+FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.<br>
+All other trademarks are the property of their respective owners.
