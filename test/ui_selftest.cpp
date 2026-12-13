@@ -56,7 +56,7 @@ static bool click(int kind, int idx)
 {
     POINT p;
     if (!ui::hit_point(kind, idx, &p)) return false;
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(p.x, p.y));
     SendMessageW(ui::g_win, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(p.x, p.y));
     SendMessageW(ui::g_win, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
     return true;
@@ -78,7 +78,7 @@ static bool wstr_icontains(const wchar_t* hay, const wchar_t* needle)
 static void redraw()
 {
     SendMessageW(ui::g_win, WM_TIMER, ui::TIMER_REFRESH, 0);
-    RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    SendMessageW(ui::g_win, ui::WM_UI_SYNC_PAINT, 0, 0);
 }
 
 // simulated startup state of the features (fresh for each cycle)
@@ -202,17 +202,19 @@ static void cycle(int n, bool verbose)
     const float kHover = ui::g_scale * ui::g_dpi / 96.0f;
     const bool hitMatches = hasSstPt && ui::hit(sstPt.x / kHover, sstPt.y / kHover) == ui::H_TILE * 100 + F_SST;
     if (hitMatches) {
-        ui::g_hot = ui::H_TILE * 100 + F_SST;
-        RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(sstPt.x, sstPt.y));
+        SendMessageW(ui::g_win, ui::WM_UI_SYNC_PAINT, 0, 0);
     }
+    const int hoverHot = ui::g_hot, hoverTip = ui::g_tooltipTile, hoverVis = ui::g_focusVisible ? 1 : 0;
     const bool tipHoverOk = hitMatches && ui::g_tooltipTile == F_SST &&
                             ui::g_tooltipR.r > ui::g_tooltipR.l && ui::g_tooltipR.b > ui::g_tooltipR.t &&
                             ui::g_tooltipR.l >= 0.0f && ui::g_tooltipR.r <= ui::kWinW &&
                             ui::g_tooltipR.t >= 0.0f && ui::g_tooltipR.b <= ui::kWinH;
     SendMessageW(ui::g_win, WM_MOUSELEAVE, 0, 0);
-    RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    SendMessageW(ui::g_win, ui::WM_UI_SYNC_PAINT, 0, 0);
     check(tipHoverOk && ui::g_tooltipTile == -1,
-          "cycle %d: tile hover shows clamped tooltip popover and clears on mouse leave", n);
+          "cycle %d: tile hover shows clamped tooltip popover and clears on mouse leave (hot=%d tip=%d vis=%d)",
+          n, hoverHot, hoverTip, hoverVis);
     // mouse: sst_prefilter (runtime relay)
     check(click(ui::H_TILE, F_SST) && g_slot[F_SST] == (void*)&g_trampMark[F_SST] && g_feat[F_SST].on.load() == 0 && tile_has(F_SST, L"꺼짐 (원본 코드)"),
           "cycle %d: click sst_prefilter -> OFF: relay slot = trampoline, tile '꺼짐 (원본 코드)'", n);
@@ -220,11 +222,12 @@ static void cycle(int n, bool verbose)
           "cycle %d: click sst_prefilter -> ON: relay slot = detour, tile '켜짐'", n);
     // keyboard: the click focused the tile (no ring for mouse focus); Space switches it; Tab / arrows move the focus
     check(ui::g_focus == ui::H_TILE * 100 + F_SST && !ui::g_focusVisible, "cycle %d: the clicked tile has the focus (no focus ring after a click)", n);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     key(VK_SPACE);
     redraw();
     check(g_slot[F_SST] == (void*)&g_trampMark[F_SST] && ui::g_focusVisible && ui::g_tooltipTile == F_SST,
-          "cycle %d: Space -> sst_prefilter OFF, focus ring + keyboard tooltip shown", n);
+          "cycle %d: Space -> sst_prefilter OFF, focus ring + keyboard tooltip shown (hot=%d tip=%d vis=%d)",
+          n, ui::g_hot, ui::g_tooltipTile, ui::g_focusVisible ? 1 : 0);
     key(VK_SPACE);
     check(g_slot[F_SST] == (void*)&g_detourMark[F_SST], "cycle %d: Space -> sst_prefilter ON", n);
     key(VK_TAB);
@@ -797,7 +800,7 @@ int wmain(int argc, wchar_t** argv)
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_basic") && ui::g_paintErrors.load() == 0, "TAB_BASIC (KO) rendered and captured");
     click(ui::H_TAB, ui::TAB_DETAIL);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     feat_seen(F_POSTTICK); feat_seen(F_PTSKIP); feat_seen(F_STAGING); feat_seen(F_FRUSTUM);
     feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SKINNING); feat_seen(F_SST); feat_seen(F_ICM);
     Sleep(200); redraw(); Sleep(150);
@@ -806,14 +809,16 @@ int wmain(int argc, wchar_t** argv)
     {
         feat_seen(F_SST);
         SendMessageW(ui::g_win, WM_TIMER, ui::TIMER_REFRESH, 0);
-        ui::g_hot = ui::H_TILE * 100 + F_SST;
-        RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        POINT sstPt = {};
+        if (ui::hit_point(ui::H_TILE, F_SST, &sstPt))
+            SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(sstPt.x, sstPt.y));
+        SendMessageW(ui::g_win, ui::WM_UI_SYNC_PAINT, 0, 0);
         check(ui::g_win && ui::g_tooltipTile == F_SST && shot(dir, L"ui_tooltip") && ui::g_paintErrors.load() == 0,
               "TAB_DETAIL tooltip popover (KO) rendered and captured");
         SendMessageW(ui::g_win, WM_MOUSELEAVE, 0, 0);
     }
     click(ui::H_TAB, ui::TAB_INFO);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_info") && ui::g_paintErrors.load() == 0, "TAB_INFO (KO) rendered and captured");
     ui_stop(5000);
@@ -829,12 +834,12 @@ int wmain(int argc, wchar_t** argv)
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_basic_en") && ui::g_paintErrors.load() == 0, "TAB_BASIC (EN) rendered and captured");
     click(ui::H_TAB, ui::TAB_DETAIL);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     feat_seen(F_POSTTICK); feat_seen(F_STAGING); feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SST);
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_detail_en") && ui::g_paintErrors.load() == 0, "TAB_DETAIL (EN) rendered and captured");
     click(ui::H_TAB, ui::TAB_INFO);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_info_en") && ui::g_paintErrors.load() == 0, "TAB_INFO (EN) rendered and captured");
     ui_stop(5000);
@@ -850,7 +855,7 @@ int wmain(int argc, wchar_t** argv)
     click(ui::H_TILE, F_SST); click(ui::H_TILE, F_POSTTICK); click(ui::H_TILE, F_Q40);
     sim_overwrite_ff25(F_PCBWRAP, kernel32_code_addr());
     feat_seen(F_ICM); feat_seen(F_ALLOC); feat_seen(F_STAGING); feat_seen(F_SKINNING);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(400);
     redraw();
     Sleep(200);

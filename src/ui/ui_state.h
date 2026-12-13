@@ -9,7 +9,8 @@
 
 namespace ui {
 
-enum : UINT { WM_TRAY = WM_APP + 1, WM_UI_QUIT = WM_APP + 2, WM_UI_OPEN = WM_APP + 3, WM_UI_TOAST_TEST = WM_APP + 4 };
+enum : UINT { WM_TRAY = WM_APP + 1, WM_UI_QUIT = WM_APP + 2, WM_UI_OPEN = WM_APP + 3, WM_UI_TOAST_TEST = WM_APP + 4, WM_UI_SYNC_PAINT = WM_APP + 5 };
+static const WPARAM kTestMouseTag = 0x54455354u; // synthetic WM_MOUSEMOVE tag used by ui_selftest
 enum : UINT_PTR { TIMER_WATCH = 1, TIMER_REFRESH = 2, TIMER_TEST_TIMEOUT = 3, TIMER_ANIM = 4, TIMER_TOAST = 5 };
 enum ToastTone : int { TOAST_INFO = 0, TOAST_ON = 1, TOAST_OFF = 2 };
 enum : int { IDM_STATUS = 1000, IDM_OPEN = 1001, IDM_LOGDIR = 1002, IDM_HIDE = 1003, IDM_MASTER = 1004 };

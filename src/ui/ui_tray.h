@@ -349,13 +349,16 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (g_test && w != kTestMouseTag) return 0;
         const float k = g_scale * g_dpi / 96.0f;
         const int id = hit((short)LOWORD(l) / k, (short)HIWORD(l) / k);
         if (id != g_hot) {
             g_hot = id;
             InvalidateRect(h, nullptr, FALSE);
-            TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, h, 0};
-            TrackMouseEvent(&t);
+            if (!g_test) {
+                TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, h, 0};
+                TrackMouseEvent(&t);
+            }
         }
         return 0;
     }
@@ -366,12 +369,12 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         g_hot = g_press;
         g_focusVisible = false;
         if (g_press >= 0) g_focus = g_press;
-        SetCapture(h);
+        if (!g_test) SetCapture(h);
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
     case WM_LBUTTONUP: {
-        ReleaseCapture();
+        if (!g_test) ReleaseCapture();
         const float k = g_scale * g_dpi / 96.0f;
         const int id = hit((short)LOWORD(l) / k, (short)HIWORD(l) / k);
         const int p = g_press;
@@ -409,6 +412,10 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         if (w == TIMER_ANIM) { if (!anim_step()) KillTimer(h, TIMER_ANIM); InvalidateRect(h, nullptr, FALSE); return 0; }
         break;
+    case WM_UI_SYNC_PAINT:
+        InvalidateRect(h, nullptr, FALSE);
+        UpdateWindow(h);
+        return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY:
         save_win_pos(h);
