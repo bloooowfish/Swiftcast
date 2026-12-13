@@ -31,6 +31,7 @@
   - [3.10 staging_pool](#310-staging_pool-dynbufvbib-map--upload-6종)
 - [4. 디스플레이 및 입력 반응 지연 (1종)](#4-디스플레이-및-입력-반응-지연-1종)
   - [4.1 dxgi_max_latency](#41-dxgi_max_latency-및-벤치용-dxgi_flip)
+- [5. 시스템 트레이 UI 및 진단](#5-시스템-트레이-ui-및-진단)
 
 ---
 
@@ -62,7 +63,7 @@ KERN_TARGET("avx") static inline __m256 add_o256(__m256 a, __m256 b) {
                                                          (원본 stolen bytes + 본문 복귀)
 ```
 
-상태 창이나 진단 시 `feat_intact()`가 패치한 5바이트를 다시 읽어 타 모드가 덮어썼는지(`OVERWRITTEN`) 검사합니다.
+상태 창이나 진단 시 `feat_intact()`가 패치한 바이트 시퀀스를 다시 읽어 타 모드가 덮어썼는지(`OVERWRITTEN`) 검사하며, 추적 가능한 경우 `feat_overwriter()`로 덮어쓴 모듈명을 식별하고 위험한 토글을 잠급니다.
 
 ### 3. 프록시 DLL 구성 (`version.dll` vs `dinput8.dll`)
 - **리테일 클라이언트**: `ffxiv_dx11.exe`가 `version.dll`과 `dinput8.dll`을 모두 정적 임포트합니다. 릴리즈 배포(`.\build.ps1 -ReleaseOnly`)는 다른 모드와 파일명이 겹치지 않는 `version.dll`만 빌드합니다.
@@ -537,6 +538,21 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 ```
 
 - **정확성 및 안전장치**: 리테일 기본값(`dxgi_flip=0`)에서는 `CreateDXGIFactory`, `Present`, `ResizeBuffers` 등 스왑체인 vtable 훅을 전혀 설치하지 않아(vtable 훅 `0개`) 외부 오버레이와 충돌하지 않습니다. (벤치마크 창 모드 지연 측정용 `dxgi_flip=1` 설정 시에만 `FLIP_DISCARD` + `ALLOW_TEARING` + RTV 재바인딩 활성화.)
+
+---
+
+## 5. 시스템 트레이 UI 및 진단
+
+선택적 트레이 UI(`ui_tray=1`, `src/ui/ui_*.h`)는 별도의 저우선순위 스레드에서 동작하며 CPU 기반 Direct2D/DirectWrite `ID2D1DCRenderTarget`을 GDI `BitBlt`로 출력합니다(DXGI 스왑체인이나 게임 창/`Present` 훅을 전혀 사용하지 않으며, `shell32`/`ole32`/`d2d1`/`dwrite`/`dwmapi`는 런타임 동적 로드해 정적 PE 임포트를 `GDI32`, `KERNEL32`, `USER32`로만 유지합니다).
+
+- **고정 크기 창 및 위치 저장**: 세 탭(`일반`, `세부 항목`, `정보`) 모두 680 DIP 너비와 동일한 높이를 유지하며 탭 전환 시 창 크기가 바뀌지 않습니다(모니터별 DPI 스케일링은 `AdjustWindowRectExForDpi`와 작업 영역 클램프로 적용). 창 위치는 `swiftcast.ini`에 `ui_x`/`ui_y`로 저장되며, 다시 열 때 저장된 좌표가 유효한 모니터 작업 영역 안에 있을 때만 복원합니다.
+- **4개 기능 그룹 (`src/core/feature_list.h`)**: 세부 항목 탭은 20개 CPU 최적화를 2열 4개 그룹(`kFeat[].uiGroup` / `uiOrder`)으로 묶어 표시합니다.
+  - 왼쪽 열: **화면 그리기**(`posttick_prefetch`, `posttick_skip_idle`, `cmd_sort`, `staging_pool`, `frustum_avx2`, `cull_opt`, `occl`, `occl_snapshot`) 및 **메모리 및 스레드**(`alloc_lock`, `worker_chain_wake`)
+  - 오른쪽 열: **캐릭터 애니메이션**(`q40`, `q32_batch`, `pose_avx2`, `skinning_avx2`) 및 **지형 및 충돌**(`sst_prefilter`, `icm_batch`, `raytri_batch`, `raysphere_nosqrt`, `pcb_wrapper`, `pcb_decode`)
+- **타일별 활동 점 (`feat_seen` / `feat_activity`)**: C/C++ ON 경로 디투어는 64바이트 캐시 라인으로 분리된 플래그를 락/원자적 연산 없이 read-then-write(`if (!seen) seen = 1`)로 표시합니다. UI 스레드가 1초 주기로 플래그를 읽고 초기화해 최근 1초간 실행된 항목은 녹색 점, 유휴 항목은 회색 점으로 표시하며 순수 어셈블리 스텁/리프는 점을 표시하지 않습니다.
+- **호버/포커스 툴팁 및 덮어쓴 모듈 식별 (`feat_overwriter`)**: 타일에 마우스를 올리거나 키보드 포커스를 두면 창 영역 안에 고정된 툴팁 카드가 이름, 상태/활동 여부, 설명을 보여 줍니다. 패치가 덮어쓰인(`OVERWRITTEN`) 경우 `feat_overwriter()`가 `VirtualQuery`로 검증된 읽기 전용 메모리 조회만 수행해 외부 점프 패턴(`E9`, `EB`, `FF 25 [rip]`, `48 B8 + FF E0`, `49 BB + 41 FF E3`)을 해석하고 비모듈 릴레이를 최대 2홉 추적한 뒤 `GetModuleHandleExW`로 모듈 파일명을 구해 툴팁과 진단 정보 복사에 함께 표시합니다.
+- **패치 불일치 배너 및 헤더 상태 알약**: 게임 업데이트로 시그니처가 일치하지 않는 항목이 생기면 일반 탭 상단(및 세부 항목 탭의 축약 배너)에 릴리즈 페이지로 연결되는 안내 배너가 표시됩니다. 헤더의 주의/불일치 상태 알약을 클릭하면 세부 항목 탭으로 이동해 첫 번째 문제 타일에 포커스를 맞춥니다.
+- **트레이 메뉴, 첫 실행 알림 및 전역 단축키**: 트레이 아이콘 우클릭 메뉴는 상태 요약 줄(비활성 항목), **CPU 최적화** 체크 토글, 열기(기본), 로그 열기(Explorer에서 최신 로그 파일을 선택한 상태로 열기, 실패 시 폴더 열기), 실수 방지를 위한 2단계 **트레이 아이콘 숨기기** 하위 메뉴로 구성됩니다. 첫 실행 시(`g_cfg.firstRun`) 1회성 `NIF_INFO` 트레이 알림이 표시되며, 전역 단축키(`ui_hotkey=ctrl+shift+f12` 기본값, `none`으로 비활성화)로 **CPU 최적화**를 자동 저장과 함께 토글할 수 있습니다.
 
 ---
 

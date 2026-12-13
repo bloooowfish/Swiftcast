@@ -31,6 +31,7 @@ This document explains the root-cause inefficiencies targeted by each of the 21 
   - [3.10 staging_pool](#310-staging_pool-dynbufvbib-map--upload-6-hooks)
 - [4. Display & Input Latency (1 Feature)](#4-display--input-latency-1-feature)
   - [4.1 dxgi_max_latency](#41-dxgi_max_latency-and-bench-dxgi_flip)
+- [5. System Tray UI & Diagnostics](#5-system-tray-ui--diagnostics)
 
 ---
 
@@ -61,7 +62,7 @@ The `.text` section is patched once at startup using minimal redirects into a ne
            [Optimized hk_*]                     [Trampoline / Relocated Original o_*]
 ```
 
-Status checks re-read every 5-byte patch site (`feat_intact()`); external overwrites are surfaced as `OVERWRITTEN` and locked against unsafe toggling.
+Status checks re-read every patched byte sequence (`feat_intact()`); external overwrites are surfaced as `OVERWRITTEN`, resolved to the overwriting module name when traceable (`feat_overwriter()`), and locked against unsafe toggling.
 
 ### 3. Proxy Variants (`version.dll` vs `dinput8.dll`)
 - **Retail client**: `ffxiv_dx11.exe` statically imports both `version.dll` and `dinput8.dll`. Release packaging (`.\build.ps1 -ReleaseOnly`) ships `version.dll` alone so filenames never collide with other mods.
@@ -532,6 +533,21 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 ```
 
 - **Equivalence & Safety**: With `dxgi_flip=0` (retail default), `CreateDXGIFactory`, `Present`, `SetFullscreenState`, and `ResizeBuffers` are never hooked (`0` vtable hooks), preventing overlay/mod conflicts. (`dxgi_flip=1` upgrades legacy windowed BLT swap chains to `FLIP_DISCARD` + `ALLOW_TEARING` + RTV rebinding strictly for benchmark latency testing.)
+
+---
+
+## 5. System Tray UI & Diagnostics
+
+The optional tray UI (`ui_tray=1`, `src/ui/ui_*.h`) runs on its own low-priority thread with a CPU-backed Direct2D/DirectWrite `ID2D1DCRenderTarget` blitted via GDI `BitBlt` (zero DXGI swap chains, zero game window or `Present` hooks; `shell32`, `ole32`, `d2d1`, `dwrite`, and `dwmapi` are loaded dynamically at runtime so static PE imports remain strictly `GDI32`, `KERNEL32`, and `USER32`).
+
+- **Fixed-size window & saved position**: All three tabs (`General`, `Details`, `Info`) share a fixed 680 DIP width and uniform height (scaled for per-monitor DPI via `AdjustWindowRectExForDpi` and clamped to the monitor work area). Window coordinates are persisted in `swiftcast.ini` as `ui_x` and `ui_y` and restored only when the saved point lies inside an active monitor work area.
+- **Four feature groups (`src/core/feature_list.h`)**: The Details tab arranges the 20 CPU optimizations into two columns of four labeled groups (`kFeat[].uiGroup` / `uiOrder`):
+  - Column 0: **Rendering** (`posttick_prefetch`, `posttick_skip_idle`, `cmd_sort`, `staging_pool`, `frustum_avx2`, `cull_opt`, `occl`, `occl_snapshot`) and **Memory & Threads** (`alloc_lock`, `worker_chain_wake`).
+  - Column 1: **Character Animation** (`q40`, `q32_batch`, `pose_avx2`, `skinning_avx2`) and **Terrain & Collision** (`sst_prefilter`, `icm_batch`, `raytri_batch`, `raysphere_nosqrt`, `pcb_wrapper`, `pcb_decode`).
+- **Per-tile activity dot (`feat_seen` / `feat_activity`)**: Each C/C++ ON-path detour sets a 64-byte cache-line-isolated byte flag via a read-then-write check (`if (!seen) seen = 1`) with zero atomics or locks on hot paths. On its 1-second timer, the UI thread reads and clears the flag, rendering a green dot if the feature ran in the last second, a muted dot if idle, and no dot for untracked assembly-only stubs/leaves.
+- **Hover/focus tooltip & overwriter resolution (`feat_overwriter`)**: Hovering or focusing a tile opens a popover card clamped inside the client area showing the feature name, current state/activity, and description. When a patch is `OVERWRITTEN`, `feat_overwriter()` inspects the foreign jump bytes (`E9`, `EB`, `FF 25 [rip]`, `48 B8 + FF E0`, `49 BB + 41 FF E3`) using `VirtualQuery`-validated read-only memory reads, follows up to 2 absolute-jump hops through non-module relays, and resolves the overwriting module basename via `GetModuleHandleExW` for both the tooltip and copied diagnostics.
+- **Patch-mismatch banner & clickable header pill**: If a game update causes any AOB signature to miss, a banner card appears on General (and compactly on Details) linking directly to the Releases page. Clicking the header attention/mismatch status pill jumps to Details and focuses the first affected tile.
+- **Tray menu, first-run notification & global hotkey**: Right-clicking the tray icon opens a menu with a disabled status summary line, a checked **CPU Optimization** toggle item, **Open**, **Open Logs** (opening Explorer with the current log file selected, falling back to the folder), and a two-step **Hide tray icon** submenu to prevent accidental hiding. First-run launches (`g_cfg.firstRun`) show a one-time `NIF_INFO` notification, and the global hotkey (`ui_hotkey=ctrl+shift+f12` by default; `none` disables) toggles **CPU Optimization** with auto-save and a brief status notification.
 
 ---
 

@@ -32,7 +32,7 @@ static bool wait_for(bool (*cond)(), DWORD ms)
 
 alignas(8) static void* volatile g_slot[F_COUNT];   // stand in for relay destination qwords
 static int g_detourMark[F_COUNT], g_trampMark[F_COUNT];
-static uint8_t g_fakeCode[F_COUNT][8];              // "patched game bytes" of the simulated features
+static uint8_t g_fakeCode[F_COUNT][16];             // "patched game bytes" of the simulated features (16B for FF 25 tests)
 
 static void counts(DWORD* h, DWORD* gdi, DWORD* usr)
 {
@@ -48,7 +48,8 @@ static const char* u8(const wchar_t* w)
 }
 static void reset_ui_counters()
 {
-    ui::g_iconAdded = 0; ui::g_iconDeleted = 0; ui::g_saves = 0; ui::g_copies = 0; ui::g_threadExit = 0; ui::g_paints = 0; ui::g_paintErrors = 0;
+    ui::g_iconAdded = 0; ui::g_iconDeleted = 0; ui::g_balloons = 0; ui::g_saves = 0; ui::g_copies = 0;
+    ui::g_threadExit = 0; ui::g_paints = 0; ui::g_paintErrors = 0;
 }
 // a real click: WM_LBUTTONDOWN / UP at the item's centre (client pixels, as the window maps them back)
 static bool click(int kind, int idx)
@@ -66,6 +67,14 @@ static bool tile_has(int f, const wchar_t* s)
     wchar_t d[256]; ui::describe_tile(f, d, ARRAYSIZE(d));
     return wcsstr(d, s) != nullptr;
 }
+static bool wstr_icontains(const wchar_t* hay, const wchar_t* needle)
+{
+    if (!hay || !needle || !*needle) return false;
+    const size_t nlen = wcslen(needle);
+    for (const wchar_t* p = hay; *p; ++p)
+        if (_wcsnicmp(p, needle, nlen) == 0) return true;
+    return false;
+}
 static void redraw()
 {
     SendMessageW(ui::g_win, WM_TIMER, ui::TIMER_REFRESH, 0);
@@ -77,12 +86,27 @@ static void sim_feature(Feat f, int requested, bool installed, bool runtime)
 {
     FeatState& s = g_feat[f];
     s.requested = requested; s.installed = false; s.runtime = false; s.on = 0; s.nslot = 0; s.npatch = 0;
+    g_featSeen[f].seen = 0; g_featSeen[f].tracked = 0;
     if (!installed) return;
     g_slot[f] = (void*)&g_detourMark[f];
+    memset(g_fakeCode[f], 0x90, sizeof(g_fakeCode[f]));
     memcpy(g_fakeCode[f], "\xE9\x11\x22\x33\x44", 5);
     feat_add_slot(f, &g_slot[f], (void*)&g_detourMark[f], (void*)&g_trampMark[f]);
     feat_add_patch(f, g_fakeCode[f]);
     feat_ready(f, runtime);
+    if (f != F_RAYSPHERE) feat_track(f);
+}
+static void sim_overwrite_ff25(Feat f, const void* target)
+{
+    static const uint8_t kJmp[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+    memcpy(g_fakeCode[f], kJmp, 6);
+    const uintptr_t addr = (uintptr_t)target;
+    memcpy(g_fakeCode[f] + 6, &addr, 8);
+}
+static const void* kernel32_code_addr()
+{
+    HMODULE hk = GetModuleHandleW(L"kernel32.dll");
+    return hk ? (const uint8_t*)hk + 0x1000 : nullptr;
 }
 static void sim_mixed()
 {
@@ -143,8 +167,14 @@ static void cycle(int n, bool verbose)
         printf("    | window %ldx%ld px, dpi %u, content scale %.2f, fixed dark, tab %d, master %d/%d on\n",
                rc.right, rc.bottom, ui::g_dpi, ui::g_scale, ui::g_tab, ms.onCount, ms.total);
     }
-    // TAB_BASIC: compact 560x348 + master switch + frame latency segments (auto-saved)
-    check(ui::g_tab == ui::TAB_BASIC && size_matches(560.0f, 348.0f), "cycle %d: starts on TAB_BASIC (560x348 scaled)", n);
+    // TAB_BASIC: fixed 680x628 + master switch + frame latency segments (auto-saved)
+    RECT wr0 = {}, rc0 = {};
+    if (ui::g_win) { GetWindowRect(ui::g_win, &wr0); GetClientRect(ui::g_win, &rc0); }
+    check(ui::g_tab == ui::TAB_BASIC && size_matches(ui::kWinW, ui::kWinH),
+          "cycle %d: starts on TAB_BASIC (fixed %.0fx%.0f scaled)", n, ui::kWinW, ui::kWinH);
+    POINT noClosePt = {};
+    check(!ui::hit_point(ui::H_BTN, ui::B_COUNT, &noClosePt) && ui::B_COUNT == 6,
+          "cycle %d: Close button removed (Esc and title bar X close window)", n);
     check(click(ui::H_MASTER, 0) && g_feat[F_SST].on.load() == 0 && g_feat[F_ICM].on.load() == 0 && g_feat[F_SKINNING].on.load() == 0 && g_feat[F_POSTTICK].on.load() == 1 && ui::g_saves.load() == 1,
           "cycle %d: click master -> OFF + auto-saved", n);
     check(click(ui::H_MASTER, 0) && g_feat[F_SST].on.load() == 1 && g_feat[F_ICM].on.load() == 1 && g_feat[F_SKINNING].on.load() == 1 && ui::g_saves.load() == 2,
@@ -153,9 +183,36 @@ static void cycle(int n, bool verbose)
     check(click(ui::H_SEG, 3) && ui::g_wantLat == 3, "cycle %d: segment 3 -> dxgi_max_latency wish 3", n);
     check(click(ui::H_SEG, 0) && ui::g_wantLat == 0, "cycle %d: segment '기본' -> 0", n);
     check(click(ui::H_SEG, 2) && ui::g_wantLat == 2, "cycle %d: segment 2 -> 2", n);
-    // switch to TAB_DETAIL: resizes to 680x598 scaled (group headers + 2-line description area)
-    check(click(ui::H_TAB, ui::TAB_DETAIL) && ui::g_tab == ui::TAB_DETAIL && size_matches(680.0f, 598.0f),
-          "cycle %d: switch to TAB_DETAIL (680x598 scaled)", n);
+    // switch to TAB_DETAIL: fixed 680x628 (no resize or reposition on tab switch) + 4 group headers
+    check(click(ui::H_TAB, ui::TAB_DETAIL) && ui::g_tab == ui::TAB_DETAIL && size_matches(ui::kWinW, ui::kWinH),
+          "cycle %d: switch to TAB_DETAIL (fixed %.0fx%.0f scaled)", n, ui::kWinW, ui::kWinH);
+    RECT wr1 = {}, rc1 = {};
+    if (ui::g_win) { GetWindowRect(ui::g_win, &wr1); GetClientRect(ui::g_win, &rc1); }
+    check(wr1.left == wr0.left && wr1.top == wr0.top && rc1.right == rc0.right && rc1.bottom == rc0.bottom,
+          "cycle %d: TAB_BASIC -> TAB_DETAIL keeps exact window position and size", n);
+    bool grpOk = (ui::GRP_COUNT == 4) &&
+                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 2 && ui::g_grpCount[2] == 4 && ui::g_grpCount[3] == 6) &&
+                 (ui::g_grpHdrR[2].l > ui::g_grpHdrR[0].r);
+    for (int g = 0; g < ui::GRP_COUNT && grpOk; ++g)
+        grpOk = ui::g_grpHdrR[g].r > ui::g_grpHdrR[g].l && ui::g_grpHdrR[g].b > ui::g_grpHdrR[g].t;
+    check(grpOk, "cycle %d: TAB_DETAIL has 4 group headers (8/2/4/6 features across 2 columns)", n);
+    // hover tooltip popover on a tile, then clear via WM_MOUSELEAVE (avoid TrackMouseEvent racing physical cursor)
+    POINT sstPt = {};
+    const bool hasSstPt = ui::hit_point(ui::H_TILE, F_SST, &sstPt);
+    const float kHover = ui::g_scale * ui::g_dpi / 96.0f;
+    const bool hitMatches = hasSstPt && ui::hit(sstPt.x / kHover, sstPt.y / kHover) == ui::H_TILE * 100 + F_SST;
+    if (hitMatches) {
+        ui::g_hot = ui::H_TILE * 100 + F_SST;
+        RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    const bool tipHoverOk = hitMatches && ui::g_tooltipTile == F_SST &&
+                            ui::g_tooltipR.r > ui::g_tooltipR.l && ui::g_tooltipR.b > ui::g_tooltipR.t &&
+                            ui::g_tooltipR.l >= 0.0f && ui::g_tooltipR.r <= ui::kWinW &&
+                            ui::g_tooltipR.t >= 0.0f && ui::g_tooltipR.b <= ui::kWinH;
+    SendMessageW(ui::g_win, WM_MOUSELEAVE, 0, 0);
+    RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    check(tipHoverOk && ui::g_tooltipTile == -1,
+          "cycle %d: tile hover shows clamped tooltip popover and clears on mouse leave", n);
     // mouse: sst_prefilter (runtime relay)
     check(click(ui::H_TILE, F_SST) && g_slot[F_SST] == (void*)&g_trampMark[F_SST] && g_feat[F_SST].on.load() == 0 && tile_has(F_SST, L"꺼짐 (원본 코드)"),
           "cycle %d: click sst_prefilter -> OFF: relay slot = trampoline, tile '꺼짐 (원본 코드)'", n);
@@ -163,8 +220,11 @@ static void cycle(int n, bool verbose)
           "cycle %d: click sst_prefilter -> ON: relay slot = detour, tile '켜짐'", n);
     // keyboard: the click focused the tile (no ring for mouse focus); Space switches it; Tab / arrows move the focus
     check(ui::g_focus == ui::H_TILE * 100 + F_SST && !ui::g_focusVisible, "cycle %d: the clicked tile has the focus (no focus ring after a click)", n);
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
     key(VK_SPACE);
-    check(g_slot[F_SST] == (void*)&g_trampMark[F_SST] && ui::g_focusVisible, "cycle %d: Space -> sst_prefilter OFF, focus ring shown", n);
+    redraw();
+    check(g_slot[F_SST] == (void*)&g_trampMark[F_SST] && ui::g_focusVisible && ui::g_tooltipTile == F_SST,
+          "cycle %d: Space -> sst_prefilter OFF, focus ring + keyboard tooltip shown", n);
     key(VK_SPACE);
     check(g_slot[F_SST] == (void*)&g_detourMark[F_SST], "cycle %d: Space -> sst_prefilter ON", n);
     key(VK_TAB);
@@ -181,23 +241,29 @@ static void cycle(int n, bool verbose)
     check(click(ui::H_TILE, F_POSTTICK) && g_feat[F_POSTTICK].on.load() == 1 && ui::g_want[F_POSTTICK] == 0 && tile_has(F_POSTTICK, L"다음 실행부터 꺼짐"),
           "cycle %d: click a startup-fixed feature -> state kept, tile '다음 실행부터 꺼짐'", n);
     // not installed at startup (q40 requested 0): a wish for the next start
-    check(click(ui::H_TILE, F_Q40) && ui::g_want[F_Q40] == 1 && !g_feat[F_Q40].installed && tile_has(F_Q40, L"다음 실행부터 켜짐"),
-          "cycle %d: click q40 (ini 0, not installed) -> tile '비활성 상태 - 다음 실행부터 켜짐'", n);
-    // another mod overwrites pcb_wrapper's patch bytes: the tile shows it and can no longer be switched
-    g_fakeCode[F_PCBWRAP][1] ^= 0x5A;
+    check(click(ui::H_TILE, F_Q40) && ui::g_want[F_Q40] == 1 && !g_feat[F_Q40].installed &&
+              tile_has(F_Q40, L"시작 시 꺼짐") && tile_has(F_Q40, L"다음 실행부터 켜짐"),
+          "cycle %d: click q40 (ini 0, not installed) -> tile '시작 시 꺼짐 - 다음 실행부터 켜짐'", n);
+    // another mod overwrites pcb_wrapper's patch bytes (redirected to kernel32.dll): tile shows it and ignores clicks
+    sim_overwrite_ff25(F_PCBWRAP, kernel32_code_addr());
     redraw();
     check(tile_has(F_PCBWRAP, L"다른 모드가 덮어씀") && !strcmp(feat_state(F_PCBWRAP), "OVERWRITTEN"),
           "cycle %d: patch bytes changed under us -> tile '다른 모드가 덮어씀', state OVERWRITTEN", n);
     const void* before = g_slot[F_PCBWRAP];
     check(click(ui::H_TILE, F_PCBWRAP) && g_slot[F_PCBWRAP] == before && g_feat[F_PCBWRAP].on.load() == 1, "cycle %d: overwritten tile ignores clicks", n);
     check(!tile_has(F_Q32, L"패턴 불일치"), "cycle %d: q32_batch resolved (no '패턴 불일치')", n);
-    // switch to TAB_INFO: resizes to 560x600 scaled, diagnostic format, copy, language switch, auto-saved ini, reset
-    check(click(ui::H_TAB, ui::TAB_INFO) && ui::g_tab == ui::TAB_INFO && size_matches(560.0f, 600.0f),
-          "cycle %d: switch to TAB_INFO (560x600 scaled)", n);
-    wchar_t diag[2048];
+    // switch to TAB_INFO: fixed 680x628 (Status card removed), diagnostic format with overwriter, copy, language switch, auto-saved ini, reset
+    check(click(ui::H_TAB, ui::TAB_INFO) && ui::g_tab == ui::TAB_INFO && size_matches(ui::kWinW, ui::kWinH),
+          "cycle %d: switch to TAB_INFO (fixed %.0fx%.0f scaled)", n, ui::kWinW, ui::kWinH);
+    RECT wr2 = {}, rc2 = {};
+    if (ui::g_win) { GetWindowRect(ui::g_win, &wr2); GetClientRect(ui::g_win, &rc2); }
+    check(wr2.left == wr0.left && wr2.top == wr0.top && rc2.right == rc0.right && rc2.bottom == rc0.bottom &&
+              ui::g_langCard.t == 106.0f && ui::g_actionCard.t > ui::g_langCard.b && ui::g_aboutCard.t > ui::g_actionCard.b,
+          "cycle %d: TAB_INFO keeps fixed size/pos and Status card is removed (Language card at top)", n);
+    wchar_t diag[3072];
     const size_t dlen = ui::format_diag(diag, ARRAYSIZE(diag));
-    check(dlen > 100 && wcsstr(diag, L"sst_prefilter") != nullptr && wcsstr(diag, L"+") != nullptr,
-          "cycle %d: format_diag contains feature keys and RVA offsets (%zu chars)", n, dlen);
+    check(dlen > 100 && wcsstr(diag, L"sst_prefilter") != nullptr && wcsstr(diag, L"+") != nullptr && wstr_icontains(diag, L"[kernel32.dll]"),
+          "cycle %d: format_diag contains feature keys, RVA offsets, and overwriter module (%zu chars)", n, dlen);
     const int copiesBefore = ui::g_copies.load();
     const bool copyClicked = click(ui::H_BTN, ui::B_COPY);
     const bool copyOk = (ui::g_copies.load() == copiesBefore + 1) || (wcscmp(ui::g_msg, ui::S().msgCopyFail) == 0);
@@ -319,19 +385,20 @@ int wmain(int argc, wchar_t** argv)
         swprintf_s(cfgIni, L"%s\\swiftcast_cfg_test.ini", tmpDir);
         DeleteFileW(cfgIni);
         load_config_from(cfgIni, tmpDir);
-        bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1);
+        bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.firstRun == 1);
         for (int f = 0; f < F_COUNT && defOk; ++f) defOk = (g_cfg.feat[f] == kFeat[f].iniOnVal);
         wchar_t expLog[MAX_PATH]; swprintf_s(expLog, L"%s\\swiftcast_logs", tmpDir);
-        defOk = defOk && (_wcsicmp(g_cfg.logDir, expLog) == 0);
-        check(defOk, "missing ini auto-creates defaults (%d features) and portable log_dir", F_COUNT);
+        wchar_t hkDef[64] = {}; GetPrivateProfileStringW(L"swiftcast", L"ui_hotkey", L"", hkDef, ARRAYSIZE(hkDef), cfgIni);
+        defOk = defOk && (_wcsicmp(g_cfg.logDir, expLog) == 0) && (_wcsicmp(hkDef, L"ctrl+shift+f12") == 0);
+        check(defOk, "missing ini auto-creates defaults (%d features), firstRun=1, ui_hotkey=ctrl+shift+f12, portable log_dir", F_COUNT);
 
         // existing partial ini must NOT be overwritten, and omitted keys stay 0
         HANDLE hf = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         const char partial[] = "[swiftcast]\r\nsst_prefilter=2\r\n";
         DWORD nw = 0; if (hf != INVALID_HANDLE_VALUE) { WriteFile(hf, partial, sizeof(partial) - 1, &nw, nullptr); CloseHandle(hf); }
         load_config_from(cfgIni, tmpDir);
-        check(g_cfg.sst == 2 && g_cfg.q40 == 0 && g_cfg.maxLatency == 0 && g_cfg.ui == 0,
-              "existing partial ini preserves omitted features as OFF");
+        check(g_cfg.sst == 2 && g_cfg.q40 == 0 && g_cfg.maxLatency == 0 && g_cfg.ui == 0 && g_cfg.firstRun == 0,
+              "existing partial ini preserves omitted features as OFF and sets firstRun=0");
         DeleteFileW(cfgIni);
     }
 
@@ -414,6 +481,167 @@ int wmain(int argc, wchar_t** argv)
     SendMessageW(ui::g_win, WM_KEYDOWN, 'T', 0);   // without Ctrl: must NOT toggle
     check(g_feat[F_SST].on.load() == 1, "bare 'T' key does not trigger batch toggle");
     ui_stop(5000);
+
+    printf("\n[overhaul features]\n");
+    // 1) Activity tracking (feat_seen / feat_track / feat_activity / ui::activity_poll)
+    {
+        sim_all_on();
+        const int untrk = feat_activity(F_RAYSPHERE);
+        const int idle0 = feat_activity(F_SST);
+        feat_seen(F_SST);
+        const int seen1 = feat_activity(F_SST);
+        const int idle1 = feat_activity(F_SST);
+        feat_seen(F_ICM);
+        ui::activity_poll();
+        const int8_t pollSeen = ui::g_act[F_ICM];
+        const int8_t pollUntrk = ui::g_act[F_RAYSPHERE];
+        ui::activity_poll();
+        const int8_t pollIdle = ui::g_act[F_ICM];
+        check(untrk == -1 && idle0 == 0 && seen1 == 1 && idle1 == 0 &&
+                  pollSeen == 1 && pollIdle == 0 && pollUntrk == -1,
+              "activity tracking: untracked=-1, idle=0, feat_seen->1->0, ui::activity_poll updates g_act");
+    }
+    // 2) feat_overwriter: FF 25 -> kernel32.dll, E9 rel32 -> hop -> kernel32.dll, heap target -> false, unmapped -> false
+    {
+        sim_mixed();
+        const void* k32Addr = kernel32_code_addr();
+        sim_overwrite_ff25(F_PCBWRAP, k32Addr);
+        wchar_t mod[64] = {};
+        const bool okFF25 = feat_overwriter(F_PCBWRAP, mod, ARRAYSIZE(mod)) && _wcsicmp(mod, L"kernel32.dll") == 0;
+
+        // Heap/non-module buffer: test direct heap target (no crash, false) and E9 rel32 -> FF 25 hop -> kernel32.dll
+        uint8_t* mem = (uint8_t*)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        bool okHeap = false, okUnmap = false, okE9Hop = false;
+        if (mem) {
+            memset(mem, 0x90, 4096);
+            sim_overwrite_ff25(F_PCBWRAP, mem + 64);
+            mod[0] = L'X';
+            okHeap = !feat_overwriter(F_PCBWRAP, mod, ARRAYSIZE(mod)) && mod[0] == 0;
+
+            sim_overwrite_ff25(F_PCBWRAP, (const void*)(uintptr_t)0x1234u);
+            mod[0] = L'X';
+            okUnmap = !feat_overwriter(F_PCBWRAP, mod, ARRAYSIZE(mod)) && mod[0] == 0;
+
+            // Patch at mem+0 -> E9 rel32 to mem+0x80 -> FF 25 [rip+0] -> kernel32.dll
+            memcpy(mem, "\x90\x90\x90\x90\x90", 5);
+            g_feat[F_PCBWRAP].patchAt[0] = mem;
+            memcpy(g_feat[F_PCBWRAP].patchBytes[0], mem, 5);
+            g_feat[F_PCBWRAP].patchLen[0] = 5;
+            mem[0] = 0xE9;
+            const int32_t rel = 0x80 - 5;
+            memcpy(mem + 1, &rel, 4);
+            static const uint8_t kJmp[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+            memcpy(mem + 0x80, kJmp, 6);
+            const uintptr_t ka = (uintptr_t)k32Addr;
+            memcpy(mem + 0x86, &ka, 8);
+            mod[0] = 0;
+            okE9Hop = feat_overwriter(F_PCBWRAP, mod, ARRAYSIZE(mod)) && _wcsicmp(mod, L"kernel32.dll") == 0;
+            VirtualFree(mem, 0, MEM_RELEASE);
+        }
+        check(okFF25 && okE9Hop && okHeap && okUnmap,
+              "feat_overwriter: FF 25 & E9+hop resolve kernel32.dll; heap and unmapped targets return false safely");
+    }
+    // 3) Hotkey parsing: ctrl+shift+f12, none, alt+a, invalid specs
+    {
+        ui::Hotkey hk1 = {}, hkNone = {}, hkAlt = {}, hkBad = {};
+        const bool pDef = ui::parse_hotkey(L"ctrl+shift+f12", &hk1) && hk1.valid && !hk1.disabled &&
+                          hk1.mods == (MOD_CONTROL | MOD_SHIFT) && hk1.vk == VK_F12 && wcscmp(hk1.label, L"Ctrl+Shift+F12") == 0;
+        const bool pNone = ui::parse_hotkey(L"none", &hkNone) && hkNone.disabled && !hkNone.valid;
+        const bool pAlt = ui::parse_hotkey(L"alt+a", &hkAlt) && hkAlt.valid && hkAlt.mods == MOD_ALT && hkAlt.vk == 'A' &&
+                          wcscmp(hkAlt.label, L"Alt+A") == 0;
+        const bool pInv = !ui::parse_hotkey(L"a", &hkBad) && !ui::parse_hotkey(L"ctrl+bogus", &hkBad) &&
+                          !ui::parse_hotkey(L"", &hkBad) && !ui::parse_hotkey(L"ctrl+ctrl+f1", &hkBad);
+        check(pDef && pNone && pAlt && pInv,
+              "hotkey parsing: ctrl+shift+f12, none, alt+a valid; bare letter/invalid specs rejected");
+    }
+    // 4) firstRun balloon suppression, hotkey trigger, tray menu status text, header pill jump, mismatch banner, ui_x/ui_y + WM_CLOSE
+    {
+        sim_mixed();
+        sim_overwrite_ff25(F_PCBWRAP, kernel32_code_addr());
+        g_cfg.firstRun = 1;
+        ui::g_langMode = ui::LANG_KO;
+        reset_ui_counters();
+        ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
+        check(ui::g_balloons.load() == 0 && !ui::g_hkRegistered,
+              "g_test suppresses firstRun balloon and RegisterHotKey");
+        PostMessageW(ui::g_hidden.load(), ui::WM_UI_OPEN, 0, 0);
+        wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
+
+        // tray menu status line (KO & EN)
+        wchar_t msKo[128] = {}, msEn[128] = {};
+        ui::menu_status_text(msKo, ARRAYSIZE(msKo));
+        ui::g_langMode = ui::LANG_EN;
+        ui::menu_status_text(msEn, ARRAYSIZE(msEn));
+        ui::g_langMode = ui::LANG_KO;
+        check(wcsstr(msKo, L"Swiftcast") != nullptr && wcsstr(msKo, L"/") != nullptr &&
+                  wcsstr(msEn, L"Swiftcast") != nullptr && wcsstr(msEn, L"/") != nullptr,
+              "tray menu status text formatted in KO and EN");
+
+        // hotkey action toggles master OFF then ON + auto-saves (no balloon in g_test)
+        const int s0 = ui::g_saves.load();
+        const bool hkOff = ui::trigger_hotkey() && g_feat[F_SST].on.load() == 0 && g_feat[F_ICM].on.load() == 0 &&
+                           ui::g_saves.load() == s0 + 1 && ui::g_balloons.load() == 0;
+        const bool hkOn = ui::trigger_hotkey() && g_feat[F_SST].on.load() == 1 && g_feat[F_ICM].on.load() == 1 &&
+                          ui::g_saves.load() == s0 + 2 && ui::g_balloons.load() == 0;
+        check(hkOff && hkOn, "hotkey action toggles master OFF/ON + auto-saves with balloon suppressed in g_test");
+
+        // header pill click -> jumps to Details and focuses + flashes first problem tile (F_PCBWRAP)
+        redraw();
+        const bool pillClickOk = ui::g_pillClickable && click(ui::H_PILL, 0) &&
+                                 ui::g_tab == ui::TAB_DETAIL && ui::g_focus == ui::H_TILE * 100 + F_PCBWRAP &&
+                                 ui::g_focusVisible && ui::g_flashTile == F_PCBWRAP && ui::g_flashUntil != 0;
+        redraw();
+        check(pillClickOk && ui::g_tooltipTile == F_PCBWRAP,
+              "header pill click -> switches to Details, focuses/flashes first problem tile with tooltip");
+
+        // mismatch banner when a tile is T_WARN (simulated by clearing g_res.ok[T_Q32C])
+        const bool savedQ32Ok = g_res.ok[aob::T_Q32C];
+        g_res.ok[aob::T_Q32C] = false;
+        click(ui::H_TAB, ui::TAB_BASIC);
+        redraw();
+        POINT relPt = {};
+        const bool banBasic = ui::g_warnCount >= 1 && ui::g_bannerR.b > ui::g_bannerR.t &&
+                              ui::hit_point(ui::H_BTN, ui::B_RELEASE, &relPt) && click(ui::H_BTN, ui::B_RELEASE);
+        click(ui::H_TAB, ui::TAB_DETAIL);
+        redraw();
+        const bool banDetail = ui::g_warnCount >= 1 && ui::g_bannerR.b > ui::g_bannerR.t &&
+                               ui::hit_point(ui::H_BTN, ui::B_RELEASE, &relPt);
+        g_res.ok[aob::T_Q32C] = savedQ32Ok;
+        redraw();
+        check(banBasic && banDetail && ui::g_warnCount == 0,
+              "patch-mismatch banner + Releases button shown on General and Details for T_WARN, cleared on restore");
+
+        // window position save + restore + off-screen rejection + WM_CLOSE on status window
+        RECT curWr = {}; GetWindowRect(ui::g_win, &curWr);
+        int lx = 0, ly = 0;
+        const bool savedPos = ui::save_win_pos(ui::g_win) && ui::load_win_pos(&lx, &ly) && lx == curWr.left && ly == curWr.top;
+        WritePrivateProfileStringW(L"swiftcast", L"ui_x", L"-99999", ui::g_iniPath);
+        WritePrivateProfileStringW(L"swiftcast", L"ui_y", L"-99999", ui::g_iniPath);
+        const bool rejectedOff = !ui::load_win_pos(&lx, &ly);
+
+        POINT origin = {0, 0};
+        MONITORINFO mi = {sizeof(mi)};
+        GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &mi);
+        const int wantX = (int)mi.rcWork.left + 40, wantY = (int)mi.rcWork.top + 40;
+        wchar_t sx[24], sy[24]; swprintf_s(sx, L"%d", wantX); swprintf_s(sy, L"%d", wantY);
+        SendMessageW(ui::g_win, WM_CLOSE, 0, 0);
+        const bool wmCloseOk = wait_for([] { return ui::g_win == nullptr; }, 3000) &&
+                               ui::g_hidden.load() != nullptr && ui::g_iconDeleted.load() == 0;
+        WritePrivateProfileStringW(L"swiftcast", L"ui_x", sx, ui::g_iniPath);
+        WritePrivateProfileStringW(L"swiftcast", L"ui_y", sy, ui::g_iniPath);
+        PostMessageW(ui::g_hidden.load(), ui::WM_UI_OPEN, 0, 0);
+        const bool reopened = wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
+        RECT restWr = {};
+        if (ui::g_win) GetWindowRect(ui::g_win, &restWr);
+        check(savedPos && rejectedOff && wmCloseOk && reopened && restWr.left == wantX && restWr.top == wantY,
+              "ui_x/ui_y save, off-screen rejection, WM_CLOSE (keeps tray), and restore (%ld,%ld == %d,%d)",
+              restWr.left, restWr.top, wantX, wantY);
+
+        ui_stop(5000);
+        g_cfg.firstRun = 0;
+        WritePrivateProfileStringW(L"swiftcast", L"ui_x", nullptr, g_cfg.iniPath);
+        WritePrivateProfileStringW(L"swiftcast", L"ui_y", nullptr, g_cfg.iniPath);
+    }
     printf("\n[clean exit paths]\n");
     const bool hasTray = FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
     // WM_CLOSE to the hidden window
@@ -488,6 +716,8 @@ int wmain(int argc, wchar_t** argv)
     }
     printf("\n[screenshots]\n");
     sim_all_on();
+    feat_seen(F_POSTTICK); feat_seen(F_PTSKIP); feat_seen(F_STAGING); feat_seen(F_FRUSTUM);
+    feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SKINNING); feat_seen(F_SST); feat_seen(F_ICM);
     ui::g_langMode = ui::LANG_KO;
     reset_ui_counters();
     ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
@@ -496,9 +726,21 @@ int wmain(int argc, wchar_t** argv)
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_basic") && ui::g_paintErrors.load() == 0, "TAB_BASIC (KO) rendered and captured");
     click(ui::H_TAB, ui::TAB_DETAIL);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(100, 125));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    feat_seen(F_POSTTICK); feat_seen(F_PTSKIP); feat_seen(F_STAGING); feat_seen(F_FRUSTUM);
+    feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SKINNING); feat_seen(F_SST); feat_seen(F_ICM);
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_detail") && ui::g_paintErrors.load() == 0, "TAB_DETAIL (KO) rendered and captured");
+    // tooltip popover screenshot on TAB_DETAIL (KO)
+    {
+        feat_seen(F_SST);
+        SendMessageW(ui::g_win, WM_TIMER, ui::TIMER_REFRESH, 0);
+        ui::g_hot = ui::H_TILE * 100 + F_SST;
+        RedrawWindow(ui::g_win, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        check(ui::g_win && ui::g_tooltipTile == F_SST && shot(dir, L"ui_tooltip") && ui::g_paintErrors.load() == 0,
+              "TAB_DETAIL tooltip popover (KO) rendered and captured");
+        SendMessageW(ui::g_win, WM_MOUSELEAVE, 0, 0);
+    }
     click(ui::H_TAB, ui::TAB_INFO);
     SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
@@ -506,6 +748,8 @@ int wmain(int argc, wchar_t** argv)
     ui_stop(5000);
 
     // English screenshots
+    sim_all_on();
+    feat_seen(F_POSTTICK); feat_seen(F_STAGING); feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SST);
     ui::g_langMode = ui::LANG_EN;
     reset_ui_counters();
     ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
@@ -514,7 +758,8 @@ int wmain(int argc, wchar_t** argv)
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_basic_en") && ui::g_paintErrors.load() == 0, "TAB_BASIC (EN) rendered and captured");
     click(ui::H_TAB, ui::TAB_DETAIL);
-    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(100, 125));
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    feat_seen(F_POSTTICK); feat_seen(F_STAGING); feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SST);
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_detail_en") && ui::g_paintErrors.load() == 0, "TAB_DETAIL (EN) rendered and captured");
     click(ui::H_TAB, ui::TAB_INFO);
@@ -532,13 +777,31 @@ int wmain(int argc, wchar_t** argv)
     wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
     click(ui::H_TAB, ui::TAB_DETAIL);
     click(ui::H_TILE, F_SST); click(ui::H_TILE, F_POSTTICK); click(ui::H_TILE, F_Q40);
-    g_fakeCode[F_PCBWRAP][1] ^= 0x5A;
+    sim_overwrite_ff25(F_PCBWRAP, kernel32_code_addr());
+    feat_seen(F_ICM); feat_seen(F_ALLOC); feat_seen(F_STAGING); feat_seen(F_SKINNING);
     SendMessageW(ui::g_win, WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
     Sleep(400);
     redraw();
     Sleep(200);
     check(ui::g_win && shot(dir, L"ui_states") && ui::g_paintErrors.load() == 0, "mixed states rendered and captured");
     ui_stop(5000);
+
+    // patch-mismatch banner screenshot on TAB_BASIC (KO)
+    {
+        const bool savedQ32Ok = g_res.ok[aob::T_Q32C];
+        sim_mixed();
+        g_res.ok[aob::T_Q32C] = false;
+        ui::g_langMode = ui::LANG_KO;
+        reset_ui_counters();
+        ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
+        PostMessageW(ui::g_hidden.load(), ui::WM_UI_OPEN, 0, 0);
+        wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
+        Sleep(200); redraw(); Sleep(150);
+        check(ui::g_win && ui::g_warnCount >= 1 && shot(dir, L"ui_banner") && ui::g_paintErrors.load() == 0,
+              "patch-mismatch banner (KO) rendered and captured");
+        ui_stop(5000);
+        g_res.ok[aob::T_Q32C] = savedQ32Ok;
+    }
     DeleteFileW(g_cfg.iniPath);
     printf("\nui self-test: %s (%d failed checks)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;

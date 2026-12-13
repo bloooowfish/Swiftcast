@@ -26,8 +26,9 @@ A lightweight performance tool that helps FINAL FANTASY XIV run more efficiently
 > Make sure the game is closed before installing, and do not overwrite an existing `version.dll` from another mod.
 
 1. Extract `version.dll` from the release archive into your FINAL FANTASY XIV `game` folder.
-2. Launch the game. On first run, `swiftcast.ini` is created automatically with recommended settings, and logs are saved under `swiftcast_logs`.
+2. Launch the game. On first run, `swiftcast.ini` is created automatically with recommended settings, logs are saved under `swiftcast_logs`, and a one-time tray notification confirms that Swiftcast is running.
 3. Open **Swiftcast** from the system tray to toggle features on the fly or adjust language and frame latency settings.
+4. Press `Ctrl+Shift+F12` at any time to toggle **CPU Optimization** on or off from in-game (configurable via `ui_hotkey` in `swiftcast.ini`; set `ui_hotkey=none` to disable).
 
 ### Uninstall
 
