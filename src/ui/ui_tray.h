@@ -4,7 +4,7 @@
 //   Present / ResizeBuffers / WndProc hook, no overlay.
 // * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
 //   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed
-//   dark Windows 11 settings style with 3 tabs ("기본 / Basic", "세부 항목 / Details", "정보 / Info"), Korean/English
+//   dark Windows 11 settings style with 3 tabs ("기본 / General", "세부 항목 / Details", "정보 / Info"), Korean/English
 //   language selection (auto = Korean on Korean Windows, English otherwise), and immediate auto-save to swiftcast.ini.
 // * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the
 //   DLL's own import table stays KERNEL32 / USER32 / GDI32.
@@ -28,9 +28,15 @@ static void fit(UINT dpi, POINT pt, int* cw, int* ch)
     float s = 1.0f;
     if (g_curH * k > availH) s = availH / (g_curH * k);
     if (g_curW * k * s > availW) s = availW / (g_curW * k);
-    if (s < 0.5f) s = 0.5f;
+    if (s < 0.35f) s = 0.35f;
     g_scale = s;
     *cw = (int)(g_curW * k * s + 0.5f); *ch = (int)(g_curH * k * s + 0.5f);
+}
+
+static BOOL adjust_rect(RECT* rc, DWORD style, UINT dpi)
+{
+    if (p_AdjustWindowRectExForDpi) return p_AdjustWindowRectExForDpi(rc, style, FALSE, 0, dpi);
+    return AdjustWindowRectEx(rc, style, FALSE, 0);
 }
 
 static void resize_to_tab(HWND h)
@@ -40,7 +46,7 @@ static void resize_to_tab(HWND h)
     POINT c = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
     int cw, ch; fit(g_dpi, c, &cw, &ch);
     RECT rc = {0, 0, cw, ch};
-    AdjustWindowRectEx(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, 0);
+    adjust_rect(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), g_dpi);
     const int nw = rc.right - rc.left, nh = rc.bottom - rc.top;
     MONITORINFO mi = {sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi);
@@ -107,6 +113,7 @@ static void activate(HWND h, int id)
         const int val = idx < 4 ? kSegVal[idx] : g_wantLat;
         if (val != g_wantLat) {
             g_wantLat = val;
+            layout();
             auto_save(S().msgLatencySaved);
         }
     } else if (kind == H_LANG) {
@@ -232,7 +239,7 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         POINT pt = {(s->left + s->right) / 2, (s->top + s->bottom) / 2};
         int cw, ch; fit(g_dpi, pt, &cw, &ch);
         RECT rc = {0, 0, cw, ch};
-        AdjustWindowRectEx(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, 0);
+        adjust_rect(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), g_dpi);
         if (g_gx.rt) g_gx.rt->SetDpi((float)g_dpi, (float)g_dpi);
         gfx_buf_free();
         SetWindowPos(h, nullptr, s->left, s->top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -308,9 +315,13 @@ static void open_window()
     g_d2dOk = gfx_init();
     if (!g_d2dOk) { logf("ui: Direct2D / DirectWrite not available - status window not opened"); return; }
     theme_load();
-    if (!g_test) load_lang();
-    for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
-    g_wantLat = g_cfg.maxLatency;
+    if (!g_test) {
+        load_lang();
+        load_want_from_ini();
+    } else {
+        for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
+        g_wantLat = g_cfg.maxLatency;
+    }
     g_dirty = false; g_msg[0] = 0; g_resetArmUntil = 0; g_tab = TAB_BASIC;
     layout();
     for (int f = 0; f < F_COUNT; ++f) g_knob[f] = tile_state(f).on ? 1.0f : 0.0f;
@@ -320,7 +331,7 @@ static void open_window()
     int cw, ch; fit(g_dpi, cur, &cw, &ch);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT rc = {0, 0, cw, ch};
-    AdjustWindowRectEx(&rc, style, FALSE, 0);
+    adjust_rect(&rc, style, g_dpi);
     g_win = CreateWindowExW(0, L"SwiftcastStatus", L"Swiftcast", style, CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
                             nullptr, nullptr, (HINSTANCE)g_self, nullptr);
     if (!g_win) return;
@@ -330,7 +341,7 @@ static void open_window()
         RECT wr; GetWindowRect(g_win, &wr);
         POINT c = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
         fit(g_dpi, c, &cw, &ch);
-        rc = {0, 0, cw, ch}; AdjustWindowRectEx(&rc, style, FALSE, 0);
+        rc = {0, 0, cw, ch}; adjust_rect(&rc, style, g_dpi);
         SetWindowPos(g_win, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     if (g_iconBig) SendMessageW(g_win, WM_SETICON, ICON_BIG, (LPARAM)g_iconBig);
@@ -421,6 +432,7 @@ static DWORD WINAPI thread_main(void*)
         auto setCtx = (PFN_SetThreadDpiAwarenessContext)GetProcAddress(u32, "SetThreadDpiAwarenessContext");
         if (setCtx && !setCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) setCtx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
         p_GetDpiForWindow = (PFN_GetDpiForWindow)GetProcAddress(u32, "GetDpiForWindow");
+        p_AdjustWindowRectExForDpi = (PFN_AdjustWindowRectExForDpi)GetProcAddress(u32, "AdjustWindowRectExForDpi");
     }
     wchar_t p[MAX_PATH];
     const UINT n = GetSystemDirectoryW(p, MAX_PATH);
@@ -507,7 +519,11 @@ static bool ui_start(bool test)
     wcscpy_s(ui::g_iniPath, g_cfg.iniPath);
     ui::g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ui::g_thread = CreateThread(nullptr, 0, ui::thread_main, nullptr, 0, nullptr);
-    if (!ui::g_thread) { logf("ui: thread could not be created (%lu)", GetLastError()); return false; }
+    if (!ui::g_thread) {
+        logf("ui: thread could not be created (%lu)", GetLastError());
+        if (ui::g_ready) { CloseHandle(ui::g_ready); ui::g_ready = nullptr; }
+        return false;
+    }
     return true;
 }
 

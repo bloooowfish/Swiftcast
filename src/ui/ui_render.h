@@ -46,6 +46,7 @@ static IDWriteTextFormat* fmt(const wchar_t* fam, float size, DWRITE_FONT_WEIGHT
     }
     return f;
 }
+static void gfx_free();
 static bool gfx_init()
 {
     if (g_gx.d2d) return true;
@@ -72,7 +73,9 @@ static bool gfx_init()
     g_gx.sm       = fmt(ui, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
     g_gx.btn      = fmt(ui, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, false);
     if (g_gx.btn) g_gx.btn->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    return g_gx.title && g_gx.h2 && g_gx.name && g_gx.tileName && g_gx.body && g_gx.sm && g_gx.btn;
+    const bool ok = g_gx.title && g_gx.h2 && g_gx.name && g_gx.tileName && g_gx.body && g_gx.sm && g_gx.btn;
+    if (!ok) gfx_free();
+    return ok;
 }
 static void gfx_buf_free()
 {

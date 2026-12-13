@@ -19,6 +19,7 @@ typedef void(WINAPI* PFN_CoUninitialize)();
 typedef HRESULT(WINAPI* PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
 typedef DPI_AWARENESS_CONTEXT(WINAPI* PFN_SetThreadDpiAwarenessContext)(DPI_AWARENESS_CONTEXT);
 typedef UINT(WINAPI* PFN_GetDpiForWindow)(HWND);
+typedef BOOL(WINAPI* PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 
 static HANDLE g_thread;
 static HANDLE g_ready;                    // set once the tray icon exists (or creation failed)
@@ -31,6 +32,7 @@ static PFN_ShellNotifyIconW p_Shell_NotifyIconW;
 static PFN_ShellExecuteW p_ShellExecuteW;
 static PFN_DwmSetWindowAttribute p_DwmSetWindowAttribute;
 static PFN_GetDpiForWindow p_GetDpiForWindow;
+static PFN_AdjustWindowRectExForDpi p_AdjustWindowRectExForDpi;
 static UINT g_msgTaskbarCreated;
 static NOTIFYICONDATAW g_nid;
 static HWND g_gameWnd;
@@ -438,6 +440,18 @@ static bool save_ini()
     g_saves.fetch_add(1);
     logf("ui: settings saved to %ls", g_iniPath);
     return true;
+}
+
+static void load_want_from_ini()
+{
+    for (int f = 0; f < F_COUNT; ++f) {
+        const int def = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
+        wchar_t key[40]; swprintf_s(key, L"%hs", kFeat[f].key);
+        g_want[f] = GetPrivateProfileIntW(L"swiftcast", key, def, g_iniPath) != 0 ? 1 : 0;
+    }
+    g_wantLat = (int)GetPrivateProfileIntW(L"swiftcast", L"dxgi_max_latency", g_cfg.maxLatency, g_iniPath);
+    if (g_wantLat < 0) g_wantLat = 0;
+    if (g_wantLat > 16) g_wantLat = 16;
 }
 
 static void set_msg(const wchar_t* s) { wcscpy_s(g_msg, s); g_msgTick = GetTickCount64(); }
