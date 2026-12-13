@@ -17,6 +17,7 @@ static std::atomic<long long> g_chainMainCalls{0}, g_chainMainEvents{0}, g_chain
 
 static void wake_n_threads(uint8_t* pool, int maxWakes, bool fromMain)
 {
+    feat_seen(F_CHAINWAKE);
     if (!pool) return;
     const uint32_t n = *(const uint32_t*)(pool + 0x10);
     uint8_t* const* threads = *(uint8_t* const* const*)(pool + 0x08);
@@ -176,6 +177,7 @@ static bool chainwake_setup(uint8_t* base)
         return false;
     }
     feat_add_patch(F_CHAINWAKE, base + g_res.innerLoop);
+    feat_track(F_CHAINWAKE);
     logf("worker_chain_wake: WakeAll +0x%X (1 wake) + InnerRun +0x%X -> +0x%X (binary chain fan-out)",
          kHookWakeAll.rva, g_res.innerLoop, g_res.innerEpilogue);
     return true;

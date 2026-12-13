@@ -28,12 +28,14 @@ static bool sst_v2_setup(uint8_t* base)
 
 static char hk_SST(const float* s, const float* d, const float* a, const float* b, const float* c, float* n, float* t)
 {
+    feat_seen(F_SST);
     if (kern::sst_prefilter(s, d, a, b, c) != kern::SST_PASS) return 0;
     return o_SST(s, d, a, b, c, n, t);
 }
 // v2: skip the call exactly when the original would return 0 from its X/Z test (no output written there).
 KERN_TARGET("sse4.1") static char hk_SST_v2(const float* s, const float* d, const float* a, const float* b, const float* c, float* n, float* t)
 {
+    feat_seen(F_SST);
     if (kern::sst_xz_reject(g_xz, s, d, a, b, c)) return 0;
     return o_SST(s, d, a, b, c, n, t);
 }
@@ -76,6 +78,7 @@ static char sst_verify_v2(const float* s, const float* d, const float* a, const 
 
 static char hk_SST(const float* s, const float* d, const float* a, const float* b, const float* c, float* n, float* t)
 {
+    feat_seen(F_SST);
     const long long idx = g_vSST.calls.fetch_add(1, std::memory_order_relaxed);
     if (g_cfg.sst == 2) return sst_verify_v2(s, d, a, b, c, n, t, idx);
     const int pf = kern::sst_prefilter(s, d, a, b, c);
@@ -107,6 +110,7 @@ static char hk_SST(const float* s, const float* d, const float* a, const float* 
 KERN_TARGET("sse4.1")
 static char hk_SST_v2(const float* s, const float* d, const float* a, const float* b, const float* c, float* n, float* t)
 {
+    feat_seen(F_SST);
     return hk_SST(s, d, a, b, c, n, t);   // mode is taken from g_cfg.sst
 }
 
@@ -115,11 +119,15 @@ static char hk_SST_v2(const float* s, const float* d, const float* a, const floa
 static void sst_bind(const aob::Result& r) { kHookSST.rva = r.ok[aob::T_SST2] ? r.rva[aob::T_SST2] : 0u; }
 static bool sst_install(uint8_t* base, const CpuCaps& cpu)
 {
-    if (g_cfg.sst == 1) { o_SST = (PFN_SST)install_hook(base, kHookSST, (void*)&hk_SST); return o_SST != nullptr; }
+    if (g_cfg.sst == 1) {
+        o_SST = (PFN_SST)install_hook(base, kHookSST, (void*)&hk_SST);
+        if (o_SST) feat_track(F_SST);
+        return o_SST != nullptr;
+    }
     if (g_cfg.sst == 2) {
         if (!cpu.sse41) { logf("sst v2: SSE4.1 not available - NOT hooked"); return false; }
         if (sst_v2_setup(base)) o_SST = (PFN_SST)install_hook(base, kHookSST, (void*)&hk_SST_v2);
-        if (o_SST) logf("sst kernel: v2 (exact replica of the original X/Z early-out)");
+        if (o_SST) { feat_track(F_SST); logf("sst kernel: v2 (exact replica of the original X/Z early-out)"); }
         return o_SST != nullptr;
     }
     return false;

@@ -12,10 +12,11 @@ static bool         g_skinLoopOn;
 
 #ifndef VERIFY_EQUIVALENCE
 
-static void hk_QsToMat4(const float* qs, float* out) { kern::qs_to_mat4_sse(qs, out); }
+static void hk_QsToMat4(const float* qs, float* out) { feat_seen(F_SKINNING); kern::qs_to_mat4_sse(qs, out); }
 KERN_TARGET("avx2")
 static void hk_SkinLoop(kern::SkinLoopArgs* a)
 {
+    feat_seen(F_SKINNING);
     a->calcBoneFn = g_skinCalcBone;
     a->transpose4x3 = g_skinTranspose;
     kern::skinning_build_loop(a);
@@ -27,6 +28,7 @@ static FStats g_vSkinning;
 
 static void hk_QsToMat4(const float* qs, float* out)
 {
+    feat_seen(F_SKINNING);
     const long long idx = g_vSkinning.calls.fetch_add(1, std::memory_order_relaxed);
     const bool verify = fin_verify(g_vSkinning, idx);
     alignas(16) float m[16];
@@ -63,6 +65,7 @@ static inline __m128 skin_mul_i(__m128 i0, __m128 i1, __m128 i2, __m128 i3, __m1
 KERN_TARGET("avx2")
 static void hk_SkinLoop(kern::SkinLoopArgs* a)
 {
+    feat_seen(F_SKINNING);
     const long long idx = g_vSkinning.calls.fetch_add(1, std::memory_order_relaxed);
     a->calcBoneFn = g_skinCalcBone;
     a->transpose4x3 = g_skinTranspose;
@@ -223,6 +226,7 @@ static bool skinning_setup(uint8_t* base, bool avx2)
     feat_add_slot(F_SKINNING, (void* volatile*)(sw + 8), st, og);
     feat_add_patch(F_SKINNING, base + g_res.skinPatch);
     g_skinLoopOn = true;
+    feat_track(F_SKINNING);
     logf("skinning_avx2: installed (QsToMat4 +0x%X, SkinLoop +0x%X->+0x%X, layout=%u, trans=%u)",
          kHookQsToMat4.rva, g_res.skinPatch, g_res.skinExit, g_res.skinRegLayout, g_res.skinTranspose4x3);
     return true;

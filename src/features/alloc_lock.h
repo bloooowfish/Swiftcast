@@ -18,15 +18,16 @@ static PFN_AllocFree    o_AllocPoolFree, o_AllocHeapFree;
 
 #ifndef VERIFY_EQUIVALENCE
 
-static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4) { return allocopt::pool_realloc((uint8_t*)a1, a2, a3, a4); }
-static void  hk_AllocPoolFree(void* a1, void* a2) { allocopt::pool_free_impl((uint8_t*)a1, a2); }
+static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4) { feat_seen(F_ALLOC); return allocopt::pool_realloc((uint8_t*)a1, a2, a3, a4); }
+static void  hk_AllocPoolFree(void* a1, void* a2) { feat_seen(F_ALLOC); allocopt::pool_free_impl((uint8_t*)a1, a2); }
 static void* hk_AllocHeapAlloc(void* a1, size_t a2, size_t a3)
 {
+    feat_seen(F_ALLOC);
     void* r = allocopt::heap_try_direct_alloc((uint8_t*)a1, a2, a3);
     return r ? r : o_AllocHeapAlloc(a1, a2, a3);
 }
-static void* hk_AllocHeapRealloc(void* a1, void* a2, size_t a3, size_t a4) { return allocopt::heap_realloc((uint8_t*)a1, a2, a3, a4); }
-static void  hk_AllocHeapFree(void* a1, void* a2) { allocopt::heap_free_impl((uint8_t*)a1, a2); }
+static void* hk_AllocHeapRealloc(void* a1, void* a2, size_t a3, size_t a4) { feat_seen(F_ALLOC); return allocopt::heap_realloc((uint8_t*)a1, a2, a3, a4); }
+static void  hk_AllocHeapFree(void* a1, void* a2) { feat_seen(F_ALLOC); allocopt::heap_free_impl((uint8_t*)a1, a2); }
 
 #else  // VERIFY_EQUIVALENCE
 
@@ -36,6 +37,7 @@ static FStats g_vAlloc;
 // (block header alignment, 0xFFFF direct tag, slab bounds, size header consistency). Negative test bit: 128.
 static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4)
 {
+    feat_seen(F_ALLOC);
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
     void* r = o_AllocPoolRealloc(a1, a2, a3, a4);
     if (r && fin_verify(g_vAlloc, idx)) {
@@ -71,6 +73,7 @@ static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4)
 }
 static void hk_AllocPoolFree(void* a1, void* a2)
 {
+    feat_seen(F_ALLOC);
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
     if (a1 && a2 && fin_verify(g_vAlloc, idx)) {
         const uint8_t* base = (const uint8_t*)a1;
@@ -102,6 +105,7 @@ static void hk_AllocPoolFree(void* a1, void* a2)
 }
 static void* hk_AllocHeapAlloc(void* a1, size_t a2, size_t a3)
 {
+    feat_seen(F_ALLOC);
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
     void* r = o_AllocHeapAlloc(a1, a2, a3);
     if (r && fin_verify(g_vAlloc, idx)) {
@@ -122,6 +126,7 @@ static void* hk_AllocHeapAlloc(void* a1, size_t a2, size_t a3)
 }
 static void* hk_AllocHeapRealloc(void* a1, void* a2, size_t a3, size_t a4)
 {
+    feat_seen(F_ALLOC);
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
     void* r = o_AllocHeapRealloc(a1, a2, a3, a4);
     if (r && fin_verify(g_vAlloc, idx)) {
@@ -151,6 +156,7 @@ static void* hk_AllocHeapRealloc(void* a1, void* a2, size_t a3, size_t a4)
 }
 static void hk_AllocHeapFree(void* a1, void* a2)
 {
+    feat_seen(F_ALLOC);
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
     if (a1 && a2 && fin_verify(g_vAlloc, idx)) {
         const uint8_t* base = (const uint8_t*)a1;
@@ -194,6 +200,7 @@ static bool alloc_setup(uint8_t* base)
     o_AllocHeapAlloc   = (PFN_AllocAlloc)tr[2];
     o_AllocHeapRealloc = (PFN_AllocRealloc)tr[3];
     o_AllocHeapFree    = (PFN_AllocFree)tr[4];
+    feat_track(F_ALLOC);
     logf("alloc_lock: 5 hooks installed (Pool Realloc/Free + Heap Alloc/Realloc/Free CS scope shortened)");
     return true;
 }

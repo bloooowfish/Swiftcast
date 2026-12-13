@@ -69,6 +69,121 @@ static bool feat_intact(int f)
     return true;
 }
 
+// Per-feature activity tracking (1 cache line per feature; read-then-write avoids cache-line ping-pong on hot paths).
+struct alignas(64) FeatSeenSlot { volatile uint8_t seen; uint8_t tracked; };
+static FeatSeenSlot g_featSeen[F_COUNT];
+static inline void feat_seen(Feat f) { if (!g_featSeen[f].seen) g_featSeen[f].seen = 1; }
+static inline void feat_track(Feat f) { g_featSeen[f].tracked = 1; }
+static inline int feat_activity(int f)
+{
+    if (f < 0 || f >= F_COUNT || !g_featSeen[f].tracked) return -1;
+    const uint8_t v = g_featSeen[f].seen;
+    if (v) g_featSeen[f].seen = 0;
+    return v ? 1 : 0;
+}
+
+static bool feat_mem_readable(const void* addr, size_t len)
+{
+    if (!addr || len == 0) return false;
+    uintptr_t cur = (uintptr_t)addr;
+    const uintptr_t end = cur + len;
+    if (end < cur) return false;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery((const void*)cur, &mbi, sizeof(mbi))) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        const DWORD prot = mbi.Protect;
+        if ((prot & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
+        const DWORD base = prot & 0xFFu;
+        const bool readable = base == PAGE_READONLY || base == PAGE_READWRITE || base == PAGE_WRITECOPY ||
+                              base == PAGE_EXECUTE_READ || base == PAGE_EXECUTE_READWRITE || base == PAGE_EXECUTE_WRITECOPY;
+        if (!readable) return false;
+        const uintptr_t regEnd = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (regEnd <= cur) return false;
+        cur = regEnd;
+    }
+    return true;
+}
+
+static bool feat_decode_jmp(const uint8_t* at, bool allowRel, const uint8_t** outTarget)
+{
+    if (!feat_mem_readable(at, 2)) return false;
+    if (allowRel && at[0] == 0xEB) {
+        const int8_t d = (int8_t)at[1];
+        *outTarget = (const uint8_t*)((intptr_t)(at + 2) + d);
+        return true;
+    }
+    if (allowRel && at[0] == 0xE9) {
+        if (!feat_mem_readable(at, 5)) return false;
+        int32_t d; memcpy(&d, at + 1, 4);
+        *outTarget = (const uint8_t*)((intptr_t)(at + 5) + d);
+        return true;
+    }
+    if (at[0] == 0xFF && at[1] == 0x25) {
+        if (!feat_mem_readable(at, 6)) return false;
+        int32_t d; memcpy(&d, at + 2, 4);
+        const uint8_t* slot = (const uint8_t*)((intptr_t)(at + 6) + d);
+        if (!feat_mem_readable(slot, 8)) return false;
+        uintptr_t dst = 0; memcpy(&dst, slot, 8);
+        *outTarget = (const uint8_t*)dst;
+        return true;
+    }
+    if (at[0] == 0x48 && at[1] == 0xB8) {
+        if (!feat_mem_readable(at, 12)) return false;
+        if (at[10] == 0xFF && at[11] == 0xE0) {
+            uintptr_t dst = 0; memcpy(&dst, at + 2, 8);
+            *outTarget = (const uint8_t*)dst;
+            return true;
+        }
+        return false;
+    }
+    if (at[0] == 0x49 && at[1] == 0xBB) {
+        if (!feat_mem_readable(at, 13)) return false;
+        if (at[10] == 0x41 && at[11] == 0xFF && at[12] == 0xE3) {
+            uintptr_t dst = 0; memcpy(&dst, at + 2, 8);
+            *outTarget = (const uint8_t*)dst;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+// Identify the module that overwrote the first mismatching patch site of feature f (read-only, VirtualQuery-checked).
+static bool feat_overwriter(int f, wchar_t* out, size_t cap)
+{
+    if (out && cap > 0) out[0] = 0;
+    if (f < 0 || f >= F_COUNT || !out || cap == 0) return false;
+    const FeatState& s = g_feat[f];
+    const uint8_t* p = nullptr;
+    for (int i = 0; i < s.npatch; ++i) {
+        const uint8_t n = s.patchLen[i] ? s.patchLen[i] : 5;
+        if (!feat_mem_readable(s.patchAt[i], n)) continue;
+        if (memcmp(s.patchAt[i], s.patchBytes[i], n) != 0) { p = s.patchAt[i]; break; }
+    }
+    if (!p) return false;
+    const uint8_t* target = nullptr;
+    if (!feat_decode_jmp(p, true, &target)) return false;
+    for (int hop = 0; ; ++hop) {
+        if (!target) return false;
+        HMODULE mod = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)target, &mod) && mod) {
+            wchar_t path[MAX_PATH] = {};
+            const DWORD len = GetModuleFileNameW(mod, path, MAX_PATH);
+            if (len == 0 || len >= MAX_PATH) return false;
+            const wchar_t* base = wcsrchr(path, L'\\');
+            base = base ? base + 1 : path;
+            wcsncpy_s(out, cap, base, _TRUNCATE);
+            return out[0] != 0;
+        }
+        if (hop >= 2) return false;
+        const uint8_t* next = nullptr;
+        if (!feat_decode_jmp(target, false, &next)) return false;
+        target = next;
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 // Inline hook engine (x64): target -> jmp rel32 -> near relay (jmp [rip]) -> detour.
 // Trampoline = relocated stolen bytes + jmp [rip] back to target+steal.

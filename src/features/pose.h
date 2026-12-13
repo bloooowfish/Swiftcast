@@ -19,6 +19,7 @@ static PFN_CalcBone o_CalcBone;
 KERN_TARGET("avx2")
 static uint64_t hk_Pose(uint8_t* pose, const uint8_t* arr)
 {
+    feat_seen(F_POSE);
     uint64_t rax;
     if (kern::pose_set_local_avx2(pose, arr, &rax)) return rax;
     g_poseFallbacks.fetch_add(1, std::memory_order_relaxed);
@@ -27,6 +28,7 @@ static uint64_t hk_Pose(uint8_t* pose, const uint8_t* arr)
 KERN_TARGET("avx2")
 static uint64_t hk_PoseModel(uint8_t* pose, const uint8_t* arr)
 {
+    feat_seen(F_POSE);
     uint64_t rax;
     if (kern::pose_set_space_avx2<true>(pose, arr, &rax)) return rax;
     g_poseFallbacks.fetch_add(1, std::memory_order_relaxed);
@@ -35,6 +37,7 @@ static uint64_t hk_PoseModel(uint8_t* pose, const uint8_t* arr)
 KERN_TARGET("avx2")
 static const float* hk_CalcBone(uint8_t* pose, int32_t boneIdx)
 {
+    feat_seen(F_POSE);
     const float* out = nullptr;
     if (kern::pose_calc_bone_model_space(pose, boneIdx, &out)) return out;
     g_poseFallbacks.fetch_add(1, std::memory_order_relaxed);
@@ -116,14 +119,14 @@ static uint64_t pose_space_verify(uint8_t* pose, const uint8_t* arr, PFN_Pose or
     return r;
 }
 KERN_TARGET("avx2")
-static uint64_t hk_Pose(uint8_t* pose, const uint8_t* arr) { return pose_space_verify<false>(pose, arr, o_Pose); }
+static uint64_t hk_Pose(uint8_t* pose, const uint8_t* arr) { feat_seen(F_POSE); return pose_space_verify<false>(pose, arr, o_Pose); }
 KERN_TARGET("avx2")
-static uint64_t hk_PoseModel(uint8_t* pose, const uint8_t* arr) { return pose_space_verify<true>(pose, arr, o_PoseModel); }
+static uint64_t hk_PoseModel(uint8_t* pose, const uint8_t* arr) { feat_seen(F_POSE); return pose_space_verify<true>(pose, arr, o_PoseModel); }
 
-KERN_TARGET("avx2")
 KERN_TARGET("avx2")
 static const float* hk_CalcBone(uint8_t* pose, int32_t boneIdx)
 {
+    feat_seen(F_POSE);
     const long long idx = g_vPose.calls.fetch_add(1, std::memory_order_relaxed);
     if (!pose || boneIdx < 0) { g_vPose.fallbacks.fetch_add(1, std::memory_order_relaxed); return o_CalcBone(pose, boneIdx); }
     const uint8_t* skel = *(const uint8_t* const*)pose;
@@ -197,6 +200,7 @@ static bool pose_setup(uint8_t* base, bool avx2)
         }
         return false;
     }
+    feat_track(F_POSE);
     logf("pose: setLocal +0x%X / setModel +0x%X (AVX2) + calcBoneModel +0x%X (dirty-chain)",
          kHookPose.rva, kHookPoseModel.rva, kHookCalcBone.rva);
     return true;

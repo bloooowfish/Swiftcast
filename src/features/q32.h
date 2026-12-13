@@ -17,6 +17,7 @@ static kern::Q32K g_q32k;
 KERN_TARGET("avx2")
 static uint64_t hk_Q32C(void* rcx, uint8_t** pp, int32_t n, int32_t deg, int32_t a5, __m128* out)
 {
+    feat_seen(F_Q32);
     const uintptr_t p = ((uintptr_t)*pp + 3) & ~(uintptr_t)3;
     if (deg >= 0) {
         const uint32_t cnt = (uint32_t)deg + 1u;
@@ -44,6 +45,7 @@ static FStats g_vQ32;
 KERN_TARGET("avx2")
 static uint64_t hk_Q32C(void* rcx, uint8_t** pp, int32_t n, int32_t deg, int32_t a5, __m128* out)
 {
+    feat_seen(F_Q32);
     const long long idx = g_vQ32.calls.fetch_add(1, std::memory_order_relaxed);
     const uintptr_t p = ((uintptr_t)*pp + 3) & ~(uintptr_t)3;
     const uint32_t adv = (uint32_t)n * 4u + 4u;
@@ -97,7 +99,7 @@ static bool q32_setup(uint8_t* base, bool avx2)
     if (!aob::fn_calls(g_res.im, kHookQ32C.rva, kRangeQ32.rva)) { logf("q32 batch: caller no longer calls the kernel - NOT hooked"); return false; }
     kern::q32k_init(g_q32k, base, g_res.q32kRef);   // the 21 constants, decoded from the kernel's own operands
     o_Q32C = (PFN_Q32C)install_hook(base, kHookQ32C, (void*)&hk_Q32C);
-    if (o_Q32C) logf("q32 batch: spline key decode 2 quaternions per AVX2 register");
+    if (o_Q32C) { feat_track(F_Q32); logf("q32 batch: spline key decode 2 quaternions per AVX2 register"); }
     return o_Q32C != nullptr;
 }
 

@@ -22,22 +22,26 @@ static PFN_FrustumChunk o_FrustumChunk;
 KERN_TARGET("avx2")
 static uint32_t hk_Frustum(void* self, uint8_t* outFlags, uint8_t* outIndices, const float* planes, uint32_t count, const float* sphere)
 {
+    feat_seen(F_FRUSTUM);
     return kern::frustum_cull_avx2(self, outFlags, outIndices, planes, count, sphere);
 }
 KERN_TARGET("avx2")
 static uint32_t hk_FrustumSph(void* self, const float* planes, const float* sphere)
 {
+    feat_seen(F_FRUSTUM);
     return kern::frustum_sphere_avx2(self, planes, sphere);
 }
 KERN_TARGET("avx2")
 static uint32_t hk_FrustumAabb(void* self, const float* planes, const float* center, const float* extent)
 {
+    feat_seen(F_FRUSTUM);
     return kern::frustum_aabb_avx2(self, planes, center, extent);
 }
 KERN_TARGET("avx2")
 static const float* hk_FrustumChunk(void* a1, const float* planes, const uint8_t* a3, const uint8_t* a4,
                                     uint32_t frustumCount, const uint8_t* chunk)
 {
+    feat_seen(F_FRUSTUM);
     uint16_t objCount = 0;
     if (chunk) memcpy(&objCount, chunk + 2040, 2);
     if (!chunk || frustumCount > 64 || objCount > 60) return o_FrustumChunk(a1, planes, a3, a4, frustumCount, chunk);
@@ -51,6 +55,7 @@ static FStats g_vFrustum;
 KERN_TARGET("avx2")
 static uint32_t hk_Frustum(void* self, uint8_t* outFlags, uint8_t* outIndices, const float* planes, uint32_t count, const float* sphere)
 {
+    feat_seen(F_FRUSTUM);
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
     const uint32_t ro = o_Frustum(self, outFlags, outIndices, planes, count, sphere);
     if (fin_verify(g_vFrustum, idx)) {
@@ -82,6 +87,7 @@ static uint32_t hk_Frustum(void* self, uint8_t* outFlags, uint8_t* outIndices, c
 KERN_TARGET("avx2")
 static uint32_t hk_FrustumSph(void* self, const float* planes, const float* sphere)
 {
+    feat_seen(F_FRUSTUM);
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
     const uint32_t ro = o_FrustumSph(self, planes, sphere);
     if (fin_verify(g_vFrustum, idx)) {
@@ -102,6 +108,7 @@ static uint32_t hk_FrustumSph(void* self, const float* planes, const float* sphe
 KERN_TARGET("avx2")
 static uint32_t hk_FrustumAabb(void* self, const float* planes, const float* center, const float* extent)
 {
+    feat_seen(F_FRUSTUM);
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
     const uint32_t ro = o_FrustumAabb(self, planes, center, extent);
     if (fin_verify(g_vFrustum, idx)) {
@@ -123,6 +130,7 @@ KERN_TARGET("avx2")
 static const float* hk_FrustumChunk(void* a1, const float* planes, const uint8_t* a3, const uint8_t* a4,
                                     uint32_t frustumCount, const uint8_t* chunk)
 {
+    feat_seen(F_FRUSTUM);
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
     uint16_t objCount = 0;
     memcpy(&objCount, chunk + 2040, 2);
@@ -220,6 +228,7 @@ static bool frustum_setup(uint8_t* base, bool avx2)
         }
         return false;
     }
+    feat_track(F_FRUSTUM);
     logf("frustum_avx2: 4 hooks installed (Batch +0x%X, Sphere +0x%X, AABB +0x%X, Chunk +0x%X)",
          kHookFrustum.rva, kHookFrustumSph.rva, kHookFrustumAabb.rva, kHookFrustumChunk.rva);
     return true;

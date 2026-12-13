@@ -48,6 +48,7 @@ static uint64_t hk_Prep(uint8_t* mgr)
     const uint64_t r = o_Prep(mgr);
     nt_add(g_occlPrepCalls, 1);                               // one PrepareOcclusion at a time (IDA Q2)
     if (!g_feat[F_OCCLSNAP].on.load(std::memory_order_seq_cst)) return r;
+    feat_seen(F_OCCLSNAP);
     OcclSnap* s = &g_occlSnap[g_occlFlip ^= 1u];
     memcpy(s->m, mgr + kern::kOcclSnapOff, kern::kOcclSnapLen);
     s->mgr = mgr;
@@ -59,10 +60,10 @@ static void occl_snapshot_off() { g_occlCur.p.store(nullptr, std::memory_order_s
 
 #ifndef VERIFY_EQUIVALENCE
 
-KERN_TARGET("avx") static void* hk_OCCL_avx(const uint8_t* m, __m128* s, __m128* c, const float* v) { return kern::occl_avx(m, s, c, v); }
-static void* hk_OCCL_sse(const uint8_t* m, __m128* s, __m128* c, const float* v) { return kern::occl_sse(m, s, c, v); }
-KERN_TARGET("avx") static void* hk_OCCL_avx_snap(const uint8_t* m, __m128* s, __m128* c, const float* v) { return kern::occl_avx(occl_src(m), s, c, v); }
-static void* hk_OCCL_sse_snap(const uint8_t* m, __m128* s, __m128* c, const float* v) { return kern::occl_sse(occl_src(m), s, c, v); }
+KERN_TARGET("avx") static void* hk_OCCL_avx(const uint8_t* m, __m128* s, __m128* c, const float* v) { feat_seen(F_OCCL); return kern::occl_avx(m, s, c, v); }
+static void* hk_OCCL_sse(const uint8_t* m, __m128* s, __m128* c, const float* v) { feat_seen(F_OCCL); return kern::occl_sse(m, s, c, v); }
+KERN_TARGET("avx") static void* hk_OCCL_avx_snap(const uint8_t* m, __m128* s, __m128* c, const float* v) { feat_seen(F_OCCL); return kern::occl_avx(occl_src(m), s, c, v); }
+static void* hk_OCCL_sse_snap(const uint8_t* m, __m128* s, __m128* c, const float* v) { feat_seen(F_OCCL); return kern::occl_sse(occl_src(m), s, c, v); }
 
 #else  // VERIFY_EQUIVALENCE
 
@@ -90,6 +91,7 @@ static void* occl_call_avx(const uint8_t* src, __m128* myScr, __m128* myClip, co
 
 static void* occl_verify(const uint8_t* m, __m128* scr, __m128* clip, const float* v)
 {
+    feat_seen(F_OCCL);
     const long long idx = g_vOCCL.calls.fetch_add(1, std::memory_order_relaxed);
     if (!should_verify(g_vOCCL, idx)) return o_OCCL(m, scr, clip, v);
     __m128 myScr[8], myClip[8];
@@ -137,7 +139,7 @@ static bool occl_snapshot_setup(uint8_t* base)
     if (!range_ok(base, kRangePrepW)) return false;
     g_feat[F_OCCLSNAP].on.store(1);                   // before the hook can run
     o_Prep = (PFN_Prep)install_hook(base, kHookPrep, (void*)&hk_Prep);
-    if (o_Prep) { feat_ready(F_OCCLSNAP, true); feat_add_patch(F_OCCLSNAP, base + kHookPrep.rva); } else g_feat[F_OCCLSNAP].on.store(0);
+    if (o_Prep) { feat_ready(F_OCCLSNAP, true); feat_add_patch(F_OCCLSNAP, base + kHookPrep.rva); feat_track(F_OCCLSNAP); } else g_feat[F_OCCLSNAP].on.store(0);
     if (o_Prep) logf("occl snapshot: PrepareOcclusion post-copy of mgr+0x25B0..0x263F (2 x 64-byte aligned buffers)");
     return o_Prep != nullptr;
 }
@@ -152,6 +154,7 @@ static bool occl_install(uint8_t* base, const CpuCaps&)
     if (g_cfg.occlSnap && !o_Prep) g_occlSnapOn = occl_snapshot_setup(base);   // before the occl hook
     void* d = g_occlSnapOn ? (g_occlUseAvx ? (void*)&hk_OCCL_avx_snap : (void*)&hk_OCCL_sse_snap) : (g_occlUseAvx ? (void*)&hk_OCCL_avx : (void*)&hk_OCCL_sse);
     o_OCCL = (PFN_OCCL)install_hook(base, kHookOCCL, d);
+    if (o_OCCL) feat_track(F_OCCL);
     logf("occl kernel: %s%s", g_occlUseAvx ? "AVX (2 corners / ymm)" : "SSE", g_occlSnapOn ? ", reads the PrepareOcclusion snapshot" : "");
     return o_OCCL != nullptr;
 }

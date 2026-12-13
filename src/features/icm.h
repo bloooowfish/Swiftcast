@@ -40,6 +40,7 @@ static inline bool icm_known(void* f)
 KERN_TARGET("sse4.1")
 static uint32_t hk_ICM(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
+    feat_seen(F_ICM);
     if (!icm_known(f)) { g_icmFallbacks.fetch_add(1, std::memory_order_relaxed); return o_ICM(f, tris, count, vref, s, d, a7); }
     return kern::icm_batched(f, tris, count, vref, s, d, a7, g_icmSst, g_xz);
 }
@@ -123,6 +124,7 @@ static void icm_verify_lanes(void* f, const uint8_t* tris, uint32_t count, const
 KERN_TARGET("sse4.1")
 static uint32_t hk_ICM(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
+    feat_seen(F_ICM);
     const long long idx = g_vICM.calls.fetch_add(1, std::memory_order_relaxed);
     if (!icm_known(f)) { g_icmFallbacks.fetch_add(1, std::memory_order_relaxed); return o_ICM(f, tris, count, vref, s, d, a7); }
     if (!count) return o_ICM(f, tris, count, vref, s, d, a7);
@@ -159,7 +161,7 @@ static bool icm_setup(uint8_t* base, bool sse41)
     for (int i = 0; i < 4; ++i) g_icmCb[i] = base + g_res.icmCb[i];
     g_icmSst = o_SST ? o_SST : (PFN_SST)(base + kHookSST.rva);
     o_ICM = (PFN_ICM)install_hook(base, kHookICM, (void*)&hk_ICM);
-    if (o_ICM) logf("icm: IntersectCheckMaterial batched (4-wide X/Z early-out), survivors call %s", o_SST ? "the SST trampoline" : "the original SST");
+    if (o_ICM) { feat_track(F_ICM); logf("icm: IntersectCheckMaterial batched (4-wide X/Z early-out), survivors call %s", o_SST ? "the SST trampoline" : "the original SST"); }
     return o_ICM != nullptr;
 }
 

@@ -6,25 +6,27 @@
 //   3. Add/remove LANG_EN_<ENUM> and LANG_KO_<ENUM> in src/ui/lang/{en,ko}.h.
 // Nothing in config_log.h, hook_engine.h, aob_bind.h, swiftcast.cpp, or src/ui/ needs editing.
 //
-// X(ENUM, cfgField, iniKey, target, depTarget, iniOnVal, uiCol, uiOrder, opsSym)
+// X(ENUM, cfgField, iniKey, target, depTarget, iniOnVal, uiGroup, uiOrder, opsSym)
+//   uiGroup: 0 Rendering, 1 Memory & Threads, 2 Character Animation, 3 Terrain & Collision
+//            (Detail tab: column 0 = groups 0, 1; column 1 = groups 2, 3). uiOrder: position inside its group.
 #define SWIFTCAST_FEATURES(X) \
-    X(F_SST,       sst,         "sst_prefilter",      T_SST2,      T_COUNT,    2, 1, 4, kOps_Sst)       \
-    X(F_ICM,       icm,         "icm_batch",          T_ICM,       T_COUNT,    1, 1, 5, kOps_Icm)       \
+    X(F_SST,       sst,         "sst_prefilter",      T_SST2,      T_COUNT,    2, 3, 0, kOps_Sst)       \
+    X(F_ICM,       icm,         "icm_batch",          T_ICM,       T_COUNT,    1, 3, 1, kOps_Icm)       \
     X(F_POSTTICK,  posttick,    "posttick_prefetch",  T_POSTTICK,  T_COUNT,    1, 0, 0, kOps_Posttick)  \
-    X(F_Q40,       q40,         "q40",                T_Q40,       T_COUNT,    1, 1, 0, kOps_Q40)       \
-    X(F_Q32,       q32,         "q32_batch",          T_Q32C,      T_Q32K,     1, 1, 1, kOps_Q32)       \
+    X(F_Q40,       q40,         "q40",                T_Q40,       T_COUNT,    1, 2, 0, kOps_Q40)       \
+    X(F_Q32,       q32,         "q32_batch",          T_Q32C,      T_Q32K,     1, 2, 1, kOps_Q32)       \
     X(F_OCCL,      occl,        "occl",               T_OCCL,      T_COUNT,    1, 0, 6, kOps_Occl)      \
     X(F_OCCLSNAP,  occlSnap,    "occl_snapshot",      T_PREP,      T_COUNT,    1, 0, 7, kOps_OcclSnap)  \
-    X(F_PCBWRAP,   pcbWrap,     "pcb_wrapper",        T_PCBWRAP,   T_COUNT,    1, 1, 6, kOps_PcbWrap)   \
-    X(F_PCBDEC,    pcbDecode,   "pcb_decode",         T_PCBDEC,    T_COUNT,    1, 1, 7, kOps_PcbDec)    \
-    X(F_RAYSPHERE, raySphere,   "raysphere_nosqrt",   T_RAYSPHERE, T_COUNT,    1, 1, 8, kOps_RaySphere) \
-    X(F_POSE,      pose,        "pose_avx2",          T_POSE,      T_COUNT,    1, 1, 2, kOps_Pose)      \
+    X(F_PCBWRAP,   pcbWrap,     "pcb_wrapper",        T_PCBWRAP,   T_COUNT,    1, 3, 4, kOps_PcbWrap)   \
+    X(F_PCBDEC,    pcbDecode,   "pcb_decode",         T_PCBDEC,    T_COUNT,    1, 3, 5, kOps_PcbDec)    \
+    X(F_RAYSPHERE, raySphere,   "raysphere_nosqrt",   T_RAYSPHERE, T_COUNT,    1, 3, 3, kOps_RaySphere) \
+    X(F_POSE,      pose,        "pose_avx2",          T_POSE,      T_COUNT,    1, 2, 2, kOps_Pose)      \
     X(F_CMDSORT,   cmdSort,     "cmd_sort",           T_CMDSORT,   T_COUNT,    1, 0, 2, kOps_CmdSort)   \
-    X(F_RAYTRI,    rayTri,      "raytri_batch",       T_RAYTRI,    T_COUNT,    1, 1, 9, kOps_RayTri)    \
-    X(F_ALLOC,     allocLock,   "alloc_lock",         T_ALLOC,     T_COUNT,    1, 0, 3, kOps_Alloc)     \
+    X(F_RAYTRI,    rayTri,      "raytri_batch",       T_RAYTRI,    T_COUNT,    1, 3, 2, kOps_RayTri)    \
+    X(F_ALLOC,     allocLock,   "alloc_lock",         T_ALLOC,     T_COUNT,    1, 1, 0, kOps_Alloc)     \
     X(F_PTSKIP,    ptSkipIdle,  "posttick_skip_idle", T_PTSKIP,    T_POSTTICK, 1, 0, 1, kOps_PtSkip)    \
-    X(F_CHAINWAKE, chainWake,   "worker_chain_wake",  T_CHAINWAKE, T_COUNT,    1, 0, 4, kOps_ChainWake) \
-    X(F_STAGING,   stagingPool, "staging_pool",       T_STAGING,   T_COUNT,    1, 0, 5, kOps_Staging)   \
-    X(F_FRUSTUM,   frustum,     "frustum_avx2",       T_FRUSTUM,   T_COUNT,    1, 0, 8, kOps_Frustum)   \
-    X(F_CULLOPT,   cullOpt,     "cull_opt",           T_CULLOPT,   T_COUNT,    1, 0, 9, kOps_CullOpt)   \
-    X(F_SKINNING,  skinning,    "skinning_avx2",      T_SKINNING,  T_COUNT,    1, 1, 3, kOps_Skinning)
+    X(F_CHAINWAKE, chainWake,   "worker_chain_wake",  T_CHAINWAKE, T_COUNT,    1, 1, 1, kOps_ChainWake) \
+    X(F_STAGING,   stagingPool, "staging_pool",       T_STAGING,   T_COUNT,    1, 0, 3, kOps_Staging)   \
+    X(F_FRUSTUM,   frustum,     "frustum_avx2",       T_FRUSTUM,   T_COUNT,    1, 0, 4, kOps_Frustum)   \
+    X(F_CULLOPT,   cullOpt,     "cull_opt",           T_CULLOPT,   T_COUNT,    1, 0, 5, kOps_CullOpt)   \
+    X(F_SKINNING,  skinning,    "skinning_avx2",      T_SKINNING,  T_COUNT,    1, 2, 3, kOps_Skinning)

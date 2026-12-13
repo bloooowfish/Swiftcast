@@ -13,7 +13,7 @@ static PFN_CmdSort o_CmdSort;     // trampoline: the original (OFF and VERIFY; t
 #ifndef VERIFY_EQUIVALENCE
 
 KERN_TARGET("avx2")
-static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi) { kern::cmd_sort(dst, src, lo, hi); }
+static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi) { feat_seen(F_CMDSORT); kern::cmd_sort(dst, src, lo, hi); }
 
 #else  // VERIFY_EQUIVALENCE
 
@@ -32,6 +32,7 @@ static thread_local SortScratch t_sort;
 KERN_TARGET("avx2")
 static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi)
 {
+    feat_seen(F_CMDSORT);
     if (t_sortIn) { o_CmdSort(dst, src, lo, hi); return; }
     const long long idx = g_vSort.calls.fetch_add(1, std::memory_order_relaxed);
     const size_t n = lo < hi ? (size_t)((int64_t)hi - lo + 1) : 0;
@@ -81,7 +82,10 @@ static bool cmdsort_setup(uint8_t* base, bool avx2)
     for (uint32_t off : aob::kGatherLocalSortOff)
         if (aob::rel32_target(g_res.im, kRangeGather.rva + off) != kHookCmdSort.rva) { logf("cmd_sort: GatherCommands no longer calls the sort - NOT hooked"); return false; }
     o_CmdSort = (PFN_CmdSort)install_hook(base, kHookCmdSort, (void*)&hk_CmdSort);
-    if (o_CmdSort) logf("cmd_sort: sort entry only, called by GatherCommands +0x%X (sorted: kept; <= 7 insertion, <= %d merge, else radix)", g_res.gather, kern::kCmdMergeMax);
+    if (o_CmdSort) {
+        feat_track(F_CMDSORT);
+        logf("cmd_sort: sort entry only, called by GatherCommands +0x%X (sorted: kept; <= 7 insertion, <= %d merge, else radix)", g_res.gather, kern::kCmdMergeMax);
+    }
     return o_CmdSort != nullptr;
 }
 

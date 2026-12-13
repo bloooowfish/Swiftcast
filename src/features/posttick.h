@@ -305,6 +305,7 @@ static bool pt_skip_setup(uint8_t* base)
     g_ptSkipResetReq.store(false, std::memory_order_relaxed);
     pt_skip_clear_unlocked(false);
     feat_ready(F_PTSKIP, true);
+    feat_track(F_PTSKIP);
     logf("pt_skip: Notifier.Link +0x%X / Unlink +0x%X hooked (active-list skip + %u-walk audit)",
          kHookNotifLink.rva, kHookNotifUnlink.rva, kSkipAuditEvery);
     return true;
@@ -342,6 +343,7 @@ static FStats g_vPtSkip;
 template <int Slot, int Lines>
 static void nt_walk()
 {
+    feat_seen(F_POSTTICK);
     const bool wantSkip = g_feat[F_PTSKIP].installed && g_feat[F_PTSKIP].on.load(std::memory_order_seq_cst) != 0;
     if (g_ptSkipResetReq.exchange(false, std::memory_order_acq_rel)) pt_skip_clear_unlocked(false);
     if (wantSkip && !g_skipFallback) {
@@ -395,6 +397,7 @@ static void nt_walk()
             const uint32_t cnt = L.count;
             if (cnt > g_ntMirCap) nt_grow(&g_ntMir, &g_ntMirCap, cnt);
             if (cnt > g_ntMirCap) goto lossless_walk;
+            feat_seen(F_PTSKIP);
             if (cnt) memcpy(g_ntMir, L.items, (size_t)cnt * sizeof(void*));
             g_ntMirN = 0;
             void** snap = g_ntMir;
@@ -413,6 +416,8 @@ static void nt_walk()
             nt_add(g_nt.walks, 1);
             return;
         }
+#else
+        feat_seen(F_PTSKIP);
 #endif
     }
 lossless_walk:
@@ -509,7 +514,7 @@ static int posttick_setup(uint8_t* base, const void* landing)
     n += install_site(base, kSiteC, nt_pick(2, lines), landing ? landing : base + kSiteC.contRva);
     n += install_site(base, kSiteB, nt_pick(1, lines), landing ? landing : base + kSiteB.contRva);
     logf("posttick: %d/3 loops patched, prefetch distance %zu, %d line(s) per node", n, g_ntDist, lines);
-    if (n == 3) feat_ready(F_POSTTICK, true);
+    if (n == 3) { feat_ready(F_POSTTICK, true); feat_track(F_POSTTICK); }
     else {   // all three or none: a partly patched set is switched to the original head loads
         FeatState& f = g_feat[F_POSTTICK];
         for (int i = 0; i < f.nslot; ++i) InterlockedExchangePointer((PVOID volatile*)f.slot[i], f.tramp[i]);

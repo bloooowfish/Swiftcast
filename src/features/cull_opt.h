@@ -9,11 +9,11 @@ static bool g_cullOptOn;
 #ifndef VERIFY_EQUIVALENCE
 
 KERN_TARGET("avx2")
-static void hk_CullTrimClear(void* mgr) { kern::cull_trim_clear_avx2(mgr); }
-KERN_TARGET("avx2")
+static void hk_CullTrimClear(void* mgr) { feat_seen(F_CULLOPT); kern::cull_trim_clear_avx2(mgr); }
 KERN_TARGET("avx2")
 static uint64_t hk_CullBucketScan(const void* mgr, uint32_t viewIdx, uint16_t* v104, uint16_t* v105, uint16_t* v106)
 {
+    feat_seen(F_CULLOPT);
     return kern::cull_bucket_scan_avx2(mgr, viewIdx, v104, v105, v106, g_cullScanSkipType3);
 }
 
@@ -24,6 +24,7 @@ static FStats g_vCullOpt;
 KERN_TARGET("avx2")
 static void hk_CullTrimClear(void* mgr)
 {
+    feat_seen(F_CULLOPT);
     const long long idx = g_vCullOpt.calls.fetch_add(1, std::memory_order_relaxed);
     kern::cull_trim_clear_avx2(mgr);
     if (!fin_verify(g_vCullOpt, idx)) return;
@@ -48,6 +49,7 @@ static void hk_CullTrimClear(void* mgr)
 KERN_TARGET("avx2")
 static uint64_t hk_CullBucketScan(const void* mgr, uint32_t viewIdx, uint16_t* v104, uint16_t* v105, uint16_t* v106)
 {
+    feat_seen(F_CULLOPT);
     const long long idx = g_vCullOpt.calls.fetch_add(1, std::memory_order_relaxed);
     const uint64_t got = kern::cull_bucket_scan_avx2(mgr, viewIdx, v104, v105, v106, g_cullScanSkipType3);
     if (!fin_verify(g_vCullOpt, idx)) return got;
@@ -180,6 +182,7 @@ static bool cullopt_setup(uint8_t* base, bool avx2)
     feat_add_patch(F_CULLOPT, base + g_res.cullTrim);
     feat_add_patch(F_CULLOPT, base + g_res.cullScan);
     feat_ready(F_CULLOPT, true);
+    feat_track(F_CULLOPT);
     g_cullOptOn = true;
     logf("cull_opt: installed (TrimClear +0x%X->+0x%X, BucketScan +0x%X->+0x%X)",
          g_res.cullTrim, g_res.cullTrimExit, g_res.cullScan, g_res.cullScanExit);

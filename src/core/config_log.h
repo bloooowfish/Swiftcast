@@ -25,8 +25,8 @@
 enum Feat { SWIFTCAST_FEATURES(SWIFTCAST_FEAT_ENUM) F_COUNT };
 #undef SWIFTCAST_FEAT_ENUM
 
-struct FeatInfo { const char* key; aob::Target target, depTarget; uint8_t iniOnVal, uiCol, uiOrder; };
-#define SWIFTCAST_FEAT_INFO(E, fld, key, tgt, dep, iniOn, col, ord, ops) {key, aob::tgt, aob::dep, iniOn, col, ord},
+struct FeatInfo { const char* key; aob::Target target, depTarget; uint8_t iniOnVal, uiGroup, uiOrder; };
+#define SWIFTCAST_FEAT_INFO(E, fld, key, tgt, dep, iniOn, grp, ord, ops) {key, aob::tgt, aob::dep, iniOn, grp, ord},
 static const FeatInfo kFeat[F_COUNT] = { SWIFTCAST_FEATURES(SWIFTCAST_FEAT_INFO) };
 #undef SWIFTCAST_FEAT_INFO
 
@@ -52,6 +52,7 @@ struct Config {
     int statsSec;
     long long verifyMaxCalls;
     int verifyLogMax;
+    int firstRun;                                                            // swiftcast.ini was missing at startup (defaults written)
 };
 struct ConfigFeatMirror {
 #define SWIFTCAST_CFG_FIELD(E, fld, ...) int fld;
@@ -173,6 +174,7 @@ static bool write_default_ini(const wchar_t* path)
             "dxgi_max_latency=2\r\n"
             "ui_tray=1\r\n"
             "ui_lang=auto\r\n"
+            "ui_hotkey=ctrl+shift+f12\r\n"
             "stats_sec=10\r\n"
             "verify_max_calls=0\r\n"
             "verify_log_max=20\r\n");
@@ -187,6 +189,7 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* dllDir)
 {
     wcsncpy_s(g_cfg.iniPath, _countof(g_cfg.iniPath), iniPath ? iniPath : L"", _TRUNCATE);
     const bool iniMissing = (GetFileAttributesW(g_cfg.iniPath) == INVALID_FILE_ATTRIBUTES);
+    g_cfg.firstRun = iniMissing;
     if (iniMissing) write_default_ini(g_cfg.iniPath);
 
     wchar_t rawLogDir[MAX_PATH] = {};

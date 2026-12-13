@@ -98,24 +98,29 @@ static void* upload_slot_impl(uint8_t* bufObj, uint32_t d3dOff, uint32_t stOff, 
 
 static void* hk_DynBufMap(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFlags)
 {
+    feat_seen(F_STAGING);
     return buf_map_impl(a1, off, sz, mapFlags, 0x3Cu, g_d3dBufOff, g_stagingOff, g_mappedPtrOff, false, o_DynBufMap, nullptr, nullptr, nullptr);
 }
 static void* hk_VbMap(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFlags)
 {
+    feat_seen(F_STAGING);
     return buf_map_impl(a1, off, sz, mapFlags, 0x3Cu, 0x40u, 0x58u, 0x60u, false, o_VbMap, nullptr, nullptr, nullptr);
 }
 static void* hk_IbMap(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFlags)
 {
+    feat_seen(F_STAGING);
     return buf_map_impl(a1, off, sz, mapFlags, 0x40u, 0x48u, 0x60u, 0x68u, true, o_IbMap, nullptr, nullptr, nullptr);
 }
 static void hk_DynBufUpload(uint8_t* a1, void* dxCtx)
 {
+    feat_seen(F_STAGING);
     uint8_t* mgr = (g_allocMgr && *g_allocMgr) ? *g_allocMgr : nullptr;
     void* alloc = mgr ? *(void**)(mgr + 0x10) : nullptr;
     upload_slot_impl(a1, g_d3dBufOff, g_stagingOff, dxCtx, alloc);
 }
 static void hk_UploadSrb(uint8_t* a1, uint8_t* slots, uint32_t count)
 {
+    feat_seen(F_STAGING);
     if (!count) return;
     uint8_t* mgr = (g_allocMgr && *g_allocMgr) ? *g_allocMgr : nullptr;
     void* alloc = mgr ? *(void**)(mgr + 0x10) : nullptr;
@@ -133,6 +138,7 @@ static void hk_UploadSrb(uint8_t* a1, uint8_t* slots, uint32_t count)
 }
 static void hk_UploadDraw(uint8_t* a1, uint8_t* desc)
 {
+    feat_seen(F_STAGING);
     uint8_t* mgr = (g_allocMgr && *g_allocMgr) ? *g_allocMgr : nullptr;
     void* alloc = mgr ? *(void**)(mgr + 0x10) : nullptr;
     if (!alloc) { o_UploadDraw(a1, desc); return; }
@@ -204,24 +210,29 @@ static void upload_verify_slot(const char* kind, uint8_t* bufObj, uint32_t d3dOf
 
 static void* hk_DynBufMap(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFlags)
 {
+    feat_seen(F_STAGING);
     return map_verify_common("DynBuf.", a1, off, sz, mapFlags, 0x3Cu, g_d3dBufOff, g_stagingOff, g_mappedPtrOff, false, o_DynBufMap);
 }
 static void* hk_VbMap(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFlags)
 {
+    feat_seen(F_STAGING);
     return map_verify_common("VB.", a1, off, sz, mapFlags, 0x3Cu, 0x40u, 0x58u, 0x60u, false, o_VbMap);
 }
 static void* hk_IbMap(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFlags)
 {
+    feat_seen(F_STAGING);
     return map_verify_common("IB.", a1, off, sz, mapFlags, 0x40u, 0x48u, 0x60u, 0x68u, true, o_IbMap);
 }
 static void hk_DynBufUpload(uint8_t* a1, void* dxCtx)
 {
+    feat_seen(F_STAGING);
     uint8_t* mgr = (g_allocMgr && *g_allocMgr) ? *g_allocMgr : nullptr;
     void* alloc = mgr ? *(void**)(mgr + 0x10) : nullptr;
     upload_verify_slot("DynBufUpload", a1, g_d3dBufOff, g_stagingOff, dxCtx, alloc);
 }
 static void hk_UploadSrb(uint8_t* a1, uint8_t* slots, uint32_t count)
 {
+    feat_seen(F_STAGING);
     if (!count) return;
     uint8_t* mgr = (g_allocMgr && *g_allocMgr) ? *g_allocMgr : nullptr;
     void* alloc = mgr ? *(void**)(mgr + 0x10) : nullptr;
@@ -239,6 +250,7 @@ static void hk_UploadSrb(uint8_t* a1, uint8_t* slots, uint32_t count)
 }
 static void hk_UploadDraw(uint8_t* a1, uint8_t* desc)
 {
+    feat_seen(F_STAGING);
     uint8_t* mgr = (g_allocMgr && *g_allocMgr) ? *g_allocMgr : nullptr;
     void* alloc = mgr ? *(void**)(mgr + 0x10) : nullptr;
     if (!alloc) { o_UploadDraw(a1, desc); return; }
@@ -303,6 +315,7 @@ static bool staging_setup(uint8_t* base)
         }
         return false;
     }
+    feat_track(F_STAGING);
     logf("staging_pool: 6 hooks installed (DynBuf/VB/IB Map +0x%X/+0x%X/+0x%X, Upload +0x%X, Draw +0x%X, SRB +0x%X, TexUp +0x%X, "
          "staging+0x%X d3d+0x%X mapped+0x%X, padded 64B SLIST)",
          kHookDynBufMap.rva, kHookVbMap.rva, kHookIbMap.rva, kHookDynBufUpload.rva, kHookUploadDraw.rva, kHookUploadSrb.rva,

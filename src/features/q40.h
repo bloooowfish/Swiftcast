@@ -10,7 +10,7 @@ static PFN_Q40 o_Q40;
 #ifndef VERIFY_EQUIVALENCE
 
 KERN_TARGET("ssse3")
-static uint64_t hk_Q40(const uint8_t* p, __m128* out) { return kern::q40(p, out); }
+static uint64_t hk_Q40(const uint8_t* p, __m128* out) { feat_seen(F_Q40); return kern::q40(p, out); }
 
 #else  // VERIFY_EQUIVALENCE
 
@@ -19,6 +19,7 @@ static KStats g_vQ40;
 KERN_TARGET("ssse3")
 static uint64_t hk_Q40(const uint8_t* p, __m128* out)
 {
+    feat_seen(F_Q40);
     const long long idx = g_vQ40.calls.fetch_add(1, std::memory_order_relaxed);
     if (!should_verify(g_vQ40, idx)) return o_Q40(p, out);
     alignas(16) float mine[4];
@@ -51,6 +52,7 @@ static bool q40_install(uint8_t* base, const CpuCaps& cpu)
 {
     if (!cpu.ssse3) return false;
     o_Q40 = (PFN_Q40)install_hook(base, kHookQ40, (void*)&hk_Q40);
+    if (o_Q40) feat_track(F_Q40);
     return o_Q40 != nullptr;
 }
 static const FeatureOps kOps_Q40 = {q40_bind, q40_install, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr

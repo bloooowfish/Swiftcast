@@ -20,6 +20,7 @@ static const DWORD kTebTlsSlots = 0x1480;
 KERN_TARGET("sse4.1")
 static void* __cdecl pcb_memcpy_decode(void* dst, const void* src, size_t n)
 {
+    feat_seen(F_PCBDEC);
     memcpy(dst, src, n);
     const uint8_t* node = (const uint8_t*)src - 0x30;
 #ifdef SWIFTCAST_SELFTEST
@@ -40,6 +41,7 @@ static FStats g_vDec;
 KERN_TARGET("sse4.1")
 static void pcb_decode_check(const uint8_t* node, const float* buf)
 {
+    feat_seen(F_PCBDEC);
     const long long idx = g_vDec.calls.fetch_add(1, std::memory_order_relaxed);
 #ifdef SWIFTCAST_SELFTEST
     if (g_pcbTestVisit) g_pcbTestVisit(node, buf);
@@ -168,6 +170,7 @@ static bool pcb_decode_setup(uint8_t* base, bool sse41 = true)
     feat_ready(F_PCBDEC, true);
     logf("pcb decode (verify): original memcpy + loop kept; loop exit %p -> switch %p: check stub %p / displaced instructions %p", base + kPcbExitRva, sw, st, og);
 #endif
+    feat_track(F_PCBDEC);
     return true;
 }
 

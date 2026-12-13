@@ -17,6 +17,7 @@ static PFN_PcbWrap o_PcbWrap;     // trampoline (self-test reference only)
 
 static uint64_t hk_PcbWrap(void* a, void* b, void* c, void* d)
 {
+    feat_seen(F_PCBWRAP);
     alignas(16) uint8_t buf[kern::kPcbBufBytes];
     if (!g_cfg.pcbSkipZero) kern::pcb_zero3k_sse(buf);
     return g_pcbImpl(a, b, c, d, buf);
@@ -29,6 +30,7 @@ static FStats g_vWrap;
 // the replacement runs (pure pass-through of rcx/rdx/r8/r9 and rax); its zeroed buffer is checked in situ.
 static uint64_t hk_PcbWrap(void* a, void* b, void* c, void* d)
 {
+    feat_seen(F_PCBWRAP);
     const long long idx = g_vWrap.calls.fetch_add(1, std::memory_order_relaxed);
     alignas(16) uint8_t buf[kern::kPcbBufBytes];
     kern::pcb_zero3k_sse(buf);   // the verify build always zeroes (pcb_skip_zero is a perf-only option)
@@ -55,12 +57,15 @@ static bool pcb_wrap_setup(uint8_t* base)
     if (!aob::fn_calls(g_res.im, kHookWrap.rva, kPcbImplRva)) { logf("pcb wrapper: call target changed - NOT hooked"); return false; }
     g_pcbImpl = (PFN_PcbImpl)(base + kPcbImplRva);
     o_PcbWrap = (PFN_PcbWrap)install_hook(base, kHookWrap, (void*)&hk_PcbWrap);
-    if (o_PcbWrap) logf("pcb wrapper: replaced (3 KB buffer %s)", g_cfg.pcbSkipZero
+    if (o_PcbWrap) {
+        feat_track(F_PCBWRAP);
+        logf("pcb wrapper: replaced (3 KB buffer %s)", g_cfg.pcbSkipZero
 #ifndef VERIFY_EQUIVALENCE
-                                                                          ? "NOT zeroed (pcb_skip_zero=1)" : "zeroed with SSE stores");
+                                                       ? "NOT zeroed (pcb_skip_zero=1)" : "zeroed with SSE stores");
 #else
-                                                                          ? "zeroed with SSE stores (pcb_skip_zero ignored in the verify build)" : "zeroed with SSE stores");
+                                                       ? "zeroed with SSE stores (pcb_skip_zero ignored in the verify build)" : "zeroed with SSE stores");
 #endif
+    }
     return o_PcbWrap != nullptr;
 }
 

@@ -18,11 +18,13 @@ static kern::PFN_RayTri g_rtTri;  // 0x14213D3A0 itself: never modified, called 
 KERN_TARGET("avx2")
 static uint64_t hk_RtMat(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
+    feat_seen(F_RAYTRI);
     return kern::raytri_loop<true>(f, tris, count, vref, s, d, a7, g_rtTri);
 }
 KERN_TARGET("avx2")
 static uint64_t hk_RtAll(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
+    feat_seen(F_RAYTRI);
     return kern::raytri_loop<false>(f, tris, count, vref, s, d, a7, g_rtTri);
 }
 
@@ -79,11 +81,13 @@ static uint64_t rt_verify(bool mat, PFN_RtLoop orig, void* f, const uint8_t* tri
 KERN_TARGET("avx2")
 static uint64_t hk_RtMat(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
+    feat_seen(F_RAYTRI);
     return rt_verify(true, o_RtMat, f, tris, count, vref, s, d, a7);
 }
 KERN_TARGET("avx2")
 static uint64_t hk_RtAll(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
+    feat_seen(F_RAYTRI);
     return rt_verify(false, o_RtAll, f, tris, count, vref, s, d, a7);
 }
 
@@ -112,6 +116,7 @@ static bool raytri_setup(uint8_t* base, bool avx2)
         }
         return false;
     }
+    feat_track(F_RAYTRI);
     logf("raytri: both leaf loops, triangles judged 8 / 4 at a time, hits by IntersectRayTriangleWithNormal +0x%X", kRangeRtTri.rva);
     return true;
 }
