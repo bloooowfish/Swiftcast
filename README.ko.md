@@ -14,6 +14,10 @@
 
 ---
 
+<p align="center">
+  <img src="docs/PREVIEW.webp" alt="Swiftcast 미리보기" width="800">
+</p>
+
 ## 주요 특징
 
 - **간편한 설치와 제거**: 디스크상의 게임 파일을 수정하지 않고 바로 적용할 수 있습니다.

@@ -14,6 +14,10 @@ A lightweight performance tool that helps FINAL FANTASY XIV run more efficiently
 
 ---
 
+<p align="center">
+  <img src="docs/PREVIEW.webp" alt="Swiftcast Preview" width="800">
+</p>
+
 ## Overview
 
 - **Drop-in and removable**: Works cleanly with zero modifications to any game files on disk.
