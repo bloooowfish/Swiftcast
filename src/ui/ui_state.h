@@ -600,12 +600,12 @@ static void layout()
     g_langCard   = {kPad, 106.0f, g_curW - kPad, 162.0f};
     const float lw = 82.0f, lx0 = g_langCard.r - 16.0f - (float)LANG_COUNT * lw, ly = g_langCard.t + 13.0f;
     for (int i = 0; i < LANG_COUNT; ++i) g_langR[i] = {lx0 + i * lw, ly, lx0 + (i + 1) * lw, ly + 30.0f};
-    g_actionCard = {kPad, 174.0f, g_curW - kPad, 274.0f};
-    const float abY = g_actionCard.t + 54.0f;
+    g_actionCard = {kPad, 174.0f, g_curW - kPad, 292.0f};
+    const float abY = g_actionCard.t + 70.0f;
     g_btnR[B_LOG]   = {g_actionCard.l + 16.0f,  abY, g_actionCard.l + 152.0f, abY + 32.0f};
     g_btnR[B_COPY]  = {g_btnR[B_LOG].r + 10.0f, abY, g_btnR[B_LOG].r + 162.0f, abY + 32.0f};
     g_btnR[B_RESET] = {g_btnR[B_COPY].r + 10.0f, abY, g_btnR[B_COPY].r + 150.0f, abY + 32.0f};
-    g_aboutCard  = {kPad, 286.0f, g_curW - kPad, 424.0f};
+    g_aboutCard  = {kPad, 304.0f, g_curW - kPad, 442.0f};
     g_btnR[B_WEB]   = {g_aboutCard.r - 16.0f - 88.0f, g_aboutCard.t + 10.0f, g_aboutCard.r - 16.0f, g_aboutCard.t + 38.0f};
 }
 

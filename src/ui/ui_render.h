@@ -558,8 +558,8 @@ static void paint(HWND h, HDC dstDC)
         const RectF4& A = g_actionCard;
         fill_rr(A, 8, g_th.card);
         stroke_rr(A, 8, g_th.stroke);
-        text(g_gx.name, S().troubleTitle, A.l + 16.0f, A.t + 12.0f, A.r - 16.0f, A.t + 34.0f, g_th.text);
-        text(g_gx.body, S().troubleDesc, A.l + 16.0f, A.t + 33.0f, A.r - 16.0f, A.t + 52.0f, g_th.text2);
+        text(g_gx.name, S().troubleTitle, A.l + 16.0f, A.t + 14.0f, A.r - 16.0f, A.t + 36.0f, g_th.text);
+        text(g_gx.body, S().troubleDesc, A.l + 16.0f, A.t + 38.0f, A.r - 16.0f, A.t + 58.0f, g_th.text2);
         const int ab[3] = {B_LOG, B_COPY, B_RESET};
         const bool armed = g_resetArmUntil != 0;
         const wchar_t* const at[3] = {
