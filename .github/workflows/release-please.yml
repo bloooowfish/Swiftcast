@@ -37,14 +37,18 @@ jobs:
 
       - name: Resolve version and build release DLL
         id: build
+        env:
+          RP_RELEASE_CREATED: ${{ needs.release-please.outputs.release_created }}
+          RP_VERSION: ${{ needs.release-please.outputs.version }}
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
-          $ver = if ('${{ needs.release-please.outputs.release_created }}' -eq 'true') {
-              '${{ needs.release-please.outputs.version }}'
+          $ver = if ($env:RP_RELEASE_CREATED -eq 'true') {
+              $env:RP_VERSION
           } else {
               (Get-Content -Raw -LiteralPath 'version.txt').Trim()
           }
-          $tag = if ('${{ needs.release-please.outputs.release_created }}' -eq 'true') {
-              '${{ needs.release-please.outputs.tag_name }}'
+          $tag = if ($env:RP_RELEASE_CREATED -eq 'true') {
+              $env:RP_TAG
           } else {
               "v$ver"
           }
@@ -84,8 +88,10 @@ jobs:
 
       - name: Package release archive
         id: pkg
+        env:
+          BUILD_TAG: ${{ steps.build.outputs.tag }}
         run: |
-          $tag = '${{ steps.build.outputs.tag }}'
+          $tag = $env:BUILD_TAG
           $zip = "Swiftcast-$tag-win64.zip"
           Compress-Archive -LiteralPath 'out\perf\version.dll' -DestinationPath $zip -Force
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -104,8 +110,10 @@ jobs:
         if: needs.release-please.outputs.release_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_TAG: ${{ steps.build.outputs.tag }}
+          PKG_ZIP: ${{ steps.pkg.outputs.zip }}
         run: |
-          gh release upload "${{ steps.build.outputs.tag }}" "${{ steps.pkg.outputs.zip }}" --clobber
+          gh release upload $env:BUILD_TAG $env:PKG_ZIP --clobber
 
       - name: Upload workflow_dispatch archive
         if: needs.release-please.outputs.release_created != 'true'

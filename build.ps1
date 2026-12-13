@@ -8,6 +8,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+if (-not $Version -and (Test-Path -LiteralPath "$root\version.txt")) {
+    $Version = (Get-Content -Raw -LiteralPath "$root\version.txt").Trim()
+}
 
 $vsInst = $null
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -63,9 +66,12 @@ foreach ($c in $uniqueClangs) {
 }
 if (-not $clang) { throw 'clang-cl.exe not found.' }
 
-cmd /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+$vcvarsEnv = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed ($LASTEXITCODE)" }
+$vcvarsEnv | ForEach-Object {
     if ($_ -match '^([^=]+)=(.*)$') { Set-Item -LiteralPath "env:$($Matches[1])" -Value $Matches[2] }
 }
+if (-not $env:VCToolsInstallDir) { throw 'vcvars64.bat did not set VCToolsInstallDir.' }
 $out = Join-Path $root 'out'
 $dirs = if ($ReleaseOnly) { @($out, "$out\perf", "$out\obj_perf_version") }
         else { @($out, "$out\perf", "$out\verify", "$out\obj_perf", "$out\obj_verify", "$out\obj_test") }
@@ -87,7 +93,7 @@ if ($Version) { $buildInfo += "`r`n#define SWIFTCAST_VERSION `"$Version`"" }
 Set-Content -LiteralPath "$out\build_info.h" -Encoding ASCII -Value $buildInfo
 Set-Content -LiteralPath "$out\source_hash.txt" -Encoding ASCII -Value $srcHash
 
-$common = @('/nologo', '/O2', '/MT', '/W3', '/std:c++20', '/Zi', '-msse4.2', '/clang:-ffp-contract=off',
+$common = @('/nologo', '/O2', '/MT', '/W3', '/std:c++20', '/Zi', '/clang:-ffp-contract=off',
             '-Wno-unused-function', "/FI$out\build_info.h")
 Write-Output "Toolchain: $vcvars | $clang ($clangVerLine)"
 if ($env:VCToolsInstallDir) {

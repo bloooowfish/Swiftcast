@@ -51,6 +51,23 @@ jobs:
               assert got == expected, f'{p}: {got} != {expected}'
           "@
 
+      - name: Run game-independent self-tests
+        run: |
+          function Run-Test([string]$exe, [string[]]$argv) {
+            Write-Host "=== $exe $($argv -join ' ') ==="
+            & $exe @argv
+            if ($LASTEXITCODE -ne 0) { throw "$exe $($argv -join ' ') failed ($LASTEXITCODE)" }
+          }
+          Run-Test '.\out\dxgi_selftest.exe' @('0')
+          Run-Test '.\out\dxgi_selftest.exe' @('2')
+          Run-Test '.\out\dxgi_selftest.exe' @('noflip', '2')
+          Run-Test '.\out\dxgi_selftest.exe' @('noflip', '0')
+          Run-Test '.\out\version_proxy_selftest.exe' @('out\perf\version.dll')
+          Run-Test '.\out\version_proxy_selftest.exe' @('out\verify\version.dll')
+          Run-Test '.\out\version_proxy_selftest.exe' @('--dinput8', 'out\perf\dinput8.dll')
+          Run-Test '.\out\version_proxy_selftest.exe' @('--dinput8', 'out\verify\dinput8.dll')
+          Run-Test '.\out\ui_selftest.exe' @('--no-game')
+
       - name: Upload version.dll artifact
         uses: actions/upload-artifact@v4
         with:

@@ -313,8 +313,8 @@ for (int k = depth - 1; k >= 0; --k) update_one_bone_no_fma(chain[k]);
 ### 2.4 `skinning_avx2` (`get4x4ColumnMajor` + Skinning Loop)
 - **Stock Inefficiency**:
   For every skinned bone, the loop called `hkQsTransformf::get4x4ColumnMajor` (3 nested helper calls + stack spills), evaluated `worldRows * bone * invBind` using 18 slow `haddps` instructions, and on Retail ran a scalar 3×4-to-4×3 in-place transpose.
-- **Optimization (`src/kernels_ext.h`, `kern::qs_to_mat4_regs`, `kern::skinning_build_loop`)**:
-  Replaces `get4x4ColumnMajor` with a single-block XMM kernel (preserving `0.0f * rot` scale masks for `-0.0f`/QNaN exactness), inlines it into the skinning loop, replaces all 18 `haddps` ops with `_MM_TRANSPOSE4_PS` + broadcast `mulps`/`addps`, and packs Retail's 4×3 output directly in SIMD:
+- **Optimization (`src/kernels_ext.h`, `kern::qs_to_mat4_sse`, `kern::qs_to_mat4_regs`, `kern::skinning_build_loop`)**:
+  Replaces standalone `get4x4ColumnMajor` with a single-block XMM kernel (`kern::qs_to_mat4_sse`, preserving `0.0f * rot` scale masks for `-0.0f`/QNaN exactness), inlines the register-resident helper (`kern::qs_to_mat4_regs`) into `kern::skinning_build_loop`, replaces all 18 `haddps` ops with `_MM_TRANSPOSE4_PS` + broadcast `mulps`/`addps`, and packs Retail's 4×3 output directly in SIMD:
 
 ```cpp
 // After — Retail 4x3 transposed store (skinning_build_loop)

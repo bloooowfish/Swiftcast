@@ -315,9 +315,9 @@ for (int k = depth - 1; k >= 0; --k) update_one_bone_no_fma(chain[k]);
 ### 2.4 `skinning_avx2` (`get4x4ColumnMajor` + 스키닝 루프)
 - **원본 동작 (Before)** 및 **병목 원인**:
   캐릭터 스키닝 루프가 매 본마다 ① 내부 3단계 호출 + 스택 스필이 있는 `hkQsTransformf::get4x4ColumnMajor`를 호출하고, ② `worldRows × bone × invBind` 곱셈에 지연이 긴 `haddps`를 18회 썼으며, ③ 리테일에서는 출력 3×4 행렬을 스칼라 루프로 4×3 인플레이스 전치했습니다.
-- **개선 구현 (`src/kernels_ext.h`, `kern::qs_to_mat4_regs`, `kern::skinning_build_loop`)**:
-  - `get4x4ColumnMajor`를 내부 호출/스필 없는 단일 XMM 커널(`qs_to_mat4_regs`, `0.0f * rot` 항 유지로 `-0.0f`/QNaN 비트 일치)로 대체.
-  - 스키닝 루프에 이를 인라인하고, `haddps` 18회를 `_MM_TRANSPOSE4_PS` + 브로드캐스트 `mulps`/`addps`로 교체했으며, 리테일의 4×3 출력(`transpose4x3=1`)도 SIMD 패킹 스토어로 처리합니다.
+- **개선 구현 (`src/kernels_ext.h`, `kern::qs_to_mat4_sse`, `kern::qs_to_mat4_regs`, `kern::skinning_build_loop`)**:
+  - 단독 `get4x4ColumnMajor` 호출을 내부 호출/스필 없는 단일 XMM 커널(`qs_to_mat4_sse`, `0.0f * rot` 항 유지로 `-0.0f`/QNaN 비트 일치)로 대체.
+  - 스키닝 루프(`skinning_build_loop`)에는 레지스터 상주 헬퍼(`qs_to_mat4_regs`)를 인라인하고, `haddps` 18회를 `_MM_TRANSPOSE4_PS` + 브로드캐스트 `mulps`/`addps`로 교체했으며, 리테일의 4×3 출력(`transpose4x3=1`)도 SIMD 패킹 스토어로 처리합니다.
 
 ```cpp
 // After — 리테일 4x3 전치 출력 (skinning_build_loop)
