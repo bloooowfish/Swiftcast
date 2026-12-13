@@ -14,8 +14,9 @@ static FARPROC real_proc(const char* name)
         if (n == 0 || n > MAX_PATH - 16) return nullptr;
         wcscat_s(p, L"\\dinput8.dll");
         h = LoadLibraryW(p);
+        if (h == g_self) { FreeLibrary(h); h = nullptr; }
         HMODULE expected = nullptr;
-        if (!g_real.compare_exchange_strong(expected, h) && h) { FreeLibrary(h); h = expected; }
+        if (!g_real.compare_exchange_strong(expected, h)) { if (h) FreeLibrary(h); h = expected; }
     }
     return h ? GetProcAddress(h, name) : nullptr;
 }

@@ -123,17 +123,25 @@ static inline bool image_open(const uint8_t* base, Image* im)
     if (!base) return false;
     auto dos = (const IMAGE_DOS_HEADER*)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_lfanew < (LONG)sizeof(IMAGE_DOS_HEADER) || dos->e_lfanew >= 0x100000) return false;
     auto nt = (const IMAGE_NT_HEADERS64*)(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
     im->base = base;
     im->sizeOfImage = nt->OptionalHeader.SizeOfImage;
+    if ((uint64_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS64) > im->sizeOfImage) return false;
     im->timeDateStamp = nt->FileHeader.TimeDateStamp;
     im->sec = IMAGE_FIRST_SECTION(nt);
     im->nsec = nt->FileHeader.NumberOfSections;
+    if (im->nsec < 0 || (uintptr_t)im->sec < (uintptr_t)base ||
+        (uint64_t)((uintptr_t)im->sec - (uintptr_t)base) + (uint64_t)im->nsec * sizeof(IMAGE_SECTION_HEADER) > im->sizeOfImage)
+        return false;
     for (int i = 0; i < im->nsec; ++i)
         if (memcmp(im->sec[i].Name, ".text\0\0", 8) == 0) { im->textRva = im->sec[i].VirtualAddress; im->textSize = im->sec[i].Misc.VirtualSize; }
     const IMAGE_DATA_DIRECTORY& ex = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    if (ex.VirtualAddress && ex.Size) { im->pdata = (const RUNTIME_FUNCTION*)(base + ex.VirtualAddress); im->npdata = ex.Size / sizeof(RUNTIME_FUNCTION); }
+    if (ex.VirtualAddress && ex.Size && (uint64_t)ex.VirtualAddress + ex.Size <= im->sizeOfImage) {
+        im->pdata = (const RUNTIME_FUNCTION*)(base + ex.VirtualAddress);
+        im->npdata = ex.Size / sizeof(RUNTIME_FUNCTION);
+    }
     return im->textRva && im->textSize && (uint64_t)im->textRva + im->textSize <= im->sizeOfImage;
 }
 
@@ -156,15 +164,19 @@ static inline bool data_ok(const Image& im, uint32_t rva, uint32_t n, bool writa
 static inline bool in_text(const Image& im, uint32_t rva) { return rva >= im.textRva && rva < im.textRva + im.textSize; }
 
 static inline int32_t rd32(const uint8_t* p) { int32_t v; memcpy(&v, p, 4); return v; }
-// RIP-relative operand of the instruction at rva: target rva (or 0 if it leaves the image)
+// RIP-relative operand of the instruction at rva: target rva (or 0 if it leaves .text or image)
 static inline uint32_t rip_target(const Image& im, uint32_t insn, uint32_t dispOff, uint32_t end)
 {
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if (insn < im.textRva || (uint64_t)insn + dispOff + 4 > textEnd || (uint64_t)insn + end > textEnd) return 0;
     const int64_t t = (int64_t)insn + end + rd32(im.base + insn + dispOff);
     return (t > 0 && t < (int64_t)im.sizeOfImage) ? (uint32_t)t : 0;
 }
 // E8/E9 rel32 at rva: target rva (0 if not a rel32 call/jmp or outside .text)
 static inline uint32_t rel32_target(const Image& im, uint32_t insn)
 {
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if (insn < im.textRva || (uint64_t)insn + 5 > textEnd) return 0;
     const uint8_t op = im.base[insn];
     if (op != 0xE8 && op != 0xE9) return 0;
     const int64_t t = (int64_t)insn + 5 + rd32(im.base + insn + 1);
@@ -181,9 +193,11 @@ static inline uint32_t pdata_primary(const Image& im, uint32_t rva)
         if (lo == 0) return 0;
         const RUNTIME_FUNCTION& f = im.pdata[lo - 1];
         if (rva >= f.EndAddress) return 0;
+        if ((uint64_t)f.UnwindData + 4 > im.sizeOfImage) return 0;
         const uint8_t* ui = im.base + f.UnwindData;
         if (!((ui[0] >> 3) & UNW_FLAG_CHAININFO)) return f.BeginAddress;
         const uint32_t codes = (ui[2] + 1u) & ~1u;
+        if ((uint64_t)f.UnwindData + 4 + 2ull * codes + sizeof(RUNTIME_FUNCTION) > im.sizeOfImage) return 0;
         RUNTIME_FUNCTION parent; memcpy(&parent, ui + 4 + 2 * codes, sizeof(parent));
         rva = parent.BeginAddress;
     }
@@ -205,6 +219,9 @@ static inline void pdata_extent(const Image& im, uint32_t fn, uint32_t* outLo, u
                 if (pdata_primary(im, im.pdata[i].BeginAddress) == fn && im.pdata[i].EndAddress > fHi)
                     fHi = im.pdata[i].EndAddress;
             }
+            if (fLo < im.textRva) fLo = im.textRva;
+            if (fHi > textEnd) fHi = textEnd;
+            if (fLo > fHi) fLo = fHi;
         }
     }
     *outLo = fLo; *outHi = fHi;
@@ -367,7 +384,9 @@ static inline void scan(const Image& im, Pat* pats, int np)
 
 static inline bool consts_ok(const Image& im, uint32_t fn, const aobsig::ConstCheck* c, int n, char* why, size_t whyN)
 {
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
     for (int i = 0; i < n; ++i) {
+        if ((uint64_t)fn + c[i].at + c[i].end > textEnd) { snprintf(why, whyN, "constant operand +0x%X extends past .text", c[i].at); return false; }
         const uint32_t t = rip_target(im, fn + c[i].at, c[i].disp, c[i].end);
         if (!t || !data_ok(im, t, c[i].n, false)) { snprintf(why, whyN, "constant operand +0x%X points outside the image data", c[i].at); return false; }
         if (memcmp(im.base + t, c[i].bytes, c[i].n) != 0) { snprintf(why, whyN, "constant at +0x%X (rva 0x%X) differs from the verified bits", c[i].at, t); return false; }
@@ -508,6 +527,7 @@ static inline void resolve_q32k(const Image& im, Result* r)
 {
     uint32_t fn;
     if (!hit_one(P_Q32K, &fn, r->why[T_Q32K])) return;
+    if ((uint64_t)fn + 0x2DE > (uint64_t)im.textRva + im.textSize) AOB_FAIL(T_Q32K, "SKIPPED: Q32K extends past .text");
     for (int i = 0; i < kQ32KFields; ++i) {
         const uint32_t t = rip_target(im, fn + kQ32KRef[i].at, kQ32KRef[i].disp, kQ32KRef[i].end);
         const uint32_t need = i == 20 ? 256u : i < 2 ? 4u : 16u;     // tbl: 16 x 16 B; c1023 / c511: scalar
@@ -591,7 +611,8 @@ static inline void resolve_pcb(const Image& im, Result* r)
     if (im.base[dec + kPcbDecJaeOff] != 0x0F || im.base[dec + kPcbDecJaeOff + 1] != 0x83)
         AOB_FAIL(T_PCBDEC, "SKIPPED: leaf decode jae exit differs");
     const uint32_t exitRva = (uint32_t)((int64_t)(dec + kPcbDecJaeOff + 6) + rd32(im.base + dec + kPcbDecJaeOff + 2));
-    if (pdata_primary(im, exitRva) != impl || !in_text(im, exitRva + 8) ||
+    if (pdata_primary(im, exitRva) != impl || !in_text(im, exitRva) ||
+        (uint64_t)exitRva + 8 > (uint64_t)im.textRva + im.textSize ||
         memcmp(im.base + exitRva, "\x48\x8B\x46\x18\xF3\x0F\x10\x00", 8) != 0)
         AOB_FAIL(T_PCBDEC, "SKIPPED: leaf decode loop exit instructions differ");
     r->pcb65535 = c65535;
@@ -688,6 +709,8 @@ static inline void resolve_pt_skip(const Image& im, Result* r)
     uint32_t lnk = 0, unlnk = 0, tex = 0, ib = 0, cb = 0;
     if (!hit_one(P_NOTIF_LINK, &lnk, r->why[T_PTSKIP]) || !hit_one(P_NOTIF_UNLINK, &unlnk, r->why[T_PTSKIP])) return;
     if (pdata_primary(im, lnk) != lnk || pdata_primary(im, unlnk) != unlnk) AOB_FAIL(T_PTSKIP, "SKIPPED: Link/Unlink not a function entry");
+    if ((uint64_t)lnk + 0x1D > (uint64_t)im.textRva + im.textSize || (uint64_t)unlnk + 0x37 > (uint64_t)im.textRva + im.textSize)
+        AOB_FAIL(T_PTSKIP, "SKIPPED: Link/Unlink extends past .text");
     const uint32_t cs1 = rip_target(im, lnk + kNotifCsOff, 3, 7), cs2 = rip_target(im, unlnk + kNotifCsOff, 3, 7);
     const uint32_t h1 = rip_target(im, lnk + kNotifLinkHeadOff, 3, 7), h2 = rip_target(im, unlnk + kNotifUnlinkHeadOff, 3, 7);
     if (!cs1 || cs1 != cs2 || !data_ok(im, cs1, 40, true)) AOB_FAIL(T_PTSKIP, "SKIPPED: Notifier CS operands disagree (0x%X / 0x%X)", cs1, cs2);
@@ -720,7 +743,7 @@ static inline void resolve_chainwake(const Image& im, Result* r)
     uint32_t nLoop = 0, nEpi = 0;
     const uint32_t loop = fn_find_bytes(im, ir, "\xB8\xFF\xFF\xFF\xFF\xF0\x0F\xC1\x46\x38", 10, &nLoop);
     const uint32_t epi  = fn_find_bytes(im, ir, "\x4C\x8B\x7C\x24\x20", 5, &nEpi);
-    if (nLoop != 1 || nEpi != 1 || loop < ir + 0x14 || loop >= epi)
+    if (nLoop != 1 || nEpi != 1 || loop < ir + 0x14 || loop >= epi || (uint64_t)loop + 0x3D > (uint64_t)im.textRva + im.textSize)
         AOB_FAIL(T_CHAINWAKE, "SKIPPED: InnerRun loop/epilogue sites not uniquely found (%u/%u)", nLoop, nEpi);
     const uint32_t rb  = rip_target(im, loop - 0x14, 3, 7);
     const uint32_t rcs = rip_target(im, loop + 0x24, 3, 7);
@@ -745,6 +768,11 @@ static inline void resolve_staging(const Image& im, Result* r)
         pdata_primary(im, vbm) != vbm || pdata_primary(im, ibm) != ibm ||
         pdata_primary(im, upDr) != upDr || pdata_primary(im, upSr) != upSr)
         AOB_FAIL(T_STAGING, "SKIPPED: Staging Map/Upload target is not a function entry");
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)up + 0x6E > textEnd || (uint64_t)mp + 0xA2 > textEnd ||
+        (uint64_t)vbm + 0x7C > textEnd || (uint64_t)ibm + 0x9F > textEnd ||
+        (uint64_t)upDr + 0x1C7 > textEnd || (uint64_t)upSr + 0xB0 > textEnd)
+        AOB_FAIL(T_STAGING, "SKIPPED: Staging target extends past .text");
     uint32_t stOff = 0, stOff2 = 0, stOff3 = 0;
     memcpy(&stOff, im.base + up + 0x0F, 4);
     memcpy(&stOff2, im.base + up + 0x4D, 4);
@@ -873,6 +901,9 @@ static inline void resolve_skinning(const Image& im, Result* r)
     if (!hit_one(P_QS_TO_MAT4, &qm, r->why[T_SKINNING]) || !hit_one(P_SKIN_LOOP, &sl, r->why[T_SKINNING])) return;
     if (pdata_primary(im, qm) != qm || !pdata_primary(im, sl))
         AOB_FAIL(T_SKINNING, "SKIPPED: Skinning target invalid pdata");
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)sl + 0x57 > textEnd)
+        AOB_FAIL(T_SKINNING, "SKIPPED: SkinLoop extends past .text");
     if (rel32_target(im, sl + 0x46) != r->poseCalcBone || rel32_target(im, sl + 0x52) != qm)
         AOB_FAIL(T_SKINNING, "SKIPPED: Skinning loop calls disagree with CalcBone/QsToMat4");
     uint8_t layout = 0xFF;
@@ -889,8 +920,7 @@ static inline void resolve_skinning(const Image& im, Result* r)
         AOB_FAIL(T_SKINNING, "SKIPPED: unrecognized SkinLoop pre-loop mov ebx, 0xFFF");
     }
     uint32_t exitRva = 0;
-    const uint32_t textEnd = im.textRva + im.textSize;
-    for (uint32_t a = sl + 0x150; a + 11 <= textEnd && a < sl + 0x350; ++a) {
+    for (uint32_t a = sl + 0x150; (uint64_t)a + 11 <= textEnd && a < sl + 0x350; ++a) {
         if (im.base[a] == 0x0F && im.base[a + 1] == 0x85) {
             const uint32_t tgt = (uint32_t)((int64_t)(a + 6) + rd32(im.base + a + 2));
             if (tgt == sl && memcmp(im.base + a + 6, "\x48\x8B\x5C\x24\x20", 5) == 0) {

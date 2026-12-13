@@ -56,11 +56,25 @@
 #include "features/all_features.h"
 #include "core/aob_bind.h"
 
+static SRWLOCK g_jsonLock = SRWLOCK_INIT;
+static HANDLE g_statsStop = nullptr;
+
+static void appendf(char* dst, size_t cap, int& o, const char* fmt, ...)
+{
+    if (!dst || cap == 0 || o < 0 || (size_t)o >= cap) return;
+    va_list ap; va_start(ap, fmt);
+    const int r = vsnprintf(dst + o, cap - (size_t)o, fmt, ap);
+    va_end(ap);
+    if (r < 0) { dst[o] = 0; return; }
+    const size_t avail = cap - 1 - (size_t)o;
+    o += ((size_t)r < avail) ? r : (int)avail;
+}
+
 static void write_result_json(bool final)
 {
     wchar_t path[MAX_PATH];
-    swprintf_s(path, L"%s\\swiftcast_last_result_%hs.json", g_cfg.logDir, BUILD_KIND);
-    char buf[24576];
+    if (_snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\swiftcast_last_result_%hs.json", g_cfg.logDir, BUILD_KIND) < 0) return;
+    char buf[32768];
     char pt[512];
     snprintf(pt, sizeof(pt), "  \"posttick\": {\"calls\": %lld, \"nodes\": %lld, \"max_nodes\": %lld, \"hint_hits\": %lld, \"order_mismatches\": %lld, \"mismatches\": %lld, "
              "\"skip_walks\": %lld, \"skip_active_nodes\": %lld, \"skip_audits\": %lld, \"skip_audit_fails\": %lld},\n"
@@ -69,68 +83,77 @@ static void write_result_json(bool final)
              g_nt.skipWalks.load(), g_nt.skipActiveNodes.load(), g_nt.skipAudits.load(), g_nt.skipAuditFails.load(),
              g_cullMod.load());
     char ic[512];
-    char ff[3072];
+    char ff[8192];
     char feat[8192];
-    int fo = snprintf(feat, sizeof(feat), "  \"features\": {");
-    for (int f = 0; f < F_COUNT && fo > 0 && fo < (int)sizeof(feat) - 64; ++f)
-        fo += snprintf(feat + fo, sizeof(feat) - fo, "%s\"%s\": %d", f ? ", " : "", kFeat[f].key, g_cfg.feat[f]);
-    if (fo > 0 && fo < (int)sizeof(feat) - 128) {
-        fo += snprintf(feat + fo, sizeof(feat) - fo,
-                       ", \"occl_avx\": %d, \"pcb_skip_zero\": %d, \"dxgi_flip\": %d, \"dxgi_max_latency\": %d},\n",
-                       (int)g_occlUseAvx, g_cfg.pcbSkipZero, g_cfg.flip, g_cfg.maxLatency);
-    }
-    if (fo > 0 && fo < (int)sizeof(feat) - 32) {
-        fo += snprintf(feat + fo, sizeof(feat) - fo, "  \"status\": ");
-        fo += status_json(feat + fo, (int)sizeof(feat) - fo - 4);
-        snprintf(feat + fo, sizeof(feat) - fo, ",\n");
+    int fo = 0; feat[0] = 0;
+    appendf(feat, sizeof(feat), fo, "  \"features\": {");
+    for (int f = 0; f < F_COUNT && fo < (int)sizeof(feat) - 160; ++f)
+        appendf(feat, sizeof(feat) - 160, fo, "%s\"%s\": %d", f ? ", " : "", kFeat[f].key, g_cfg.feat[f]);
+    appendf(feat, sizeof(feat) - 4, fo,
+            "%s\"occl_avx\": %d, \"pcb_skip_zero\": %d, \"dxgi_flip\": %d, \"dxgi_max_latency\": %d},\n",
+            F_COUNT > 0 ? ", " : "", (int)g_occlUseAvx, g_cfg.pcbSkipZero, g_cfg.flip, g_cfg.maxLatency);
+    if (fo < (int)sizeof(feat) - 32) {
+        appendf(feat, sizeof(feat), fo, "  \"status\": ");
+        const int rem = (int)sizeof(feat) - fo - 4;
+        if (rem > 0) {
+            const int sn = status_json(feat + fo, rem);
+            if (sn > 0) fo += (sn < rem) ? sn : rem - 1;
+        }
+        appendf(feat, sizeof(feat), fo, ",\n");
     }
 #ifdef VERIFY_EQUIVALENCE
     {
-        auto sec = [](char* d, size_t n, const char* name, bool inst, FStats& k) {
-            return snprintf(d, n, "  \"%s\": {\"installed\": %d, \"calls\": %lld, \"verified\": %lld, \"ok\": %lld, \"mismatches\": %lld, \"fallbacks\": %lld, \"unverified\": %lld},\n",
-                            name, inst ? 1 : 0, k.calls.load(), k.verified.load(), k.ok.load(), k.mismatches.load(), k.fallbacks.load(), k.unverified.load());
-        };
-        int o = 0;
+        int o = 0; ff[0] = 0;
         for (int f = 0; f < F_COUNT; ++f) {
             const FeatureOps* op = feature_ops(f);
             if (!op || !op->jsonKey || !op->fstats) continue;
             FStats* fs = op->fstats();
             if (!fs) continue;
             const bool inst = op->is_installed ? op->is_installed() : g_feat[f].installed;
-            o += sec(ff + o, sizeof(ff) - o, op->jsonKey, inst, *fs);
+            appendf(ff, sizeof(ff), o,
+                    "  \"%s\": {\"installed\": %d, \"calls\": %lld, \"verified\": %lld, \"ok\": %lld, \"mismatches\": %lld, \"fallbacks\": %lld, \"unverified\": %lld},\n",
+                    op->jsonKey, inst ? 1 : 0, fs->calls.load(), fs->verified.load(), fs->ok.load(), fs->mismatches.load(), fs->fallbacks.load(), fs->unverified.load());
         }
-        snprintf(ff + o, sizeof(ff) - o,
-                 "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
-                 "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
-                 "  \"occl_prepare_calls\": %lld,\n  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n",
-                 g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
-                 g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
-                 g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
-                 g_occlPrepCalls.load(), g_latBefore.load(), g_latApplied.load());
+        appendf(ff, sizeof(ff), o,
+                "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
+                "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
+                "  \"occl_prepare_calls\": %lld,\n  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n",
+                g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
+                g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
+                g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
+                g_occlPrepCalls.load(), g_latBefore.load(), g_latApplied.load());
     }
 #else
     {
-        int o = snprintf(ff, sizeof(ff), "  \"final_hooks\": {");
+        int o = 0; ff[0] = 0;
+        appendf(ff, sizeof(ff), o, "  \"final_hooks\": {");
         bool first = true;
-        for (int f = 0; f < F_COUNT && o > 0 && o < (int)sizeof(ff) - 256; ++f) {
+        for (int f = 0; f < F_COUNT && o < (int)sizeof(ff) - 256; ++f) {
             const FeatureOps* op = feature_ops(f);
             if (!op || !op->jsonKey) continue;
             const bool inst = op->is_installed ? op->is_installed() : g_feat[f].installed;
-            o += snprintf(ff + o, sizeof(ff) - o, "%s\"%s\": %d", first ? "" : ", ", op->jsonKey, inst ? 1 : 0);
+            appendf(ff, sizeof(ff) - 256, o, "%s\"%s\": %d", first ? "" : ", ", op->jsonKey, inst ? 1 : 0);
             first = false;
-            if (op->write_extra_final_json) o += op->write_extra_final_json(ff + o, sizeof(ff) - o);
+            if (op->write_extra_final_json && o < (int)sizeof(ff) - 256) {
+                const size_t capLeft = (sizeof(ff) - 256) - (size_t)o;
+                const int extra = op->write_extra_final_json(ff + o, capLeft);
+                if (extra > 0) o += ((size_t)extra < capLeft) ? extra : (int)(capLeft - 1);
+            }
         }
-        snprintf(ff + o, sizeof(ff) - o,
-                 "},\n"
-                 "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
-                 "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
-                 "  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n",
-                 g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
-                 g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
-                 g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
-                 g_latBefore.load(), g_latApplied.load());
+        appendf(ff, sizeof(ff), o,
+                "},\n"
+                "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
+                "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
+                "  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n",
+                g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
+                g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
+                g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
+                g_latBefore.load(), g_latApplied.load());
     }
 #endif
+    char logUtf8[MAX_PATH * 4], logEsc[MAX_PATH * 8];
+    utf8_from_wide(g_logPath, logUtf8, sizeof(logUtf8));
+    json_escape_utf8(logUtf8, logEsc, sizeof(logEsc));
 #ifdef VERIFY_EQUIVALENCE
     snprintf(ic, sizeof(ic), "  \"icm\":  {\"installed\": %d, \"calls\": %lld, \"fallbacks\": %lld, \"tris\": %lld, \"rej_xz\": %lld, \"hits\": %lld, "
              "\"verified\": %lld, \"lane_mismatches\": %lld, \"orig_mismatches\": %lld, \"hit_no_write\": %lld, \"input_changed\": %lld, \"mismatches\": %lld},\n",
@@ -144,27 +167,30 @@ static void write_result_json(bool final)
         "  \"sst\":  {\"mode\": %d, \"calls\": %lld, \"pass\": %lld, \"rej_xz\": %lld, \"rej_aabb\": %lld, \"rej_facing\": %lld, \"rej_behind\": %lld, \"verified\": %lld, \"mismatches\": %lld, \"side_effect_writes\": %lld},\n"
         "  \"q40\":  {\"calls\": %lld, \"verified\": %lld, \"bit_exact\": %lld, \"within_tol\": %lld, \"mismatches\": %lld},\n"
         "  \"occl\": {\"calls\": %lld, \"verified\": %lld, \"bit_exact\": %lld, \"within_tol\": %lld, \"mismatches\": %lld},\n"
-        "%s%s%s  \"frames\": %lld,\n  \"log\": \"%ls\"\n}\n",
+        "%s%s%s  \"frames\": %lld,\n  \"log\": \"%s\"\n}\n",
         BUILD_KIND, SWIFTCAST_VERSION, SOURCE_HASH, GetCurrentProcessId(), final ? "true" : "false", result, feat, g_cfg.sst, g_vSST.calls.load(), g_vSST.rej[0].load(), g_vSST.rejXz.load(),
         g_cfg.sst == 2 ? 0LL : g_vSST.rej[1].load(), g_cfg.sst == 2 ? 0LL : g_vSST.rej[2].load(), g_cfg.sst == 2 ? 0LL : g_vSST.rej[3].load(), g_vSST.compared.load(), g_vSST.mismatches.load(),
         g_vSST.sideEffects.load(), g_vQ40.calls.load(), g_vQ40.compared.load(), g_vQ40.bitExact.load(), g_vQ40.withinTol.load(),
         g_vQ40.mismatches.load(), g_vOCCL.calls.load(), g_vOCCL.compared.load(), g_vOCCL.bitExact.load(), g_vOCCL.withinTol.load(),
-        g_vOCCL.mismatches.load(), pt, ic, ff, g_swap.frames.load(), g_logPath);
+        g_vOCCL.mismatches.load(), pt, ic, ff, g_swap.frames.load(), logEsc);
 #else
     snprintf(ic, sizeof(ic), "  \"icm\":  {\"installed\": %d, \"fallbacks\": %lld},\n", o_ICM ? 1 : 0, g_icmFallbacks.load());
     int n = snprintf(buf, sizeof(buf),
         "{\n  \"build\": \"%s\",\n  \"version\": \"%s\",\n  \"source_hash\": \"%s\",\n  \"pid\": %lu,\n  \"final\": %s,\n"
-        "%s%s%s%s  \"frames\": %lld,\n  \"tearing_frames\": %lld,\n  \"log\": \"%ls\"\n}\n",
+        "%s%s%s%s  \"frames\": %lld,\n  \"tearing_frames\": %lld,\n  \"log\": \"%s\"\n}\n",
         BUILD_KIND, SWIFTCAST_VERSION, SOURCE_HASH, GetCurrentProcessId(), final ? "true" : "false", feat, pt, ic, ff, g_swap.frames.load(),
-        g_swap.tearingFrames.load(), g_logPath);
+        g_swap.tearingFrames.load(), logEsc);
 #endif
-    // JSON-escape the only backslashes in the text (those of the log path).
-    if (n < 0) return;
-    if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
-    static char out[49152]; int j = 0;   // callers: stats thread, DllMain detach (never concurrently with startup)
-    for (int i = 0; i < n && j < (int)sizeof(out) - 2; ++i) { if (buf[i] == '\\') out[j++] = '\\'; out[j++] = buf[i]; }
+    if (n <= 0) return;
+    const DWORD len = (DWORD)(n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1);
+    if (g_detaching.load(std::memory_order_acquire)) {
+        if (!TryAcquireSRWLockExclusive(&g_jsonLock)) return;
+    } else {
+        AcquireSRWLockExclusive(&g_jsonLock);
+    }
     HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(h, out, (DWORD)j, &w, nullptr); CloseHandle(h); }
+    if (h != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(h, buf, len, &w, nullptr); CloseHandle(h); }
+    ReleaseSRWLockExclusive(&g_jsonLock);
 }
 
 static void log_stats()
@@ -210,11 +236,26 @@ static void log_stats()
 
 static DWORD WINAPI stats_thread(void*)
 {
+#ifndef SWIFTCAST_SELFTEST
+    HMODULE selfRef = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void*)&stats_thread, &selfRef);
+#endif
+    const DWORD periodMs = g_cfg.statsSec > 4294967 ? 4294967000u : (DWORD)g_cfg.statsSec * 1000u;
     for (;;) {
-        Sleep((DWORD)g_cfg.statsSec * 1000);
+        if (g_detaching.load(std::memory_order_acquire)) break;
+        if (g_statsStop) {
+            if (WaitForSingleObject(g_statsStop, periodMs) != WAIT_TIMEOUT) break;
+        } else {
+            Sleep(periodMs);
+        }
+        if (g_detaching.load(std::memory_order_acquire)) break;
         log_stats();
         write_result_json(false);
     }
+#ifndef SWIFTCAST_SELFTEST
+    if (selfRef) FreeLibraryAndExitThread(selfRef, 0);
+#endif
+    return 0;
 }
 
 static bool g_active;
@@ -223,25 +264,32 @@ static bool g_active;
 static void startup()
 {
     g_startTick = GetTickCount64();
-    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    wchar_t exe[MAX_PATH] = {};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (exeLen == 0 || exeLen >= MAX_PATH) return;
     const wchar_t* exeName = wcsrchr(exe, L'\\'); exeName = exeName ? exeName + 1 : exe;
     if (_wcsicmp(exeName, L"ffxiv_dx11.exe") != 0) return;   // other processes: pure pass-through proxy
 
     load_config();
     open_log();
     uint8_t* base = (uint8_t*)GetModuleHandleW(nullptr);
-    logf("swiftcast %s build=%s source=%s proxy=%s pid=%lu exe=%ls base=%p", SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, PROXY_DLL_NAME,
-         GetCurrentProcessId(), exe, base);
+    char exeUtf8[MAX_PATH * 4];
+    utf8_from_wide(exe, exeUtf8, sizeof(exeUtf8));
+    logf("swiftcast %s build=%s source=%s proxy=%s pid=%lu exe=%s base=%p", SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, PROXY_DLL_NAME,
+         GetCurrentProcessId(), exeUtf8, base);
     {
+        char iniUtf8[MAX_PATH * 4];
+        utf8_from_wide(g_cfg.iniPath, iniUtf8, sizeof(iniUtf8));
         char cfgLine[2048];
-        int co = snprintf(cfgLine, sizeof(cfgLine), "config: ini=%ls", g_cfg.iniPath);
-        for (int f = 0; f < F_COUNT && co > 0 && co < (int)sizeof(cfgLine) - 48; ++f)
-            co += snprintf(cfgLine + co, sizeof(cfgLine) - co, " %s=%d", kFeat[f].key, g_cfg.feat[f]);
-        snprintf(cfgLine + co, sizeof(cfgLine) - co,
-                 " occl_avx=%d posttick_pf_dist=%d posttick_pf_lines=%d pcb_skip_zero=%d"
-                 " dxgi_flip=%d dxgi_tearing=%d dxgi_buffers=%d dxgi_rebind_rtv=%d dxgi_max_latency=%d ui_tray=%d stats_sec=%d verify_max_calls=%lld",
-                 g_cfg.occlAvx, g_cfg.ptDist, g_cfg.ptLines, g_cfg.pcbSkipZero,
-                 g_cfg.flip, g_cfg.flipTearing, g_cfg.flipBuffers, g_cfg.flipRebind, g_cfg.maxLatency, g_cfg.ui, g_cfg.statsSec, g_cfg.verifyMaxCalls);
+        int co = 0; cfgLine[0] = 0;
+        appendf(cfgLine, sizeof(cfgLine), co, "config: ini=%s", iniUtf8);
+        for (int f = 0; f < F_COUNT && co < (int)sizeof(cfgLine) - 48; ++f)
+            appendf(cfgLine, sizeof(cfgLine), co, " %s=%d", kFeat[f].key, g_cfg.feat[f]);
+        appendf(cfgLine, sizeof(cfgLine), co,
+                " occl_avx=%d posttick_pf_dist=%d posttick_pf_lines=%d pcb_skip_zero=%d"
+                " dxgi_flip=%d dxgi_tearing=%d dxgi_buffers=%d dxgi_rebind_rtv=%d dxgi_max_latency=%d ui_tray=%d stats_sec=%d verify_max_calls=%lld",
+                g_cfg.occlAvx, g_cfg.ptDist, g_cfg.ptLines, g_cfg.pcbSkipZero,
+                g_cfg.flip, g_cfg.flipTearing, g_cfg.flipBuffers, g_cfg.flipRebind, g_cfg.maxLatency, g_cfg.ui, g_cfg.statsSec, g_cfg.verifyMaxCalls);
         logf("%s", cfgLine);
     }
     // No build gate: every target is found by its masked signature and checked structurally; a target that does not
@@ -267,8 +315,10 @@ static void startup()
     for (int f = 0; f < F_COUNT; ++f) logf("feature %-18s %s%s", kFeat[f].key, feat_state(f), g_feat[f].installed && !g_feat[f].runtime ? " (fixed at startup)" : "");
     write_result_json(false);
     if (g_cfg.statsSec > 0) {
+        g_statsStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         HANDLE t = CreateThread(nullptr, 0, stats_thread, nullptr, 0, nullptr);
         if (t) CloseHandle(t);
+        else if (g_statsStop) { CloseHandle(g_statsStop); g_statsStop = nullptr; }
     }
     if (g_cfg.ui) ui_start(false);   // the thread runs once the loader lock is released
 }
@@ -287,13 +337,36 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
         DisableThreadLibraryCalls(hinst);
         startup();
     } else if (reason == DLL_PROCESS_DETACH) {
-        if (g_active) {
-            log_stats();
-            write_result_json(true);
-            logf("process detach after %.1f s", (GetTickCount64() - g_startTick) / 1000.0);
+        const bool terminating = (reserved != nullptr);
+        g_detaching.store(true, std::memory_order_release);
+        if (!terminating) {
+            if (g_statsStop) SetEvent(g_statsStop);
+            if (g_active) {
+                log_stats();
+                write_result_json(true);
+                logf("process detach after %.1f s", (GetTickCount64() - g_startTick) / 1000.0);
+                staging_pool_drain();
+            }
+            ui_detach(false);
+            AcquireSRWLockExclusive(&g_logLock);
+            if (g_log != INVALID_HANDLE_VALUE) { CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; }
+            ReleaseSRWLockExclusive(&g_logLock);
+            if (g_statsStop) { CloseHandle(g_statsStop); g_statsStop = nullptr; }
+        } else {
+            if (g_active) {
+                write_result_json(true);
+                if (TryAcquireSRWLockExclusive(&g_logLock)) {
+                    ReleaseSRWLockExclusive(&g_logLock);
+                    log_stats();
+                    logf("process detach after %.1f s", (GetTickCount64() - g_startTick) / 1000.0);
+                }
+            }
+            ui_detach(true);
+            if (TryAcquireSRWLockExclusive(&g_logLock)) {
+                if (g_log != INVALID_HANDLE_VALUE) { CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; }
+                ReleaseSRWLockExclusive(&g_logLock);
+            }
         }
-        ui_detach(reserved != nullptr);
-        if (g_log != INVALID_HANDLE_VALUE) { CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; }
     }
     return TRUE;
 }

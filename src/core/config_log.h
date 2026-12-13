@@ -67,6 +67,54 @@ static SRWLOCK g_logLock = SRWLOCK_INIT;
 static wchar_t g_logPath[MAX_PATH];
 static ULONGLONG g_startTick;
 
+static std::atomic<bool> g_detaching{false};
+
+static void utf8_from_wide(const wchar_t* w, char* out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!w || !w[0]) return;
+    const int lim = cap > (size_t)INT_MAX ? INT_MAX : (int)cap;
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, lim, nullptr, nullptr);
+    if (n > 0) return;
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && cap > 1) {
+        out[cap - 1] = 0;
+        size_t len = cap - 1;
+        while (len > 0 && (((unsigned char)out[len - 1] & 0xC0u) == 0x80u)) --len;
+        if (len > 0 && ((unsigned char)out[len - 1] & 0x80u) != 0) --len;
+        out[len] = 0;
+    } else {
+        out[0] = 0;
+    }
+}
+
+static void json_escape_utf8(const char* src, char* dst, size_t cap)
+{
+    if (!dst || cap == 0) return;
+    if (!src) { dst[0] = 0; return; }
+    size_t j = 0;
+    for (const unsigned char* p = (const unsigned char*)src; *p; ++p) {
+        const unsigned char c = *p;
+        if (c == '"' || c == '\\') {
+            if (j + 2 >= cap) break;
+            dst[j++] = '\\'; dst[j++] = (char)c;
+        } else if (c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') {
+            if (j + 2 >= cap) break;
+            dst[j++] = '\\';
+            dst[j++] = c == '\b' ? 'b' : c == '\f' ? 'f' : c == '\n' ? 'n' : c == '\r' ? 'r' : 't';
+        } else if (c < 0x20) {
+            if (j + 6 >= cap) break;
+            static const char hex[] = "0123456789abcdef";
+            dst[j++] = '\\'; dst[j++] = 'u'; dst[j++] = '0'; dst[j++] = '0';
+            dst[j++] = hex[c >> 4]; dst[j++] = hex[c & 0xF];
+        } else {
+            if (j + 1 >= cap) break;
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = 0;
+}
+
 static void logf(const char* fmt, ...)
 {
     if (g_log == INVALID_HANDLE_VALUE) return;
@@ -80,8 +128,14 @@ static void logf(const char* fmt, ...)
     if (m < 0) m = 0;
     n += (m < (int)sizeof(buf) - n - 3) ? m : (int)sizeof(buf) - n - 3;
     buf[n++] = '\r'; buf[n++] = '\n';
-    AcquireSRWLockExclusive(&g_logLock);
-    DWORD w; WriteFile(g_log, buf, (DWORD)n, &w, nullptr);
+    if (g_detaching.load(std::memory_order_acquire)) {
+        if (!TryAcquireSRWLockExclusive(&g_logLock)) return;
+    } else {
+        AcquireSRWLockExclusive(&g_logLock);
+    }
+    if (g_log != INVALID_HANDLE_VALUE) {
+        DWORD w; WriteFile(g_log, buf, (DWORD)n, &w, nullptr);
+    }
     ReleaseSRWLockExclusive(&g_logLock);
 }
 
@@ -131,22 +185,24 @@ static bool write_default_ini(const wchar_t* path)
 
 static void load_config_from(const wchar_t* iniPath, const wchar_t* dllDir)
 {
-    wcscpy_s(g_cfg.iniPath, iniPath);
+    wcsncpy_s(g_cfg.iniPath, _countof(g_cfg.iniPath), iniPath ? iniPath : L"", _TRUNCATE);
     const bool iniMissing = (GetFileAttributesW(g_cfg.iniPath) == INVALID_FILE_ATTRIBUTES);
     if (iniMissing) write_default_ini(g_cfg.iniPath);
 
     wchar_t rawLogDir[MAX_PATH] = {};
     GetPrivateProfileStringW(L"swiftcast", L"log_dir", L"swiftcast_logs", rawLogDir, MAX_PATH, g_cfg.iniPath);
-    if (!rawLogDir[0]) wcscpy_s(rawLogDir, L"swiftcast_logs");
-    if (!is_abs_path(rawLogDir) && dllDir && dllDir[0])
-        swprintf_s(g_cfg.logDir, L"%s\\%s", dllDir, rawLogDir);
-    else
-        wcscpy_s(g_cfg.logDir, rawLogDir);
+    if (!rawLogDir[0]) wcsncpy_s(rawLogDir, _countof(rawLogDir), L"swiftcast_logs", _TRUNCATE);
+    if (!is_abs_path(rawLogDir) && dllDir && dllDir[0]) {
+        if (_snwprintf_s(g_cfg.logDir, _countof(g_cfg.logDir), _TRUNCATE, L"%s\\%s", dllDir, rawLogDir) < 0)
+            wcsncpy_s(g_cfg.logDir, _countof(g_cfg.logDir), rawLogDir, _TRUNCATE);
+    } else {
+        wcsncpy_s(g_cfg.logDir, _countof(g_cfg.logDir), rawLogDir, _TRUNCATE);
+    }
 
     // If the ini was just missing, enable recommended defaults; if an existing ini omits a key, keep it OFF (0)
     // so partial profiling/benchmark configs retain their exact scope.
     for (int f = 0; f < F_COUNT; ++f) {
-        wchar_t key[40]; swprintf_s(key, L"%hs", kFeat[f].key);
+        wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
         g_cfg.feat[f] = ini_int(key, iniMissing ? kFeat[f].iniOnVal : 0);
     }
     g_cfg.occlAvx = ini_int(L"occl_avx", 1);
@@ -160,19 +216,26 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* dllDir)
     g_cfg.maxLatency = ini_int(L"dxgi_max_latency", iniMissing ? 2 : 0);
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
     g_cfg.statsSec = ini_int(L"stats_sec", 10);
-    g_cfg.verifyMaxCalls = ini_int(L"verify_max_calls", 0);
+    wchar_t vmcBuf[32] = {};
+    GetPrivateProfileStringW(L"swiftcast", L"verify_max_calls", L"0", vmcBuf, _countof(vmcBuf), g_cfg.iniPath);
+    g_cfg.verifyMaxCalls = _wcstoi64(vmcBuf, nullptr, 10);
     g_cfg.verifyLogMax = ini_int(L"verify_log_max", 20);
 }
 
 static void load_config()
 {
     wchar_t dllDir[MAX_PATH] = {}, iniPath[MAX_PATH] = {};
-    GetModuleFileNameW(g_self, dllDir, MAX_PATH);
+    const DWORD mlen = GetModuleFileNameW(g_self, dllDir, MAX_PATH);
+    if (mlen == 0 || mlen >= MAX_PATH) dllDir[0] = 0;
     wchar_t* slash = wcsrchr(dllDir, L'\\');
     if (slash) *slash = 0;
     else dllDir[0] = 0;
-    if (dllDir[0]) swprintf_s(iniPath, L"%s\\swiftcast.ini", dllDir);
-    else wcscpy_s(iniPath, L"swiftcast.ini");
+    if (dllDir[0]) {
+        if (_snwprintf_s(iniPath, _countof(iniPath), _TRUNCATE, L"%s\\swiftcast.ini", dllDir) < 0)
+            wcsncpy_s(iniPath, _countof(iniPath), L"swiftcast.ini", _TRUNCATE);
+    } else {
+        wcsncpy_s(iniPath, _countof(iniPath), L"swiftcast.ini", _TRUNCATE);
+    }
     load_config_from(iniPath, dllDir);
 }
 
@@ -180,8 +243,13 @@ static void open_log()
 {
     CreateDirectoryW(g_cfg.logDir, nullptr);
     SYSTEMTIME st; GetLocalTime(&st);
-    swprintf_s(g_logPath, L"%s\\swiftcast_%04u%02u%02u_%02u%02u%02u_%u_%hs.log", g_cfg.logDir, st.wYear, st.wMonth, st.wDay,
-               st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId(), BUILD_KIND);
+    if (_snwprintf_s(g_logPath, _countof(g_logPath), _TRUNCATE, L"%s\\swiftcast_%04u%02u%02u_%02u%02u%02u_%u_%hs.log",
+                     g_cfg.logDir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId(),
+                     BUILD_KIND) < 0) {
+        g_logPath[0] = 0;
+        g_log = INVALID_HANDLE_VALUE;
+        return;
+    }
     g_log = CreateFileW(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS,
                         FILE_ATTRIBUTE_NORMAL, nullptr);
 }

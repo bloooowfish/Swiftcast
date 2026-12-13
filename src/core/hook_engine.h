@@ -31,7 +31,8 @@ struct FeatState {
     void* tramp[8];                // OFF destination (= the original code path)
     int npatch;                    // game bytes we wrote (re-read by feat_intact)
     uint8_t* patchAt[8];
-    uint8_t patchBytes[8][5];
+    uint8_t patchBytes[8][16];
+    uint8_t patchLen[8];
 };
 static FeatState g_feat[F_COUNT];
 
@@ -40,10 +41,12 @@ static void feat_add_slot(Feat f, void* volatile* slot, void* detour, void* tram
     FeatState& s = g_feat[f];
     if (s.nslot < 8) { s.slot[s.nslot] = slot; s.detour[s.nslot] = detour; s.tramp[s.nslot] = tramp; ++s.nslot; }
 }
-static void feat_add_patch(Feat f, uint8_t* at)
+static void feat_add_patch(Feat f, uint8_t* at, uint8_t len = 5)
 {
     FeatState& s = g_feat[f];
-    if (s.npatch < 8) { s.patchAt[s.npatch] = at; memcpy(s.patchBytes[s.npatch], at, 5); ++s.npatch; }
+    if (len < 1) len = 1;
+    if (len > 16) len = 16;
+    if (s.npatch < 8) { s.patchAt[s.npatch] = at; s.patchLen[s.npatch] = len; memcpy(s.patchBytes[s.npatch], at, len); ++s.npatch; }
 }
 static void feat_ready(Feat f, bool runtime)
 {
@@ -59,7 +62,10 @@ static void feat_installed(Feat f, void* volatile* slot, void* detour, void* tra
 static bool feat_intact(int f)
 {
     const FeatState& s = g_feat[f];
-    for (int i = 0; i < s.npatch; ++i) if (memcmp(s.patchAt[i], s.patchBytes[i], 5) != 0) return false;
+    for (int i = 0; i < s.npatch; ++i) {
+        const uint8_t n = s.patchLen[i] ? s.patchLen[i] : 5;
+        if (memcmp(s.patchAt[i], s.patchBytes[i], n) != 0) return false;
+    }
     return true;
 }
 
@@ -91,16 +97,33 @@ static uint8_t* alloc_near(uint8_t* addr)
     const uintptr_t gran = si.dwAllocationGranularity;
     const uintptr_t a = (uintptr_t)addr;
     const uintptr_t lowest = a > 0x70000000ull ? a - 0x70000000ull : gran;
-    for (uintptr_t p = (a & ~(gran - 1)) - gran; p > lowest; p -= gran) {
+    if (a >= 2 * gran) {
+        for (uintptr_t p = (a & ~(gran - 1)) - gran; p > lowest; p -= gran) {
+            MEMORY_BASIC_INFORMATION mbi;
+            if (!VirtualQuery((void*)p, &mbi, sizeof(mbi))) break;
+            if (mbi.State != MEM_FREE) {
+                p = ((uintptr_t)mbi.AllocationBase & ~(gran - 1));
+                if (p <= lowest + gran) break;
+                continue;
+            }
+            void* r = VirtualAlloc((void*)p, kStubSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            if (r) return (uint8_t*)r;
+        }
+    }
+    const uintptr_t maxUser = (uintptr_t)si.lpMaximumApplicationAddress;
+    const uintptr_t highest = (maxUser > a && maxUser - a > 0x70000000ull) ? (a + 0x70000000ull) : (maxUser & ~(gran - 1));
+    for (uintptr_t p = ((a + gran - 1) & ~(gran - 1)); p < highest; ) {
         MEMORY_BASIC_INFORMATION mbi;
         if (!VirtualQuery((void*)p, &mbi, sizeof(mbi))) break;
         if (mbi.State != MEM_FREE) {
-            p = ((uintptr_t)mbi.AllocationBase & ~(gran - 1));
-            if (p <= lowest + gran) break;
+            const uintptr_t end = ((uintptr_t)mbi.BaseAddress + mbi.RegionSize + gran - 1) & ~(gran - 1);
+            if (end <= p) break;
+            p = end;
             continue;
         }
         void* r = VirtualAlloc((void*)p, kStubSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
         if (r) return (uint8_t*)r;
+        p += gran;
     }
     return nullptr;
 }
@@ -116,8 +139,9 @@ static uint8_t* stub_alloc(uint8_t* base, size_t n)
 {
     if (!g_stub) g_stub = alloc_near(base);
     const size_t at = (g_stubUsed + 15) & ~(size_t)15;
-    if (!g_stub || at + n > kStubSize) return nullptr;
-    g_stubUsed = at + n;
+    const size_t next = (at + n + 15) & ~(size_t)15;
+    if (!g_stub || next > kStubSize) return nullptr;
+    g_stubUsed = next;
     return g_stub + at;
 }
 static bool rel32(const uint8_t* insnEnd, const void* target, int32_t* out)
@@ -189,13 +213,15 @@ static void* install_hook(uint8_t* base, const HookDef& h, void* detour)
 {
     uint8_t* target = base + h.rva;
     if (!h.rva) { logf("hook %s: target not resolved - NOT hooked", h.name); return nullptr; }
+    if (h.steal < 5 || h.steal > 16) { logf("hook %s: invalid steal length %u - NOT hooked", h.name, (unsigned)h.steal); return nullptr; }
     if (!prologue_ok(base, h)) {
         logf("hook %s: signature %s no longer matches at %p - NOT hooked", h.name, aob::kSigs[h.pat]->name, target);
         return nullptr;
     }
     if (!g_stub) g_stub = alloc_near(base);
-    if (!g_stub || g_stubUsed + 64 > kStubSize) { logf("hook %s: no near stub memory - NOT hooked", h.name); return nullptr; }
-    uint8_t* tramp = g_stub + g_stubUsed;
+    const size_t trampOff = (g_stubUsed + 15) & ~(size_t)15;
+    if (!g_stub || trampOff + 64 > kStubSize) { logf("hook %s: no near stub memory - NOT hooked", h.name); return nullptr; }
+    uint8_t* tramp = g_stub + trampOff;
     memcpy(tramp, target, h.steal);
     if (h.ripDispOff >= 0) {
         int32_t disp; memcpy(&disp, target + h.ripDispOff, 4);
@@ -206,11 +232,9 @@ static void* install_hook(uint8_t* base, const HookDef& h, void* detour)
     }
     write_abs_jmp(tramp + h.steal, target + h.steal);
     size_t ro = h.steal + 14;                              // relay: its destination qword at ro + 6 must be 8-byte aligned
-    while ((ro + 6) & 7) tramp[ro++] = 0xCC;
+    while (((uintptr_t)(tramp + ro + 6)) & 7) tramp[ro++] = 0xCC;
     uint8_t* relay = tramp + ro;
     write_abs_jmp(relay, detour);
-    g_stubUsed += ((ro + 14 + 15) & ~(size_t)15);
-    FlushInstructionCache(GetCurrentProcess(), tramp, ro + 14);
 
     const intptr_t rel = (intptr_t)relay - (intptr_t)(target + 5);
     if (rel < INT32_MIN || rel > INT32_MAX) { logf("hook %s: relay out of range - NOT hooked", h.name); return nullptr; }
@@ -219,11 +243,13 @@ static void* install_hook(uint8_t* base, const HookDef& h, void* detour)
     for (int i = 5; i < h.steal; ++i) patch[i] = 0xCC;
     DWORD old;
     if (!VirtualProtect(target, h.steal, PAGE_EXECUTE_READWRITE, &old)) { logf("hook %s: VirtualProtect failed", h.name); return nullptr; }
+    g_stubUsed = trampOff + ((ro + 14 + 15) & ~(size_t)15);
+    FlushInstructionCache(GetCurrentProcess(), tramp, ro + 14);
     memcpy(target, patch, h.steal);
     VirtualProtect(target, h.steal, old, &old);
     FlushInstructionCache(GetCurrentProcess(), target, h.steal);
     logf("hook %s: installed at %p (+0x%X) (trampoline %p, relay %p)", h.name, target, h.rva, tramp, relay);
-    if (h.feat >= 0) { feat_installed((Feat)h.feat, (void* volatile*)(relay + 6), detour, tramp); feat_add_patch((Feat)h.feat, target); }
+    if (h.feat >= 0) { feat_installed((Feat)h.feat, (void* volatile*)(relay + 6), detour, tramp); feat_add_patch((Feat)h.feat, target, h.steal); }
     return tramp;
 }
 
@@ -246,18 +272,22 @@ struct FeatureOps {
 };
 static const FeatureOps* feature_ops(int f);
 
+static SRWLOCK g_featLock = SRWLOCK_INIT;
+
 // Runtime switch of an installed feature. Returns 1 = applied now, 0 = needs a restart (not installed at startup or
 // a fixed patch), -1 = unknown feature.
 static int feature_set(int f, bool on)
 {
     if (f < 0 || f >= F_COUNT) return -1;
+    AcquireSRWLockExclusive(&g_featLock);
     FeatState& s = g_feat[f];
-    if (!s.installed || !s.runtime) return 0;
+    if (!s.installed || !s.runtime) { ReleaseSRWLockExclusive(&g_featLock); return 0; }
     const FeatureOps* op = feature_ops(f);
-    if (op && op->custom_toggle && op->custom_toggle(on)) return 1;
+    if (op && op->custom_toggle && op->custom_toggle(on)) { ReleaseSRWLockExclusive(&g_featLock); return 1; }
     for (int i = 0; i < s.nslot; ++i) InterlockedExchangePointer((PVOID volatile*)s.slot[i], on ? s.detour[i] : s.tramp[i]);
     s.on.store(on ? 1 : 0, std::memory_order_seq_cst);
     if (op && op->on_toggle) op->on_toggle(on);
+    ReleaseSRWLockExclusive(&g_featLock);
     const char* offNote = (op && op->offLogNote) ? op->offLogNote : "the game's original code runs";
     logf("runtime: %s %s%s%s", kFeat[f].key, on ? "ON" : "OFF (", on ? "" : offNote, on ? "" : ")");
     return 1;
@@ -279,5 +309,5 @@ static inline void nt_add(std::atomic<long long>& a, long long v) { a.store(a.lo
 static void (*g_pcbTestVisit)(const uint8_t* node, const void* buf);   // leaf visit recorder
 static unsigned g_finTestCorrupt;   // negative tests of the VERIFY paths: 1 wrap, 2 decode, 4 q32, 8 raysphere, 16 pose,
                                     // 32 cmd_sort, 64 raytri, 128 alloc_lock, 256 pt_skip, 512 chainwake, 1024 staging, 2048 frustum,
-                                    // 4096 cull_opt, 8192 skinning
+                                    // 4096 cull_opt, 8192 skinning, 16384 sst, 32768 q40, 65536 occl, 131072 cull_trim
 #endif
