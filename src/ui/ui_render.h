@@ -297,12 +297,9 @@ static void paint_tile(int f)
         nameRight -= pw + 6.0f;
     }
 
-    float nameLeft = lx;
-    if (g_act[f] >= 0) {
+    if (g_act[f] >= 0)
         circle(lx + 3.0f, (R.t + R.b) * 0.5f, 3.0f, g_act[f] > 0 ? g_th.ok : g_th.text3);
-        nameLeft = lx + 12.0f;
-    }
-    text(g_gx.tileName, feat_text(f).name, nameLeft, R.t, nameRight, R.b, st.enabled ? g_th.text : g_th.text3);
+    text(g_gx.tileName, feat_text(f).name, lx + 12.0f, R.t, nameRight, R.b, st.enabled ? g_th.text : g_th.text3);
 }
 
 static int active_tooltip_tile()
