@@ -457,6 +457,12 @@ static void test_cull_opt(uint8_t* base)
     check(cv0 > 0 && co0 == cv0 && cm0 == 0 && cm1 >= 1,
           "VERIFY cull_opt: clean ok=%lld/%lld mm=%lld, negative corrupt caught (%lld)", co0, cv0, cm0, cm1);
     g_vCullOpt.mismatches.store(0);
+    g_finTestCorrupt = 131072;
+    trimCall(base + g_res.cullTrim, mgr.data(), visA.data());
+    g_finTestCorrupt = 0;
+    const long long cm2 = g_vCullOpt.mismatches.load();
+    check(cm2 >= 1, "VERIFY cull_opt TrimClear: negative corrupt bit 131072 caught (%lld)", cm2);
+    g_vCullOpt.mismatches.store(0);
     g_verifyFail.store(false);
 #endif
 
@@ -603,6 +609,16 @@ static void test_skinning(uint8_t* base)
     _mm_setcsr(oldMxcsr);
     check(qmMm == 0, "QsToMat4 hooked vs original across 1,100 trials (edge cases + FTZ|DAZ): %d mismatches", qmMm);
 
+    // QsToMat4 in-place aliasing (qs == out)
+    {
+        alignas(16) float bufRef[16] = {1.0f, -2.0f, 3.0f, 0.0f, 0.2f, -0.3f, 0.4f, 0.8f, 1.2f, 0.8f, 1.5f, 0.0f, 0, 0, 0, 0};
+        alignas(16) float bufGot[16];
+        memcpy(bufGot, bufRef, sizeof(bufRef));
+        o_QsToMat4(bufRef, bufRef);
+        fnQs(bufGot, bufGot);
+        check(memcmp(bufRef, bufGot, 64) == 0, "QsToMat4 in-place (qs == out) matches original");
+    }
+
     // 2. Real SkinLoop patched vs real unpatched game loop (including dirty bones + nullptr pose!)
     typedef void (*PFN_SkinCall)(SkinCallParams*);
     void* skinAfter = nullptr;
@@ -695,6 +711,17 @@ static void test_skinning(uint8_t* base)
     check(loopMm == 0, "SkinLoop patched ON vs real game OFF (dirty bones + nullptr pose + L%u/T%u, default+FTZ|DAZ): %d mismatches",
           g_res.skinRegLayout, g_res.skinTranspose4x3, loopMm);
 
+    // SkinLoop count == 0 check (the unpatched game loop at skinPatch is post-guard do..while; verify hooked entry handles count==0 safely)
+    {
+        std::vector<float> dstZeroOn(16, 119.0f), dstZeroInit(16, 119.0f);
+        SkinCallParams spZOn = spOn;
+        spZOn.count = 0;
+        spZOn.dst = dstZeroOn.data();
+        feature_set(F_SKINNING, true);
+        skinCall(&spZOn);
+        check(dstZeroOn == dstZeroInit, "SkinLoop count==0 returns cleanly without writing dst");
+    }
+
 #ifdef VERIFY_EQUIVALENCE
     const long long sv0 = g_vSkinning.verified.load(), so0 = g_vSkinning.ok.load(), sm0 = g_vSkinning.mismatches.load();
     g_finTestCorrupt = 8192;
@@ -725,13 +752,46 @@ static void test_skinning(uint8_t* base)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const wchar_t* path = argc > 1 && _stricmp(argv[1], "retail") == 0 ? kRetailExe : kBenchExe;
+    const wchar_t* path = argc > 1 && _stricmp(argv[1], "retail") == 0 ? swiftcast_retail_exe() : swiftcast_bench_exe();
     uint8_t* base = test_map_and_resolve(path, false, g_tlsPad, sizeof(g_tlsPad));
     if (!base) return 2;
 
     test_frustum_chunk(base);
     test_cull_opt(base);
     test_skinning(base);
+
+#ifdef VERIFY_EQUIVALENCE
+    // pose_space_verify n = 1263 large-bone shadow buffer check (verifies fix for n >= 1260 overflow)
+    if (pose_setup(base, true)) {
+        const int32_t kBigN = 1263;
+        std::vector<int16_t> bPar(kBigN, -1);
+        alignas(16) uint8_t bSkel[0x40] = {};
+        *(const int16_t**)(bSkel + 0x18) = bPar.data();
+        *(int32_t*)(bSkel + 0x30) = kBigN;
+        float* bSrc  = (float*)_aligned_malloc((size_t)kBigN * 48, 16);
+        float* bDstL = (float*)_aligned_malloc((size_t)kBigN * 48, 16);
+        float* bDstM = (float*)_aligned_malloc((size_t)kBigN * 48, 16);
+        uint32_t* bFl = (uint32_t*)_aligned_malloc((size_t)kBigN * 4, 16);
+        memset(bDstL, 0, (size_t)kBigN * 48);
+        memset(bDstM, 0, (size_t)kBigN * 48);
+        memset(bFl, 0, (size_t)kBigN * 4);
+        for (int i = 0; i < kBigN * 12; ++i) bSrc[i] = (float)((i % 17) - 8) * 0.25f;
+        const uint8_t* bArr = (const uint8_t*)bSrc;
+        alignas(16) uint8_t bPose[0x40] = {};
+        *(uint8_t**)bPose = bSkel;
+        *(uint8_t**)(bPose + 0x08) = (uint8_t*)bDstL;
+        *(uint8_t**)(bPose + 0x18) = (uint8_t*)bDstM;
+        *(uint32_t**)(bPose + 0x28) = bFl;
+        const long long pm0 = g_vPose.mismatches.load(), pv0 = g_vPose.verified.load();
+        auto fnL = (PFN_Pose)(base + kHookPose.rva);
+        auto fnM = (PFN_Pose)(base + kHookPoseModel.rva);
+        fnL(bPose, (const uint8_t*)&bArr);
+        fnM(bPose, (const uint8_t*)&bArr);
+        check(g_vPose.verified.load() >= pv0 + 2 && g_vPose.mismatches.load() == pm0,
+              "VERIFY pose_space_verify n=1263 (Local + Model) verified cleanly without shadow overflow");
+        _aligned_free(bSrc); _aligned_free(bDstL); _aligned_free(bDstM); _aligned_free(bFl);
+    }
+#endif
 
     char js[8192]; status_json(js, sizeof(js));
     check(strstr(js, "\"resolved\": 21") && strstr(js, "cull_opt") && strstr(js, "skinning_avx2"),

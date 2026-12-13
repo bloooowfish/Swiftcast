@@ -1,9 +1,9 @@
 # pe_ro.py - read-only PE helpers (file opened 'rb'; nothing is ever written to the game folders).
-import struct, bisect
+import os, struct, bisect
 import pefile, capstone
 
-BENCH = r"C:\FFXIV EVERCOLD BENCH\game\ffxiv_dx11.exe"
-RETAIL = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game\ffxiv_dx11.exe"
+BENCH = os.environ.get("SWIFTCAST_BENCH_EXE", r"C:\FFXIV EVERCOLD BENCH\game\ffxiv_dx11.exe")
+RETAIL = os.environ.get("SWIFTCAST_RETAIL_EXE", r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game\ffxiv_dx11.exe")
 
 class Img:
     def __init__(self, path):
@@ -23,8 +23,11 @@ class Img:
         for s in self.pe.sections:
             raw = data[s.PointerToRawData:s.PointerToRawData + min(s.SizeOfRawData, s.Misc_VirtualSize)]
             self.mem[s.VirtualAddress:s.VirtualAddress + len(raw)] = raw
-            self.secs.append((s.Name.rstrip(b'\0').decode(), s.VirtualAddress, s.Misc_VirtualSize, s.Characteristics))
-        self.text = [x for x in self.secs if x[0] == '.text'][0]
+            self.secs.append((s.Name.rstrip(b'\0').decode('ascii', errors='replace'), s.VirtualAddress, s.Misc_VirtualSize, s.Characteristics))
+        text_secs = [x for x in self.secs if x[0] == '.text']
+        if not text_secs:
+            raise RuntimeError(f"{path}: missing .text section")
+        self.text = text_secs[0]
         self.funcs = []
         if hasattr(self.pe, 'DIRECTORY_ENTRY_EXCEPTION'):
             for e in self.pe.DIRECTORY_ENTRY_EXCEPTION:

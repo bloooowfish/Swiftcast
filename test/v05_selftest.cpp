@@ -3,7 +3,7 @@
 //      8 worker threads over 100 x 64 batches, runtime OFF/ON, clean shutdown, hook integrity, VERIFY checks)
 //   2) staging_pool (DynBuf.Map/Upload in-place reuse + lock-free SLIST_HEADER pool, multi-size + >64KB bypass,
 //      8-thread concurrent Map + render Upload + live ON/OFF drain stress, hook integrity, VERIFY checks)
-//   3) status_json (18 resolved, worker_chain_wake, staging_pool)
+//   3) status_json (21 resolved, worker_chain_wake, staging_pool)
 // Argument: bench (default) | retail
 #define SWIFTCAST_SELFTEST
 #include "../src/swiftcast.cpp"
@@ -454,6 +454,7 @@ static void test_staging_pool(uint8_t* base)
     // 1) Guard & persistent flags paths (DynBuf + IB)
     init_db(db, 256, 0);
     check(mapFn(db, 200, 100, 0) == nullptr, "bounds check: off+sz > size returns nullptr");
+    check(mapFn(db, 300, 0, 0) == nullptr, "bounds check: sz==0 && off>size underflow returns nullptr");
     init_db(db, 256, 2);
     check(mapFn(db, 0, 64, 1) == nullptr, "flag guard: (flags&3)!=0 && (mapFlags&1)!=0 returns nullptr");
     init_db(db, 256, 0); *(void**)(db + g_d3dBufOff) = nullptr;
@@ -761,16 +762,55 @@ static void test_frustum(uint8_t* base)
     // Runtime toggle OFF -> calls originals directly; ON -> AVX2 detours
     static const float kUnitSphere[4] = {0, 0, 0, 1};
     static const float kZero[4] = {0, 0, 0, 0};
+#ifdef VERIFY_EQUIVALENCE
+    const long long frCalls0 = g_vFrustum.calls.load();
+#endif
     feature_set(F_FRUSTUM, false);
     const uint32_t rOff = fn(nullptr, flA, ixA, planes, 7, kUnitSphere);
     const uint32_t sOff = fnSph(nullptr, planes, kUnitSphere);
     const uint32_t aOff = fnAabb(nullptr, planes, kZero, kUnitSphere);
+    const bool offBypassOk = rOff == o_Frustum(nullptr, flB, ixB, planes, 7, kUnitSphere) &&
+                             sOff == o_FrustumSph(nullptr, planes, kUnitSphere) &&
+                             aOff == o_FrustumAabb(nullptr, planes, kZero, kUnitSphere)
+#ifdef VERIFY_EQUIVALENCE
+                             && g_vFrustum.calls.load() == frCalls0
+#endif
+        ;
     feature_set(F_FRUSTUM, true);
     const uint32_t rOn = fn(nullptr, flB, ixB, planes, 7, kUnitSphere);
     const uint32_t sOn = fnSph(nullptr, planes, kUnitSphere);
     const uint32_t aOn = fnAabb(nullptr, planes, kZero, kUnitSphere);
-    check(rOff == rOn && sOff == sOn && aOff == aOn && memcmp(flA, flB, rOff) == 0 && memcmp(ixA, ixB, rOff) == 0,
-          "runtime OFF/ON switch agrees cleanly (batch=%u sph=%u aabb=%u)", rOn, sOn, aOn);
+    check(offBypassOk && rOff == rOn && sOff == sOn && aOff == aOn && memcmp(flA, flB, rOff) == 0 && memcmp(ixA, ixB, rOff) == 0
+#ifdef VERIFY_EQUIVALENCE
+          && g_vFrustum.calls.load() == frCalls0 + 3
+#endif
+          , "runtime OFF/ON switch agrees cleanly and bypasses detour while OFF (batch=%u sph=%u aabb=%u)", rOn, sOn, aOn);
+
+    // FrustumCullChunk frustumCount > 64 fallback to original
+    {
+        auto fnChunk = (PFN_FrustumChunk)(base + g_res.frustumChunk);
+        alignas(16) uint8_t ch65[2048] = {};
+        const uint16_t no = 2; memcpy(ch65 + 2040, &no, 2);
+        for (int i = 0; i < 2; ++i) {
+            float* sp = (float*)(ch65 + 16 * i); sp[3] = 2.0f;
+            float* ex = (float*)(ch65 + 16 * (i + 60)); ex[0] = ex[1] = ex[2] = 1.0f;
+            uint16_t sl = (uint16_t)i; memcpy(ch65 + 2 * i + 1920, &sl, 2);
+        }
+        // 16B-aligned planes for o_FrustumChunk (SSE mulps) and non-hitting frustums 0..63 so
+        // the original function's 64-entry hitIdx/hitFlag stack buffers do not clobber its GS cookie.
+        alignas(16) float pl65[65 * 32] = {};
+        for (uint32_t f = 0; f < 64; ++f) {
+            for (int k = 0; k < 4; ++k) { pl65[f * 32 + k] = 1.0f; pl65[f * 32 + 4 + k] = 100.0f; }
+        }
+        std::vector<uint8_t> a3_65(65, 0), a4_65(65, 0);
+        std::vector<uint32_t> vOrig(64, 0xA5A5A5A5u), vHook(64, 0xA5A5A5A5u);
+        uint8_t o1[48] = {}, o2[48] = {};
+        void* pv1 = vOrig.data(); void* pv2 = vHook.data();
+        memcpy(o1 + 32, &pv1, 8); memcpy(o2 + 32, &pv2, 8);
+        const float* retO = o_FrustumChunk(o1, pl65, a3_65.data(), a4_65.data(), 65, ch65);
+        const float* retH = fnChunk(o2, pl65, a3_65.data(), a4_65.data(), 65, ch65);
+        check(retO == retH && vOrig == vHook, "FrustumCullChunk frustumCount=65 (>64) falls back cleanly to original");
+    }
 
 #ifdef VERIFY_EQUIVALENCE
     const long long frVer = g_vFrustum.verified.load(), frOk = g_vFrustum.ok.load(), frMm0 = g_vFrustum.mismatches.load();
@@ -890,13 +930,65 @@ static void test_pose_v07(uint8_t* base)
     _mm_setcsr(mxModes[0]);
     check(setBad == 0 && calcBad == 0, "setPoseModelSpace(10) & calculateBoneModelSpace(480 queries) bit-exact vs original");
 
-    // Runtime toggle OFF -> ON check
-    feature_set(F_POSE, false);
-    const float* cOff = fnCalc(poseA, 50);
-    feature_set(F_POSE, true);
-    const float* cOn = fnCalc(poseB, 50);
-    check(((const uint8_t*)cOff - modA.data()) == ((const uint8_t*)cOn - modB.data()),
-          "runtime OFF/ON switch for CalcBone agrees cleanly");
+    // Runtime toggle OFF -> ON check (verify matrix contents, dirty flag clear, and detour bypass/re-entry)
+    {
+        for (int i = 0; i < kN; ++i) flA[i] = 2u;
+        flB = flA; modB = modA;
+#ifdef VERIFY_EQUIVALENCE
+        const long long pc0 = g_vPose.calls.load();
+#endif
+        feature_set(F_POSE, false);
+        const float* cOff = fnCalc(poseA, 50);
+        const float* cRef = o_CalcBone(poseB, 50);
+        const bool offOk = ((const uint8_t*)cOff - modA.data()) == ((const uint8_t*)cRef - modB.data()) &&
+                           memcmp(modA.data(), modB.data(), (size_t)kN * 48) == 0 &&
+                           memcmp(flA.data(), flB.data(), (size_t)kN * 4) == 0
+#ifdef VERIFY_EQUIVALENCE
+                           && g_vPose.calls.load() == pc0
+#endif
+            ;
+        feature_set(F_POSE, true);
+        for (int i = 0; i < kN; ++i) flA[i] = 2u;
+        flB = flA; modB = modA;
+        const float* cOn = fnCalc(poseA, 50);
+        const float* cRef2 = o_CalcBone(poseB, 50);
+        const bool onOk = ((const uint8_t*)cOn - modA.data()) == ((const uint8_t*)cRef2 - modB.data()) &&
+                          memcmp(modA.data(), modB.data(), (size_t)kN * 48) == 0 &&
+                          memcmp(flA.data(), flB.data(), (size_t)kN * 4) == 0
+#ifdef VERIFY_EQUIVALENCE
+                          && g_vPose.calls.load() == pc0 + 1
+#endif
+            ;
+        check(offOk && onOk, "runtime OFF/ON switch for CalcBone matches matrix + flags and toggles detour cleanly");
+    }
+
+    // hk_CalcBone fallback: depth >= 256 chain (260 bones) triggers fallback to o_CalcBone cleanly
+    {
+        const int16_t kDeep = 260;
+        std::vector<int16_t> pDeep(kDeep, -1);
+        for (int16_t i = 1; i < kDeep; ++i) pDeep[i] = i - 1;
+        alignas(16) uint8_t skDeep[0x40] = {};
+        *(const int16_t**)(skDeep + 0x18) = pDeep.data();
+        *(int32_t*)(skDeep + 0x30) = kDeep;
+        alignas(16) std::vector<uint8_t> locD(kDeep * 48), modD1(kDeep * 48, 0), modD2(kDeep * 48, 0);
+        alignas(32) std::vector<uint32_t> flD1(kDeep, 2u), flD2(kDeep, 2u);
+        for (int i = 0; i < kDeep; ++i) {
+            float* lp = (float*)(locD.data() + i * 48);
+            lp[0] = 0.5f; lp[1] = 0.25f; lp[2] = -0.1f; lp[7] = 1.0f; lp[8] = lp[9] = lp[10] = 1.0f;
+        }
+        alignas(16) uint8_t pD1[0x40] = {}, pD2[0x40] = {};
+        *(uint8_t**)pD1 = *(uint8_t**)pD2 = skDeep;
+        *(uint8_t**)(pD1 + 0x08) = *(uint8_t**)(pD2 + 0x08) = locD.data();
+        *(uint8_t**)(pD1 + 0x18) = modD1.data(); *(uint8_t**)(pD2 + 0x18) = modD2.data();
+        *(uint32_t**)(pD1 + 0x28) = flD1.data(); *(uint32_t**)(pD2 + 0x28) = flD2.data();
+        const float* r1 = fnCalc(pD1, 259);
+        const float* r2 = o_CalcBone(pD2, 259);
+        const float* outOob = nullptr;
+        const bool oobFalse = !kern::pose_calc_bone_model_space(pD1, -1, &outOob) && !kern::pose_calc_bone_model_space(pD1, kDeep, &outOob);
+        check(oobFalse && ((const uint8_t*)r1 - modD1.data()) == ((const uint8_t*)r2 - modD2.data()) &&
+              memcmp(modD1.data(), modD2.data(), kDeep * 48) == 0,
+              "CalcBone OOB / deep-chain (260 bones) fallback matches original");
+    }
 
 #ifdef VERIFY_EQUIVALENCE
     const long long pv0 = g_vPose.verified.load(), po0 = g_vPose.ok.load(), pm0 = g_vPose.mismatches.load();
@@ -924,7 +1016,7 @@ static void test_pose_v07(uint8_t* base)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const wchar_t* path = argc > 1 && _stricmp(argv[1], "retail") == 0 ? kRetailExe : kBenchExe;
+    const wchar_t* path = argc > 1 && _stricmp(argv[1], "retail") == 0 ? swiftcast_retail_exe() : swiftcast_bench_exe();
     uint8_t* base = test_map_and_resolve(path, false, g_tlsPad, sizeof(g_tlsPad));
     if (!base) return 2;
 

@@ -3,7 +3,7 @@
 #
 # Usage inside IDA GUI / execute_python:
 #   import ida_gen_sigs
-#   ida_gen_sigs.generate_all(r"D:\FFXIV_Profiling\OptDll")   # regenerates src/sigs/*.h & src/aob_sigs.h from the open DB
+#   ida_gen_sigs.generate_all(r"C:\path\to\Swiftcast")         # regenerates src/sigs/*.h & src/aob_sigs.h from the open DB
 #   ida_gen_sigs.gen_sig_at(0x141DCA8D0)                       # prints a minimal unique IDA sig at cursor/address
 import os
 import ida_ua
@@ -78,7 +78,19 @@ TARGETS = [
 ]
 
 EXTRA_MASK = {
-    'SKIN_LOOP': (2, 23, 35),  # register-allocation differences across builds
+    'DYNBUF_UPLOAD': (15,),       # staging offset (+0x90 Bench vs +0x88 Retail)
+    'SKIN_LOOP':     (2, 23, 35), # register-allocation differences across builds
+}
+
+CONST_SIGS = {
+    'SST2':          ('sst',      [0xF7, 0x119, 0x14D, 0x190]),
+    'Q40':           ('q40',      [0x04, 0x0C, 0x25, 0xA7, 0xC9, 0xD1, 0xF7]),
+    'OCCL':          ('occl',     [0x64, 0x21B]),
+    'PCB_HEAD':      ('pcb',      [0x9C]),
+    'RT_TRI':        ('raytri',   [0xFE]),
+    'FRUSTUM_AABB':  ('frustum',  [0xB6]),
+    'FRUSTUM_CHUNK': ('frustum',  [0x95]),
+    'POSE_CALCBONE': ('pose',     [0x11F]),
 }
 
 
@@ -115,8 +127,8 @@ def ida_insn_mask(ea, mask_displ32=True, mask_internal_rel=True):
             wc = True
         if wc:
             if off == 0:
-                off = max(1, n - 4)
-                end = n
+                off = max(1, min(end, n) - 4)
+            end = min(end, n)
             for k in range(off, end):
                 mask[k] = False
     return raw, mask
@@ -166,8 +178,8 @@ def extract_sig(ea, spec='auto', expect_hits=1, extra_mask=()):
                     bs.extend(r2)
                     ms.extend(m2)
                 break
-        if len(bs) > 160:
-            raise RuntimeError(f'exceeded 160 B without hitting expect_hits={expect_hits} at {ea:#x}')
+        if len(bs) > 1024:
+            raise RuntimeError(f'exceeded 1024 B without hitting expect_hits={expect_hits} at {ea:#x}')
     for mo in extra_mask:
         if mo < len(ms):
             ms[mo] = False
@@ -183,6 +195,29 @@ def gen_sig_at(ea, expect_hits=1, min_len=16):
     return pat
 
 
+def _const_checks(ea, offs):
+    out = []
+    for off in offs:
+        insn = ida_ua.insn_t()
+        n = ida_ua.decode_insn(insn, ea + off)
+        if n <= 0:
+            raise RuntimeError(f'const decode failed at {ea + off:#x}')
+        rip_op = next((op for op in insn.ops if op.type == ida_ua.o_mem), None)
+        if not rip_op:
+            raise RuntimeError(f'no RIP-rel memory operand at {ea + off:#x}')
+        disp = rip_op.offb if rip_op.offb > 0 else max(1, n - 4)
+        tgt = rip_op.addr
+        # Match gen_sigs.py: lea -> 16 bytes, else operand size from IDA dtype
+        mnem = insn.get_canon_mnem()
+        size = 16 if mnem == 'lea' else max(4, ida_ua.get_dtype_size(rip_op.dtype))
+        bb = ida_bytes.get_bytes(tgt, size)
+        seg = ida_segment.getseg(tgt)
+        sec = ida_segment.get_segm_name(seg) if seg else '?'
+        hexs = ''.join(f'\\x{c:02x}' for c in bb)
+        out.append(f'    {{{off:#06x}, {disp}, {n}, {size}, "{hexs}"}}, // {mnem} ({sec})')
+    return out
+
+
 def generate_all(root_dir):
     mod_lines = {m: [] for m in MODULE_ORDER}
     total = 0
@@ -194,6 +229,12 @@ def generate_all(root_dir):
         sym = c_ident(name)
         mod_lines[mod].append(f'// {cmt} | IDA: {fname} @ {ea:#x} ({n} B, expectHits={exp})')
         mod_lines[mod].append(f'static const Sig {sym} = {{"{name}", {exp}, "{pat}"}};')
+        if name in CONST_SIGS:
+            cmod, offs = CONST_SIGS[name]
+            c_lines = _const_checks(ea, offs)
+            mod_lines[cmod].append(f'static const ConstCheck {sym}Consts[] = {{')
+            mod_lines[cmod].extend(c_lines)
+            mod_lines[cmod].append('};')
         mod_lines[mod].append('')
     sigs_dir = os.path.join(root_dir, 'src', 'sigs')
     os.makedirs(sigs_dir, exist_ok=True)
@@ -204,7 +245,13 @@ def generate_all(root_dir):
             f.write('#pragma once\n#include "sig_types.h"\n\nnamespace aobsig {\n\n')
             f.write('\n'.join(mod_lines[mod]))
             f.write('} // namespace aobsig\n')
-    print(f'wrote {len(MODULE_ORDER)} files under {sigs_dir} ({total} total pattern bytes)')
+    aob_sigs_path = os.path.join(root_dir, 'src', 'aob_sigs.h')
+    with open(aob_sigs_path, 'w', newline='\n') as f:
+        f.write('// aob_sigs.h - umbrella header including per-module IDA-style signatures under src/sigs/.\n')
+        f.write('#pragma once\n#include "sigs/sig_types.h"\n')
+        for mod in MODULE_ORDER:
+            f.write(f'#include "sigs/{mod}.h"\n')
+    print(f'wrote {len(MODULE_ORDER)} files under {sigs_dir} and src/aob_sigs.h ({total} total pattern bytes)')
 
 
 if __name__ == '__main__':

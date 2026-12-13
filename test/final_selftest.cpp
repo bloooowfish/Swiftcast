@@ -115,7 +115,7 @@ static void test_raysphere()
            rf.tramp[0] == (void*)o_RaySphere && feat_intact(F_RAYSPHERE), "call rel32 -> switch %p (8-byte aligned destination), OFF = the original %p", T,
            (void*)o_RaySphere);
 #ifndef VERIFY_EQUIVALENCE
-    report(T[0] == 0xFF && T[1] == 0x25 && jmp_dest(T) == (void*)g_rsCode && memcmp(g_rsCode, kern::kRaySphereCode, sizeof(kern::kRaySphereCode)) == 0,
+    report(T[0] == 0xFF && T[1] == 0x25 && jmp_dest(T) == (void*)g_rsCode && memcmp((const void*)g_rsCode, kern::kRaySphereCode, sizeof(kern::kRaySphereCode)) == 0,
            "switch -> code copy %p (%zu bytes, identical to kRaySphereCode)", (void*)g_rsCode, sizeof(kern::kRaySphereCode));
 #else
     report(T[0] == 0xFF && T[1] == 0x25 && jmp_dest(T) == (void*)&rs_verify, "switch -> rs_verify");
@@ -267,6 +267,56 @@ static void test_pose(bool avx2)
         for (int i = 0; i < 50; ++i) { pose_build(A, DISJOINT, 64, 0, 0, 0, 16); hooked(A + kPose, A + kArr); }
     });
 #endif
+    // Runtime OFF -> ON toggle for Local and Model space
+    {
+        const PFN_Pose hookedModel = (PFN_Pose)(B + kHookPoseModel.rva);
+#ifdef VERIFY_EQUIVALENCE
+        const long long pc0 = g_vPose.calls.load();
+#endif
+        report(feature_set(F_POSE, false) == 1 && g_feat[F_POSE].on.load() == 0, "pose runtime OFF: local + model -> trampolines");
+        pose_build(A, DISJOINT, 16, 0, 0, 0, 16);
+        put64(A + kPose + 0x18, A + kDst);
+        memcpy(snap.data(), A, kArena);
+        const uint64_t rl0 = o_Pose(A + kPose, A + kArr);
+        memcpy(after.data(), A, kArena); memcpy(A, snap.data(), kArena);
+        const uint64_t rl1 = hooked(A + kPose, A + kArr);
+        const bool offLocOk = rl0 == rl1 && memcmp(after.data(), A, kArena) == 0;
+
+        pose_build(A, DISJOINT, 16, 0, 0, 0, 16);
+        put64(A + kPose + 0x18, A + kDst);
+        memcpy(snap.data(), A, kArena);
+        const uint64_t rm0 = o_PoseModel(A + kPose, A + kArr);
+        memcpy(after.data(), A, kArena); memcpy(A, snap.data(), kArena);
+        const uint64_t rm1 = hookedModel(A + kPose, A + kArr);
+        const bool offModOk = rm0 == rm1 && memcmp(after.data(), A, kArena) == 0;
+        report(offLocOk && offModOk
+#ifdef VERIFY_EQUIVALENCE
+               && g_vPose.calls.load() == pc0
+#endif
+               , "pose runtime OFF: Local + Model match original, detour not entered");
+
+        report(feature_set(F_POSE, true) == 1 && g_feat[F_POSE].on.load() == 1, "pose runtime ON: local + model -> detours");
+        pose_build(A, DISJOINT, 16, 0, 0, 0, 16);
+        put64(A + kPose + 0x18, A + kDst);
+        memcpy(snap.data(), A, kArena);
+        const uint64_t ol0 = o_Pose(A + kPose, A + kArr);
+        memcpy(after.data(), A, kArena); memcpy(A, snap.data(), kArena);
+        const uint64_t ol1 = hooked(A + kPose, A + kArr);
+        const bool onLocOk = ol0 == ol1 && memcmp(after.data(), A, kArena) == 0;
+
+        pose_build(A, DISJOINT, 16, 0, 0, 0, 16);
+        put64(A + kPose + 0x18, A + kDst);
+        memcpy(snap.data(), A, kArena);
+        const uint64_t om0 = o_PoseModel(A + kPose, A + kArr);
+        memcpy(after.data(), A, kArena); memcpy(A, snap.data(), kArena);
+        const uint64_t om1 = hookedModel(A + kPose, A + kArr);
+        const bool onModOk = om0 == om1 && memcmp(after.data(), A, kArena) == 0;
+        report(onLocOk && onModOk
+#ifdef VERIFY_EQUIVALENCE
+               && g_vPose.calls.load() == pc0 + 2
+#endif
+               , "pose runtime ON: Local + Model match original, detour re-entered");
+    }
     VirtualFree(A, 0, MEM_RELEASE);
 }
 
@@ -362,6 +412,37 @@ static void test_q32(bool avx2)
         for (int i = 0; i < 100; ++i) { uint8_t* P = K + 20000; hooked(nullptr, &P, 10, 3, 3, O); }
     });
 #endif
+    // Runtime OFF -> ON toggle for q32_batch
+    {
+#ifdef VERIFY_EQUIVALENCE
+        const long long qc0 = g_vQ32.calls.load();
+#endif
+        report(feature_set(F_Q32, false) == 1 && *g_feat[F_Q32].slot[0] == g_feat[F_Q32].tramp[0], "q32 runtime OFF: relay -> trampoline");
+        long long qBad = 0;
+        for (int i = 0; i < 500; ++i) {
+            uint8_t* P0 = K + 20000; uint8_t* P1 = K + 20000;
+            alignas(64) __m128 refOut[8], gotOut[8];
+            memset(refOut, 0xA5, sizeof(refOut)); memset(gotOut, 0xA5, sizeof(gotOut));
+            const uint64_t r0 = o_Q32C(nullptr, &P0, 10, 3, 3, refOut);
+            const uint64_t r1 = hooked(nullptr, &P1, 10, 3, 3, gotOut);
+            qBad += (r0 != r1 || P0 != P1 || memcmp(refOut, gotOut, sizeof(refOut)) != 0);
+        }
+        report(qBad == 0
+#ifdef VERIFY_EQUIVALENCE
+               && g_vQ32.calls.load() == qc0
+#endif
+               , "q32 runtime OFF: 500 calls == original, detour not entered");
+        report(feature_set(F_Q32, true) == 1 && *g_feat[F_Q32].slot[0] == g_feat[F_Q32].detour[0], "q32 runtime ON: relay -> detour");
+        uint8_t* P0 = K + 20000; uint8_t* P1 = K + 20000;
+        alignas(64) __m128 refOut[8], gotOut[8];
+        const uint64_t r0 = o_Q32C(nullptr, &P0, 10, 3, 3, refOut);
+        const uint64_t r1 = hooked(nullptr, &P1, 10, 3, 3, gotOut);
+        report(r0 == r1 && P0 == P1 && memcmp(refOut, gotOut, sizeof(refOut)) == 0
+#ifdef VERIFY_EQUIVALENCE
+               && g_vQ32.calls.load() == qc0 + 1
+#endif
+               , "q32 runtime ON: call matches original, detour re-entered");
+    }
     _aligned_free(K);
 }
 
@@ -464,6 +545,22 @@ static void test_occl(bool avx)
     negative("occl snapshot (stale copy)", g_vSnap, 0, [&] { occl(mgr, (__m128*)s1, (__m128*)c1, corners); });
     g_vOCCL.mismatches = 0; g_vOCCL.withinTol = 0;
 #endif
+    // Runtime OFF -> ON toggle for F_OCCLSNAP (verifying occl_snapshot_off() and hk_Prep skipping snapshot while OFF)
+    {
+        fillm(mgr); prep(mgr);
+        report(g_occlCur.p.load() != nullptr, "occl_snapshot ON: snapshot published");
+        report(feature_set(F_OCCLSNAP, false) == 1 && g_occlCur.p.load() == nullptr,
+               "occl_snapshot runtime OFF: occl_snapshot_off() withdrew pointer");
+        fillm(mgr); prep(mgr);
+        report(g_occlCur.p.load() == nullptr, "occl_snapshot runtime OFF: PrepareOcclusion did not publish snapshot");
+        void* rOff0 = o_OCCL(mgr, (__m128*)s0, (__m128*)c0, corners);
+        void* rOff1 = occl(mgr, (__m128*)s1, (__m128*)c1, corners);
+        report(rOff0 == rOff1 && !memcmp(s0, s1, sizeof(s0)) && !memcmp(c0, c1, sizeof(c0)),
+               "occl_snapshot runtime OFF: occl matches live mgr");
+        report(feature_set(F_OCCLSNAP, true) == 1, "occl_snapshot runtime ON: re-enabled");
+        fillm(mgr); prep(mgr);
+        report(g_occlCur.p.load() != nullptr, "occl_snapshot runtime ON: PrepareOcclusion publishes snapshot again");
+    }
     _aligned_free(ref); _aligned_free(raw); _aligned_free(raw2);
 }
 
@@ -746,6 +843,34 @@ static void test_pcb()
     report(g_vWrap.mismatches.load() == 0 && g_vWrap.verified.load() > 0, "verify: wrapper buffer zero check, 0 mismatches");
     negative("pcb wrapper (dirty buffer)", g_vWrap, 1, [&] { for (int i = 0; i < 10; ++i) wrap(g_expect[0], g_expect[1], g_expect[2], g_expect[3]); });
 #endif
+    // Runtime OFF -> ON toggle for F_PCBWRAP (while F_PCBWRAP is OFF, wrap() jumps to o_PcbWrap -> real IntersectImpl, not impl_check)
+    {
+        Tree& T = trees[0];
+        Self s{}; s.node = &T.mem[T.root];
+        float org[4] = {rays[0][0], rays[0][1], rays[0][2], rays[0][3]}, dir[4] = {rays[0][4], rays[0][5], rays[0][6], 0}, best = k_big;
+        Query q{8, 0, org, dir, &best};
+        uint8_t hr[256] = {};
+#ifdef VERIFY_EQUIVALENCE
+        const long long wc0 = g_vWrap.calls.load();
+#endif
+        report(feature_set(F_PCBWRAP, false) == 1 && *g_feat[F_PCBWRAP].slot[0] == g_feat[F_PCBWRAP].tramp[0],
+               "pcb_wrapper runtime OFF: relay -> trampoline");
+        const uint64_t rOff = wrap(&s, nullptr, hr, &q) & 0xFF;
+        report(rOff == refW[0][0].r
+#ifdef VERIFY_EQUIVALENCE
+               && g_vWrap.calls.load() == wc0
+#endif
+               , "pcb_wrapper runtime OFF: returns original wrapper result, detour not entered");
+        report(feature_set(F_PCBWRAP, true) == 1 && *g_feat[F_PCBWRAP].slot[0] == g_feat[F_PCBWRAP].detour[0],
+               "pcb_wrapper runtime ON: relay -> detour");
+        g_chkBad = 0;
+        const uint64_t rOn = wrap(g_expect[0], g_expect[1], g_expect[2], g_expect[3]);
+        report(g_chkBad == 0 && rOn == 0xA5A5A5A55A5A5A5Aull
+#ifdef VERIFY_EQUIVALENCE
+               && g_vWrap.calls.load() == wc0 + 1
+#endif
+               , "pcb_wrapper runtime ON: detour re-entered cleanly");
+    }
     g_pcbImpl = realImpl;
 }
 

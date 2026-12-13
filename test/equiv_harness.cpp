@@ -20,6 +20,7 @@
 #include <random>
 #include <vector>
 #include "../src/kernels.h"
+#include "test_common_min.h"
 
 __declspec(thread) static char g_tlsPad[0x40000];
 
@@ -387,11 +388,11 @@ static void bench(std::mt19937_64& rng, const std::vector<SstIn>& sstSet)
         float nrm[4], t;
         long long rejected = 0;
         for (auto& in : v) rejected += kern::sst_prefilter(in.s, in.d, in.v0, in.v1, in.v2) != 0;
-        const double s0 = best_ns([&] { for (auto& in : v) { if (call_sst(in, nrm, &t) > 0) g_sink++; } }, (long long)v.size());
+        const double s0 = best_ns([&] { for (auto& in : v) { if (call_sst(in, nrm, &t) > 0) g_sink = g_sink + 1; } }, (long long)v.size());
         const double s1 = best_ns([&] {
             for (auto& in : v) {
                 if (kern::sst_prefilter(in.s, in.d, in.v0, in.v1, in.v2) != 0) continue;
-                if (call_sst(in, nrm, &t) > 0) g_sink++;
+                if (call_sst(in, nrm, &t) > 0) g_sink = g_sink + 1;
             }
         }, (long long)v.size());
         say("  SweptSphereTri %-15s original %7.2f   prefilter+orig %7.2f   speedup x%.2f   (rejected %.1f%%)\n", kKinds[kind], s0, s1, s0 / s1,
@@ -401,7 +402,7 @@ static void bench(std::mt19937_64& rng, const std::vector<SstIn>& sstSet)
 
 int wmain(int argc, wchar_t** argv)
 {
-    const wchar_t* exe = argc > 1 ? argv[1] : L"C:\\FFXIV EVERCOLD BENCH\\game\\ffxiv_dx11.exe";
+    const wchar_t* exe = argc > 1 ? argv[1] : swiftcast_bench_exe();
     const wchar_t* report = argc > 2 ? argv[2] : nullptr;
     if (report) _wfopen_s(&g_rep, report, L"w");
     SetThreadAffinityMask(GetCurrentThread(), 1ull << 2);

@@ -2,7 +2,7 @@
 //   1) alloc_lock (AllocatorPool / AllocatorHeap CS scope reduction, ON/OFF interop, 8-thread stress, VERIFY checks)
 //   2) posttick_skip_idle (Notifier.Link/Unlink active list, 5-family + 0xC3 classification, reentrant Link/Unlink,
 //      audit-mismatch auto-fallback to lossless prefetch walk, ON/OFF toggle, VERIFY checks)
-//   3) status_json (16 resolved, alloc_lock, posttick_skip_idle)
+//   3) status_json (21 resolved, alloc_lock, posttick_skip_idle)
 // Argument: bench (default) | retail
 #define SWIFTCAST_SELFTEST
 #include "../src/swiftcast.cpp"
@@ -197,7 +197,14 @@ static void test_alloc_lock(uint8_t* base)
     check(okSetup && g_feat[F_ALLOC].installed && g_feat[F_ALLOC].runtime && g_feat[F_ALLOC].on.load() == 1,
           "alloc_setup(base): 5 hooks installed, runtime=true, on=1");
 
-    // 1) Heap direct 0xFFFF allocation & free + CS unlock verification in perf build
+    // SIZE_MAX wraparound guard in heap_try_direct_alloc
+    {
+        const long long allocs0 = g_tpHeap.allocCalls.load();
+        void* w1 = allocopt::heap_try_direct_alloc((uint8_t*)&g_heap, SIZE_MAX, 16);
+        void* w2 = allocopt::heap_try_direct_alloc((uint8_t*)&g_heap, SIZE_MAX - 8, 16);
+        check(w1 == nullptr && w2 == nullptr && g_tpHeap.allocCalls.load() == allocs0,
+              "heap_try_direct_alloc rejects SIZE_MAX wraparound without calling parent Alloc");
+    }
     g_watchCs = &g_heap.cs;
     g_recordCsCheck = true;
     const long long beforeLive = (long long)g_tpHeap.live.size();
@@ -307,6 +314,175 @@ static void test_alloc_lock(uint8_t* base)
           g_tpPool.allocWhileCsHeld.load(), g_tpPool.freeWhileCsHeld.load());
 #endif
 
+    // 3b) Normal AllocatorPool bin alloc/free (non-reclaim page reuse) + 8-thread Pool + live toggle stress
+    {
+        struct RealPoolEnv {
+            AllocPoolObj pool;
+            TestParent tp;
+            uint64_t binHeads[32][2];
+            uint64_t activeHead[2];
+            ChunkDesc chunks[4];
+            uint8_t* chunkMem[4];
+        };
+        static RealPoolEnv* s_rp = nullptr;
+        auto rp_init_chunk = [](RealPoolEnv* e, uint32_t ci) {
+            uint8_t* mem = (uint8_t*)_aligned_malloc(0x4000, 0x400);
+            memset(mem, 0, 0x4000);
+            e->chunkMem[ci] = mem;
+            e->chunks[ci] = {};
+            e->chunks[ci].cBase = (uint64_t)mem;
+            e->chunks[ci].freePageCount = 15;   // page 0 pinned so normal page empties never reclaim chunk mid-stress
+            uint64_t prevPage = 0;
+            for (int p = 15; p >= 1; --p) {
+                uint8_t* pg = mem + 0x400 * p;
+                *(uint64_t*)(pg + 0x08) = prevPage;
+                prevPage = (uint64_t)pg;
+            }
+            e->chunks[ci].freePages = prevPage;
+            e->chunks[ci].next = e->activeHead[0];
+            e->chunks[ci].prev = (uint64_t)e->activeHead;
+            *(uint64_t*)(e->activeHead[0] + 8) = (uint64_t)&e->chunks[ci];
+            e->activeHead[0] = (uint64_t)&e->chunks[ci];
+            e->pool.totalChunk += 0x4000;
+        };
+        auto rp_alloc = +[](void* a1, size_t sz, size_t al) -> void* {
+            auto* e = s_rp;
+            if (sz == 0) sz = 1;
+            if (sz > 128 || al > 64) return tp_alloc(e->pool.parent, sz, al);
+            EnterCriticalSection(&e->pool.cs);
+            const uint32_t blkSz = 64;
+            const uint32_t binOff = 15;   // (((64 - 1) >> 2) & ~1u) + 1
+            uint64_t* head = (uint64_t*)(uintptr_t)e->binHeads[binOff];
+            if ((uint64_t*)head[0] == head) {
+                uint8_t* pg = nullptr;
+                for (uint32_t ci = 0; ci < 4; ++ci) {
+                    if (e->chunks[ci].cBase && e->chunks[ci].freePages) {
+                        pg = (uint8_t*)(uintptr_t)e->chunks[ci].freePages;
+                        e->chunks[ci].freePages = *(uint64_t*)(pg + 0x08);
+                        e->chunks[ci].freePageCount--;
+                        *(uint32_t*)(pg + 0x10) = blkSz;
+                        *(int*)(pg + 0x14) = 15;
+                        *(int*)(pg + 0x18) = 15;
+                        *(uint32_t*)(pg + 0x1C) = ci;
+                        uint64_t fl = 0;
+                        for (int b = 14; b >= 0; --b) {
+                            uint8_t* blk = pg + 0x40 + b * 64;
+                            *(uint64_t*)blk = fl;
+                            fl = (uint64_t)blk;
+                        }
+                        *(uint64_t*)(pg + 0x20) = fl;
+                        *(uint64_t*)(pg + 0x00) = (uint64_t)head;
+                        *(uint64_t*)(pg + 0x08) = head[1];
+                        *(uint64_t*)head[1] = (uint64_t)pg;
+                        head[1] = (uint64_t)pg;
+                        break;
+                    }
+                }
+                if (!pg) {
+                    LeaveCriticalSection(&e->pool.cs);
+                    return tp_alloc(e->pool.parent, sz, al);
+                }
+            }
+            uint8_t* pg = (uint8_t*)(uintptr_t)head[0];
+            uint8_t* blk = (uint8_t*)(uintptr_t)*(uint64_t*)(pg + 0x20);
+            *(uint64_t*)(pg + 0x20) = *(uint64_t*)blk;
+            const int rem = --(*(int*)(pg + 0x14));
+            e->pool.used += blkSz;
+            if (rem == 0) {
+                uint64_t* v4 = (uint64_t*)pg;
+                *(uint64_t*)(v4[0] + 8) = v4[1];
+                *(uint64_t*)v4[1] = v4[0];
+                v4[0] = v4[1] = (uint64_t)pg;
+            }
+            LeaveCriticalSection(&e->pool.cs);
+            return blk;
+        };
+        auto rp_getsize = +[](void* a1, const void* p) -> size_t {
+            if (!p) return 0;
+            auto* e = s_rp;
+            const uintptr_t pAddr = (uintptr_t)p & ~(uintptr_t)0x3FFu;
+            for (uint32_t ci = 0; ci < 4; ++ci) {
+                const uint8_t* cb = (const uint8_t*)(uintptr_t)e->chunks[ci].cBase;
+                if (cb && (uintptr_t)((const uint8_t*)p - cb) < 0x4000u) return *(const uint32_t*)(pAddr + 0x10);
+            }
+            return tp_getsize(((AllocPoolObj*)a1)->parent, p);
+        };
+        static void* s_rpVt[10] = {nullptr, nullptr, (void*)rp_alloc, (void*)&pool_vt_realloc, (void*)&pool_vt_free, nullptr, nullptr, nullptr, nullptr, (void*)rp_getsize};
+
+        RealPoolEnv rp = {};
+        s_rp = &rp;
+        rp.tp.vt = g_tpVt;
+        rp.pool.vt = s_rpVt;
+        rp.pool.parent = &rp.tp;
+        for (int i = 0; i < 32; ++i) {
+            rp.binHeads[i][0] = rp.binHeads[i][1] = (uint64_t)&rp.binHeads[i][0];
+            *(uint64_t*)((uint8_t*)&rp.pool + 8 + 8 * i) = (uint64_t)&rp.binHeads[i][0];
+        }
+        rp.activeHead[0] = rp.activeHead[1] = (uint64_t)rp.activeHead;
+        rp.pool.chunks = rp.chunks;
+        rp.pool.activeChunks = rp.activeHead;
+        rp.pool.maxChunks = 4;
+        InitializeCriticalSection(&rp.pool.cs);
+        for (uint32_t ci = 0; ci < 4; ++ci) rp_init_chunk(&rp, ci);
+
+        // Allocate all 15 blocks on page 1 (unlinks page from bin), free 1 (re-links page into bin, chunk NOT reclaimed),
+        // then free remaining 14 (page becomes empty, freePageCount=15 < 16 -> chunk NOT reclaimed).
+        void* blks[15] = {};
+        for (int i = 0; i < 15; ++i) blks[i] = rp_alloc(&rp.pool, 64, 16);
+        const uint64_t tcBefore = rp.pool.totalChunk;
+        pool_vt_free(&rp.pool, blks[0]);   // v7 == 0 -> re-links page into binHeads[15]
+        const bool relinked = (uint64_t*)rp.binHeads[15][0] != rp.binHeads[15] && rp.pool.used == 14 * 64 && rp.pool.totalChunk == tcBefore;
+        for (int i = 1; i < 15; ++i) pool_vt_free(&rp.pool, blks[i]);
+        const bool pageEmptied = (uint64_t*)rp.binHeads[15][0] == rp.binHeads[15] && rp.pool.used == 0 && rp.chunks[0].freePageCount == 15 && rp.pool.totalChunk == tcBefore;
+        check(relinked && pageEmptied, "AllocatorPool normal bin free (re-link on v7==0 + page empty without chunk reclaim) ok");
+
+        // 8-thread Pool alloc/realloc/free + live ON/OFF stress (mix of 64B pool blocks and >128B parent blocks)
+        std::atomic<bool> stopPoolTog{false}, badPoolPat{false};
+        std::thread poolToggler([&] {
+            bool st = true;
+            for (int i = 0; !stopPoolTog.load(std::memory_order_relaxed); ++i) {
+                st = !st; feature_set(F_ALLOC, st);
+                if ((i & 7) == 0) Sleep(1);
+            }
+            feature_set(F_ALLOC, true);
+        });
+        std::vector<std::thread> pWorkers;
+        for (int tid = 0; tid < 8; ++tid) {
+            pWorkers.emplace_back([&, tid] {
+                std::mt19937 rng(2000 + tid);
+                std::vector<std::pair<void*, uint8_t>> held;
+                for (int it = 0; it < 300; ++it) {
+                    if (held.size() < 5 && (rng() & 3) != 0) {
+                        const size_t sz = (rng() & 1) ? 64u : (200u + (rng() % 512u));
+                        const uint8_t tag = (uint8_t)((tid * 13 + it) & 0xFF);
+                        void* p = rp_alloc(&rp.pool, sz, 16);
+                        if (p) { memset(p, tag, 32); held.push_back({p, tag}); }
+                    } else if (!held.empty()) {
+                        size_t idx = rng() % held.size();
+                        void* p = held[idx].first; uint8_t tag = held[idx].second;
+                        for (int k = 0; k < 32; ++k) if (((uint8_t*)p)[k] != tag) badPoolPat.store(true);
+                        if ((rng() & 3) == 0) {
+                            void* q = pool_vt_realloc(&rp.pool, p, (rng() & 1) ? 64u : 256u, 16);
+                            if (q) { for (int k = 0; k < 32; ++k) if (((uint8_t*)q)[k] != tag) badPoolPat.store(true); held[idx].first = q; }
+                        } else {
+                            pool_vt_free(&rp.pool, p);
+                            held.erase(held.begin() + idx);
+                        }
+                    }
+                }
+                for (auto& kv : held) pool_vt_free(&rp.pool, kv.first);
+            });
+        }
+        for (auto& w : pWorkers) w.join();
+        stopPoolTog.store(true);
+        poolToggler.join();
+        check(!badPoolPat.load() && rp.pool.used == 0 && rp.tp.live.empty(),
+              "8-thread AllocatorPool + concurrent ON/OFF stress (2400 ops): 0 corruption, pool.used == 0, parent live == 0");
+        for (uint32_t ci = 0; ci < 4; ++ci) if (rp.chunks[ci].cBase) _aligned_free((void*)(uintptr_t)rp.chunks[ci].cBase);
+        DeleteCriticalSection(&rp.pool.cs);
+        s_rp = nullptr;
+    }
+
     // 4) 8-thread concurrency + live toggle stress on AllocatorHeap
     std::atomic<bool> stopToggle{false}, badPattern{false};
     std::thread toggler([&] {
@@ -395,6 +571,7 @@ struct FakeNotifBlock {
 static std::vector<std::pair<int, uint32_t>> g_ptCalls;
 static uint8_t* g_unlinkMe = nullptr;
 static FakeNotifBlock* g_linkMe = nullptr;
+static bool g_toggleOffInWalk = false;
 static PFN_NotifMut g_realHookedLink, g_realHookedUnlink;
 
 __declspec(noinline) static void cb_tex_1(void* p) { g_ptCalls.push_back({1, *(uint32_t*)((uint8_t*)p + 24)}); }
@@ -408,6 +585,7 @@ __declspec(noinline) static void cb_unk_2(void* p)
 {
     uint8_t* nd = (uint8_t*)p;
     g_ptCalls.push_back({2, *(uint32_t*)(nd + 24)});
+    if (g_toggleOffInWalk) { g_toggleOffInWalk = false; feature_set(F_PTSKIP, false); }
     if (g_unlinkMe) { uint8_t* u = g_unlinkMe; g_unlinkMe = nullptr; g_realHookedUnlink(u); }
     if (g_linkMe)   { uint8_t* l = g_linkMe->node(); g_linkMe = nullptr; g_realHookedLink(l); }
 }
@@ -590,6 +768,43 @@ static void test_pt_skip(uint8_t* base)
     check(fullBCalls > expB.size(), "runtime OFF runs full lossless walk (%zu calls > %zu active)", fullBCalls, expB.size());
     check(feature_set(F_PTSKIP, true) == 1 && g_feat[F_PTSKIP].on.load() == 1, "runtime ON: posttick_skip_idle re-enabled");
     g_ptCalls.clear(); run_walk(thA);
+    gotA.clear(); for (auto& c : g_ptCalls) if (c.first == 2) gotA.push_back(c.second);
+    std::sort(gotA.begin(), gotA.end());
+#ifndef VERIFY_EQUIVALENCE
+    check(gotA == expA, "runtime ON: posttick_skip_idle active walk A matches exact set (%zu nodes)", gotA.size());
+#else
+    check(g_vPtSkip.mismatches.load() == 0, "VERIFY runtime ON: posttick_skip_idle audit clean (mismatches=0)");
+#endif
+
+    // Live OFF toggle + Unlink mid-walk: Unlink must still remove from activeA/B so re-enabling ON keeps audit clean
+    {
+        g_toggleOffInWalk = true;
+        g_unlinkMe = nodes[29].node();
+        g_ptCalls.clear(); run_walk(thA);
+        g_toggleOffInWalk = false; g_unlinkMe = nullptr;
+        expA.erase(std::find(expA.begin(), expA.end(), 29u));
+        check(feature_set(F_PTSKIP, true) == 1, "re-enabled posttick_skip_idle after mid-walk OFF + Unlink(29)");
+        g_ptSkipForceAudit = true;
+        g_ptCalls.clear(); run_walk(thA);
+        gotA.clear(); for (auto& c : g_ptCalls) if (c.first == 2) gotA.push_back(c.second);
+        std::sort(gotA.begin(), gotA.end());
+#ifndef VERIFY_EQUIVALENCE
+        check(gotA == expA && g_nt.skipAuditFails.load() == 0, "mid-walk OFF + Unlink(29): node 29 removed, audit passes");
+#else
+        check(g_vPtSkip.mismatches.load() == 0 && g_nt.skipAuditFails.load() == 0, "VERIFY mid-walk OFF + Unlink(29): audit passes");
+#endif
+    }
+
+    // Integrity check on Notifier.Link patch bytes
+    {
+        uint8_t* pAt = g_feat[F_PTSKIP].patchAt[0];
+        const uint8_t saved = *pAt;
+        DWORD oldp = 0; VirtualProtect(pAt, 1, PAGE_EXECUTE_READWRITE, &oldp); *pAt ^= 0x5A;
+        const bool det = !feat_intact(F_PTSKIP) && strcmp(feat_state(F_PTSKIP), "OVERWRITTEN") == 0;
+        *pAt = saved;
+        VirtualProtect(pAt, 1, oldp, &oldp);
+        check(det && feat_intact(F_PTSKIP), "posttick_skip_idle hook integrity detects overwrite -> OVERWRITTEN, restores");
+    }
 
     // Test stealth flag mutation caught by audit -> auto-fallback to lossless + 0 missed callbacks
     nodes[3].fl60 = 0x100010u;   // idle Texture becomes active without Notifier.Link!
@@ -615,7 +830,7 @@ static void test_pt_skip(uint8_t* base)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const wchar_t* path = argc > 1 && _stricmp(argv[1], "retail") == 0 ? kRetailExe : kBenchExe;
+    const wchar_t* path = argc > 1 && _stricmp(argv[1], "retail") == 0 ? swiftcast_retail_exe() : swiftcast_bench_exe();
     uint8_t* base = test_map_and_resolve(path, false, g_tlsPad, sizeof(g_tlsPad));
     if (!base) return 2;
 

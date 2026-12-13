@@ -39,13 +39,16 @@ $tests = @(
     @{ exe = 'aob_selftest';           args = @() },
     @{ exe = 'version_proxy_selftest'; args = @("$out\perf\version.dll") },
     @{ exe = 'version_proxy_selftest'; args = @("$out\verify\version.dll") },
+    @{ exe = 'version_proxy_selftest'; args = @('--dinput8', "$out\perf\dinput8.dll") },
+    @{ exe = 'version_proxy_selftest'; args = @('--dinput8', "$out\verify\dinput8.dll") },
     @{ exe = 'ui_selftest';            args = @() }
 )
 $hash = (Get-Content -LiteralPath "$out\source_hash.txt" -ErrorAction SilentlyContinue)
 $lines = @("offline tests, source_hash $hash, $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", '')
 $failed = 0
 foreach ($t in $tests) {
-    $tag = ($t.args | ForEach-Object { if ($_ -match '\\(perf|verify)\\version\.dll$') { $Matches[1] } else { $_ } }) -join '_'
+    $tag = ($t.args | Where-Object { $_ -ne '--dinput8' } | ForEach-Object { if ($_ -match '\\(perf|verify)\\(version|dinput8)\.dll$') { "$($Matches[2])_$($Matches[1])" } else { $_ } }) -join '_'
+    if ($tag -match '^(version|dinput8)_(perf|verify)$') { $tag = $Matches[2]; if ($Matches[1] -eq 'dinput8') { $tag = "dinput8_$tag" } }
     $name = if ($tag) { "$($t.exe)_$tag" } else { $t.exe }
     $log = Join-Path $logDir "$name.txt"
     $sw = [Diagnostics.Stopwatch]::StartNew()

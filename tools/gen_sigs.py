@@ -5,7 +5,7 @@
 #
 #   python tools/gen_sigs.py --verify   -> read-only check of existing src/sigs/*.h against both exes
 #   python tools/gen_sigs.py            -> Capstone fallback: writes src/sigs/*.h, src/aob_sigs.h, sigs_summary.txt
-import os, sys, re, glob
+import os, sys, re, glob, argparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from aob_lib import *
 
@@ -51,7 +51,7 @@ SIGS = [
     ('occl', 'PREP', 0x14025BA30, 0x140253080, ('auto', 1065), 1, 'PrepareOcclusion entry'),
 
     ('pcb', 'PCB_WRAP', 0x14213A3E0, 0x14207FF00, ('auto',  104), 3, 'MeshPCB intersect wrapper (3 sibling hits; disambiguated via fn_calls -> PCB_HEAD)'),
-    ('pcb', 'PCB_HEAD', 0x1421390F0, 0x14027EC10 if False else 0x14207EC10, ('auto', 283), 1, 'MeshPCB.IntersectImpl entry'),
+    ('pcb', 'PCB_HEAD', 0x1421390F0, 0x14207EC10, ('auto', 283), 1, 'MeshPCB.IntersectImpl entry'),
     ('pcb', 'PCB_DEC',  0x14213920B, 0x14207ED2B, ('min', 36, 56, 1), 1, 'IntersectImpl leaf decode window (memcpy call + loop head + jae exit)'),
 
     ('raysphere', 'RS_CALLER', 0x14213859E, 0x14207E0BE, ('min', 20, 48, 1), 1, 'ColliderMesh.Raycast call IntersectRaySphere site (+0xCE inside fn)'),
@@ -154,10 +154,10 @@ def choose_window(B, R, name, bva, rva_, spec, expHits):
     raise RuntimeError(f'{name}: no unique IDA window found within {max_len} B')
 
 
-def write_sigs():
-    B = Img(BENCH); R = Img(RETAIL)
-    print(f'bench  {BENCH} TimeDateStamp {B.tds:#x} SizeOfImage {B.size:#x}')
-    print(f'retail {RETAIL} TimeDateStamp {R.tds:#x} SizeOfImage {R.size:#x}')
+def write_sigs(bench_path=BENCH, retail_path=RETAIL):
+    B = Img(bench_path); R = Img(retail_path)
+    print(f'bench  {bench_path} TimeDateStamp {B.tds:#x} SizeOfImage {B.size:#x}')
+    print(f'retail {retail_path} TimeDateStamp {R.tds:#x} SizeOfImage {R.size:#x}')
     mod_lines = {m: [] for m in MODULE_ORDER}
     summary = []
     ok_all = True
@@ -248,8 +248,8 @@ def parse_pat(pat):
     return bytes(code), mask
 
 
-def verify_sigs():
-    B = Img(BENCH); R = Img(RETAIL)
+def verify_sigs(bench_path=BENCH, retail_path=RETAIL):
+    B = Img(bench_path); R = Img(retail_path)
     va_map = {name: (bva, rva_) for _, name, bva, rva_, _, _, _ in SIGS}
     sigs_dir = os.path.join(ROOT, 'src', 'sigs')
     text = ''
@@ -260,11 +260,15 @@ def verify_sigs():
     sig_rx = re.compile(r'static\s+const\s+Sig\s+(\w+)\s*=\s*\{\s*"([^"]+)"\s*,\s*(\d+)\s*,\s*((?:"[^"]*"\s*)+)\};', re.S)
     str_rx = re.compile(r'"([^"]*)"')
     ok_all = True
-    seen = 0
+    seen_names = set()
     for m in sig_rx.finditer(text):
         sym, name, expHits, body = m.group(1), m.group(2), int(m.group(3)), m.group(4)
-        pat = ''.join(str_rx.findall(body))
+        pat = ' '.join(str_rx.findall(body))
         code, mask = parse_pat(pat)
+        if name not in va_map:
+            ok_all = False
+            print(f'verify FAIL: unknown sig {name}')
+            continue
         bva, rva_ = va_map[name]
         if expHits == 0:
             ok = match_at(B, B.rva(bva), code, mask) and match_at(R, R.rva(rva_), code, mask)
@@ -274,14 +278,25 @@ def verify_sigs():
             hr = scan_text(R, code, mask, expHits + 2)
             hb_n = len(hb); hr_n = len(hr)
             ok = hb_n == expHits and hr_n == expHits and B.rva(bva) in hb and R.rva(rva_) in hr
-        ok_all &= ok; seen += 1
+        ok_all &= ok; seen_names.add(name)
         print(f'verify {name:18s} len={len(code):3d} wild={mask.count(False):2d} B={hb_n} R={hr_n} exp={expHits} -> {"OK" if ok else "FAIL"}')
+
+    missing_sigs = {n for _, n, *_ in SIGS} - seen_names
+    if missing_sigs:
+        ok_all = False
+        print(f'verify FAIL: missing signatures in src/sigs/*.h: {sorted(missing_sigs)}')
 
     const_rx = re.compile(r'static\s+const\s+ConstCheck\s+(\w+)Consts\[\]\s*=\s*\{(.*?)\};', re.S)
     item_rx = re.compile(r'\{\s*(0x[0-9a-fA-F]+|\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*"([^"]+)"\s*\}')
+    seen_consts = set()
     for m in const_rx.finditer(text):
         sym, body = m.group(1), m.group(2)
-        name = next(n for _, n, *_ in SIGS if c_ident(n) == sym)
+        name = next((n for _, n, *_ in SIGS if c_ident(n) == sym), None)
+        if not name or name not in CONST_SIGS:
+            ok_all = False
+            print(f'verify FAIL: unexpected ConstCheck {sym}Consts')
+            continue
+        seen_consts.add(name)
         bva, rva_ = va_map[name]
         for it in item_rx.finditer(body):
             at = int(it.group(1), 0); disp = int(it.group(2)); end = int(it.group(3)); size = int(it.group(4))
@@ -295,11 +310,31 @@ def verify_sigs():
                 if got != expected:
                     ok_all = False
                     print(f'verify CONST FAIL {name}+{at:#x} ({tag}): got {got.hex()} != {expected.hex()}')
-    print(f'--verify checked {seen} signatures and CONST_SIGS ->', 'OK' if ok_all and seen == len(SIGS) else 'FAILED')
-    return 0 if ok_all and seen == len(SIGS) else 1
+
+    missing_consts = set(CONST_SIGS.keys()) - seen_consts
+    if missing_consts:
+        ok_all = False
+        print(f'verify FAIL: missing ConstCheck tables: {sorted(missing_consts)}')
+
+    aob_sigs_path = os.path.join(ROOT, 'src', 'aob_sigs.h')
+    with open(aob_sigs_path, 'r') as f:
+        aob_sigs_txt = f.read()
+    missing_mods = [mod for mod in MODULE_ORDER if f'#include "sigs/{mod}.h"' not in aob_sigs_txt]
+    if missing_mods:
+        ok_all = False
+        print(f'verify FAIL: src/aob_sigs.h missing includes: {missing_mods}')
+
+    all_ok = ok_all and len(seen_names) == len(SIGS) and seen_consts == set(CONST_SIGS.keys()) and not missing_mods
+    print(f'--verify checked {len(seen_names)} signatures and CONST_SIGS ({len(seen_consts)}/{len(CONST_SIGS)}) ->', 'OK' if all_ok else 'FAILED')
+    return 0 if all_ok else 1
 
 
 if __name__ == '__main__':
-    if '--verify' in sys.argv[1:]:
-        sys.exit(verify_sigs())
-    sys.exit(write_sigs())
+    ap = argparse.ArgumentParser(description='Verify or generate Swiftcast AOB signatures.')
+    ap.add_argument('--verify', action='store_true', help='Verify src/sigs/*.h and src/aob_sigs.h read-only')
+    ap.add_argument('--bench', default=BENCH, help='Path to Bench ffxiv_dx11.exe')
+    ap.add_argument('--retail', default=RETAIL, help='Path to Retail ffxiv_dx11.exe')
+    args = ap.parse_args()
+    if args.verify:
+        sys.exit(verify_sigs(args.bench, args.retail))
+    sys.exit(write_sigs(args.bench, args.retail))

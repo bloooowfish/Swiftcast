@@ -1,6 +1,6 @@
 # aob_lib.py - masked-pattern generation / scanning on read-only mapped copies of the two exes.
-import sys, re
-sys.path.insert(0, '.')
+import os, sys, re
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pe_ro import *
 import capstone
 from capstone import x86
@@ -63,29 +63,34 @@ def primary_of(img, rva):
     f = img.func_at(rva)
     seen = 0
     while f and seen < 16:
-        ui = f[2] if len(f) > 2 else None
-        # read unwind info of this entry
         e = _entry(img, f[0])
+        if not e: return f[0]
         uw = e[2]
+        if not uw or uw + 4 > len(img.mem): return f[0]
         flags = img.mem[uw] >> 3
         if not (flags & 4): return f[0]
         ncodes = img.mem[uw + 2]
         off = uw + 4 + ((ncodes + 1) & ~1) * 2
+        if off + 4 > len(img.mem): return f[0]
         beg = int.from_bytes(img.mem[off:off+4], 'little')
         f = img.func_at(beg); seen += 1
     return f[0] if f else None
 
 def _entry(img, begin):
     if not hasattr(img, '_ents'):
-        d = img.pe.OPTIONAL_HEADER.DATA_DIRECTORY[3]
         img._ents = {}
-        for i in range(d.Size // 12):
-            a, b, u = struct.unpack_from('<III', img.mem, d.VirtualAddress + 12 * i)
-            img._ents[a] = (a, b, u)
-    return img._ents[begin]
+        if len(img.pe.OPTIONAL_HEADER.DATA_DIRECTORY) > 3:
+            d = img.pe.OPTIONAL_HEADER.DATA_DIRECTORY[3]
+            if d.VirtualAddress and d.Size >= 12 and d.VirtualAddress + d.Size <= len(img.mem):
+                for i in range(d.Size // 12):
+                    a, b, u = struct.unpack_from('<III', img.mem, d.VirtualAddress + 12 * i)
+                    img._ents[a] = (a, b, u)
+    return img._ents.get(begin)
 
 def extent(img, start):
     """all pdata ranges whose primary is 'start' -> (lo, hi) hull."""
+    if not img.funcs:
+        return None
     if not hasattr(img, '_prim'):
         _entry(img, img.funcs[0][0])
         img._prim = {}

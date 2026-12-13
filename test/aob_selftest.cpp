@@ -1,7 +1,7 @@
 // aob_selftest.cpp - the AOB resolver of the DLL (aob.h via resolve_image() of swiftcast.cpp) on read-only mappings of
 // both builds, checked against the static analysis table (HANDOFF_Retail_VersionProxy_Prompt.md / IDA_Findings_Phase2.md)
 // and against an independent capstone decode of the derived operands (tools/, pe_ro.py):
-//   12 targets + kNotifierHead, g_pcbImpl, o_RaySphere, the ICM thunk / callbacks, the PCB decode sites, the matrix
+//   21 targets + kNotifierHead, g_pcbImpl, o_RaySphere, the ICM thunk / callbacks, the PCB decode sites, the matrix
 //   stores of PrepareOcclusion, the 4 SST2 constants, 65535.0f and the 21 q32 constants: every one exact.
 // The mappings (LoadLibraryExW DONT_RESOLVE_DLL_REFERENCES) are only read. Fail-safe cases run on a private heap copy
 // of the retail image: a broken signature, a duplicated function (2 hits) and a changed constant must each disable only

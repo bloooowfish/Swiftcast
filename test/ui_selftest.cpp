@@ -198,8 +198,10 @@ static void cycle(int n, bool verbose)
     const size_t dlen = ui::format_diag(diag, ARRAYSIZE(diag));
     check(dlen > 100 && wcsstr(diag, L"sst_prefilter") != nullptr && wcsstr(diag, L"+") != nullptr,
           "cycle %d: format_diag contains feature keys and RVA offsets (%zu chars)", n, dlen);
-    click(ui::H_BTN, ui::B_COPY);
-    check(ui::g_copies.load() >= 0, "cycle %d: click '진단 정보 복사' executed cleanly (copies=%d)", n, ui::g_copies.load());
+    const int copiesBefore = ui::g_copies.load();
+    const bool copyClicked = click(ui::H_BTN, ui::B_COPY);
+    const bool copyOk = (ui::g_copies.load() == copiesBefore + 1) || (wcscmp(ui::g_msg, ui::S().msgCopyFail) == 0);
+    check(copyClicked && copyOk, "cycle %d: click '진단 정보 복사' incremented copies (%d -> %d)", n, copiesBefore, ui::g_copies.load());
     // language switching on TAB_INFO (instant + auto-saved)
     wchar_t langBuf[16] = {};
     check(click(ui::H_LANG, ui::LANG_EN) && !ui::is_ko(), "cycle %d: switch language -> English", n);
@@ -279,7 +281,10 @@ static bool shot(const wchar_t* dir, const wchar_t* name)
                bmp, dir, name);
     STARTUPINFOW si = {sizeof(si)}; PROCESS_INFORMATION pi;
     if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 20000); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        WaitForSingleObject(pi.hProcess, 20000);
+        DWORD ec = 1; GetExitCodeProcess(pi.hProcess, &ec);
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        if (ec != 0 && GetFileAttributesW(bmp) == INVALID_FILE_ATTRIBUTES) return false;
     }
     printf("    screenshot %ls\\%ls.png (%dx%d)\n", dir, name, W, H);
     return true;
@@ -292,9 +297,17 @@ int wmain(int argc, wchar_t** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_log = GetStdHandle(STD_OUTPUT_HANDLE);
-    // status from the resolver on a read-only mapping of the retail exe (nothing written to it)
-    uint8_t* base = test_map_and_resolve(kRetailExe, false, nullptr, 0);
-    if (!base) return 2;
+    bool noGame = false;
+    const wchar_t* shotDirArg = nullptr;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--no-game") == 0) noGame = true;
+        else shotDirArg = argv[i];
+    }
+    // status from the resolver on a read-only mapping of the retail exe unless --no-game is passed
+    if (!noGame) {
+        uint8_t* base = test_map_and_resolve(swiftcast_retail_exe(), false, nullptr, 0);
+        if (!base) return 2;
+    }
     wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
     wchar_t tmpDir[MAX_PATH]; wcscpy_s(tmpDir, tmp);
     size_t tmpLen = wcslen(tmpDir);
@@ -329,7 +342,15 @@ int wmain(int argc, wchar_t** argv)
     g_latBefore = 3; g_latApplied = 2;
     sim_mixed();
     char st[8192]; status_json(st, sizeof(st));
-    check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, "\"resolved\": 21"), "status json: Retail, 21 resolved (%zu bytes)", strlen(st));
+    if (!noGame)
+        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, "\"resolved\": 21"), "status json: Retail, 21 resolved (%zu bytes)", strlen(st));
+    else {
+        check(strstr(st, "\"resolved\": 0") != nullptr, "status json (--no-game): 0 resolved (%zu bytes)", strlen(st));
+        for (int t = 0; t < aob::T_COUNT; ++t) {
+            g_res.ok[t] = true;
+            g_res.rva[t] = 0x10000u + (uint32_t)t * 0x100u;
+        }
+    }
 
     // language auto-detection check: Korean Windows -> Korean, non-Korean Windows -> English
     ui::g_langMode = ui::LANG_AUTO;
@@ -419,6 +440,17 @@ int wmain(int argc, wchar_t** argv)
     key(VK_ESCAPE);
     check(ui::g_win == nullptr && ui::g_hidden.load() != nullptr && ui::g_iconDeleted.load() == 0, "Esc -> status window closed, tray icon kept");
     ui_stop(5000);
+    // Pending next-launch INI preservation check via ui::load_want_from_ini()
+    {
+        sim_mixed();
+        ui::g_want[F_Q40] = 0; ui::g_wantLat = 1;
+        WritePrivateProfileStringW(L"swiftcast", L"q40", L"0", g_cfg.iniPath);
+        WritePrivateProfileStringW(L"swiftcast", L"dxgi_max_latency", L"3", g_cfg.iniPath);
+        ui::g_want[F_Q40] = 1; ui::g_wantLat = 2;
+        ui::load_want_from_ini();
+        check(ui::g_want[F_Q40] == 0 && ui::g_wantLat == 3,
+              "ui::load_want_from_ini() preserves pending next-launch edits from swiftcast.ini");
+    }
     // the game window goes away (non-test mode: watch for the FFXIVGAME window of this process)
     WNDCLASSW wc = {}; wc.lpfnWndProc = fake_proc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FFXIVGAME";
     RegisterClassW(&wc);
@@ -443,11 +475,16 @@ int wmain(int argc, wchar_t** argv)
 
     // screenshots: fixed dark theme — Korean 3 tabs + mixed states + English 3 tabs
     wchar_t dir[MAX_PATH];
-    if (argc > 1) wcscpy_s(dir, argv[1]);
-    else {
+    if (shotDirArg) {
+        wcscpy_s(dir, shotDirArg);
+        CreateDirectoryW(dir, nullptr);
+    } else {
         GetModuleFileNameW(nullptr, dir, MAX_PATH);
         wchar_t* s = wcsrchr(dir, L'\\'); if (s) *s = 0;
-        wcscat_s(dir, L"\\reports\\retail_port");
+        wcscat_s(dir, L"\\reports");
+        CreateDirectoryW(dir, nullptr);
+        wcscat_s(dir, L"\\retail_port");
+        CreateDirectoryW(dir, nullptr);
     }
     printf("\n[screenshots]\n");
     sim_all_on();

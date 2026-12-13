@@ -257,6 +257,7 @@ static void runtime_toggle_selftest(uint8_t* base)
     // occl
     auto pOCCL = (PFN_OCCL)(base + kHookOCCL.rva);
     uint8_t* mgr = (uint8_t*)_aligned_malloc(0x2640 + 64, 64);
+    memset(mgr, 0, 0x2640 + 64);
     alignas(32) float corners[40], scr1[32], clip1[32], scr2[32], clip2[32];
     c0 = g_vOCCL.calls.load(); diff = 0;
     feature_set(F_OCCL, false);
@@ -285,6 +286,15 @@ static void runtime_toggle_selftest(uint8_t* base)
     }
     rt_check(g_vSST.calls.load() == c0 && diff == 0, "sst_prefilter OFF: 100000 calls, detour not entered, == original");
     feature_set(F_SST, true);
+    {
+        const long long sc1 = g_vSST.calls.load();
+        for (int i = 0; i < 100; ++i) {
+            float s[4] = {0, 0, 0, 0.5f}, d[4] = {0, -1, 0, 0}, a[4] = {10, 0, 10, 0}, bv[4] = {11, 0, 10, 0}, c[4] = {10, 0, 11, 0};
+            float n1[4] = {7, 7, 7, 0}, t1 = -1;
+            pSST(s, d, a, bv, c, n1, &t1);
+        }
+        rt_check(g_vSST.calls.load() == sc1 + 100, "sst_prefilter ON: direct pSST calls re-enter detour (100 calls)");
+    }
     // icm: OFF -> original ICM (its SST calls still reach the SST detour)
     c0 = g_vICM.calls.load();
     const long long s0 = g_vSST.calls.load();
@@ -357,6 +367,7 @@ int wmain(int argc, wchar_t** argv)
     _mm_setcsr(mx0);
 
     uint8_t* mgr = (uint8_t*)_aligned_malloc(0x2640 + 64, 64);
+    memset(mgr, 0, 0x2640 + 64);
     alignas(32) float corners[40], scr[32], clip[32];
     for (int i = 0; i < 300000; ++i) {
         csr(i);
@@ -394,6 +405,36 @@ int wmain(int argc, wchar_t** argv)
     icm_selftest(base);   // SST mode 2 (verify detour) stays installed: the original ICM's SST calls are checked as well
     log_kstats("SST", g_vSST, true);
     runtime_toggle_selftest(base);
+
+    // Negative VERIFY_EQUIVALENCE checks for SST (16384), q40 (32768), and occl (65536)
+    {
+        const long long sm0 = g_vSST.mismatches.load();
+        g_finTestCorrupt = 16384;
+        float s[4] = {0, 0, 0, 0.5f}, d[4] = {0, -1, 0, 0}, a[4] = {100, 0, 100, 0}, bv[4] = {101, 0, 100, 0}, c[4] = {100, 0, 101, 0};
+        float n1[4] = {7, 7, 7, 0}, t1 = -1;
+        pSST(s, d, a, bv, c, n1, &t1);
+        g_finTestCorrupt = 0;
+        const bool sstCaught = g_vSST.mismatches.load() > sm0;
+        rt_check(sstCaught, "negative test sst (bit 16384): mismatch detected");
+        g_vSST.mismatches.store(sm0);
+
+        const long long qm0 = g_vQ40.mismatches.load();
+        g_finTestCorrupt = 32768;
+        pQ40(p, (__m128*)q);
+        g_finTestCorrupt = 0;
+        const bool q40Caught = g_vQ40.mismatches.load() > qm0;
+        rt_check(q40Caught, "negative test q40 (bit 32768): mismatch detected");
+        g_vQ40.mismatches.store(qm0);
+
+        const long long om0 = g_vOCCL.mismatches.load();
+        g_finTestCorrupt = 65536;
+        pOCCL(mgr, (__m128*)scr, (__m128*)clip, corners);
+        g_finTestCorrupt = 0;
+        const bool occlCaught = g_vOCCL.mismatches.load() > om0;
+        rt_check(occlCaught, "negative test occl (bit 65536): mismatch detected");
+        g_vOCCL.mismatches.store(om0);
+        g_verifyFail.store(false);
+    }
 
     const long long mm = sstMism + g_vSST.mismatches + g_vQ40.mismatches + g_vOCCL.mismatches + g_nt.orderMismatch + icm_mismatches();
     g_cfg.sst = 2; g_cfg.q40 = g_cfg.occl = 1; g_cfg.posttick = 1; g_cfg.icm = 1;
