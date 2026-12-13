@@ -3,21 +3,30 @@
 namespace ui {
 
 static constexpr LangStrings kLangEn = {
-    // Tray menu & tooltip
+    // Tray menu, tooltip & balloons
     .trayTipFmt             = L"Swiftcast %hs - %d/%d active",
+    .menuStatusFmt          = L"Swiftcast %hs - %d/%d active",
     .menuOpen               = L"Open Settings",
     .menuLogs               = L"Open Logs",
-    .menuHide               = L"Hide Tray Icon (keep optimizations)",
+    .menuHideSub            = L"Hide Tray Icon",
+    .menuHideConfirm        = L"Hide (reappears on next launch)",
+    .balloonFirstRunHkFmt   = L"Optimizations are running. Click the tray icon for settings, or press %s to toggle.",
+    .balloonFirstRunNoHk    = L"Optimizations are running. Click the tray icon for settings.",
+    .balloonHkOnFmt         = L"CPU Optimization on (%s)",
+    .balloonHkOffFmt        = L"CPU Optimization off (%s)",
 
     // Tile labels & tags
     .tilePatternMismatch    = L"Pattern mismatch (skipped)",
     .tileInstallFailed      = L"Install failed (see log)",
     .tileOverwritten        = L"Overwritten by another mod",
-    .tileDisabled           = L"Disabled",
+    .tileOverwrittenByFmt   = L"Overwritten by %s",
+    .tileDisabled           = L"Off at startup",
     .tileNextLaunchOn       = L"Enabled on next launch",
     .tileOn                 = L"On",
     .tileOff                = L"Off (original code)",
     .tileNextLaunchOff      = L"Disabled on next launch",
+    .actSeen                = L"Ran in the last second",
+    .actIdle                = L"Idle in the last second",
 
     // DXGI status
     .dxgiActiveFmt          = L"Active (%d → %d)",
@@ -37,6 +46,10 @@ static constexpr LangStrings kLangEn = {
     .tabDetails             = L"Details",
     .tabInfo                = L"Info",
 
+    // Patch-mismatch banner
+    .bannerMismatchFmt      = L"%d feature(s) unavailable after a game update. Check for a new version.",
+    .btnCheckReleases       = L"Check Releases",
+
     // General tab
     .masterPillAttentionFmt = L"Attention %d",
     .masterPillMismatchFmt  = L"Mismatch %d",
@@ -44,6 +57,7 @@ static constexpr LangStrings kLangEn = {
     .masterPillPartialFmt   = L"Partial %d/%d",
     .masterTitle            = L"CPU Optimization",
     .masterDesc             = L"Reduces CPU bottlenecks to improve frame rate and smoothness.",
+    .masterHotkeyFmt        = L"Global hotkey: %s",
 
     .latTitle               = L"Input Latency",
     .latDefault             = L"Game",
@@ -56,22 +70,17 @@ static constexpr LangStrings kLangEn = {
     .badgeFailed            = L"Failed",
     .badgeMismatch          = L"Mismatch",
     .badgeRestart           = L"Restart",
-    .badgeDisabled          = L"Disabled",
-    .detailHoverHint        = L"Hover an item to view its description. Switches apply immediately.",
-    .grpRender              = L"Rendering & Engine",
-    .grpAnim                = L"Animation & Collision",
+    .badgeDisabled          = L"Off at startup",
+    .detailHoverHint        = L"Hover or focus an item for details. Switches apply immediately.",
+    .grpRender              = L"Rendering",
+    .grpMem                 = L"Memory & Threads",
+    .grpAnim                = L"Character Animation",
+    .grpTerrain             = L"Terrain & Collision",
     .grpCountFmt            = L"%d/%d on",
 
     // Info tab
-    .statusTitle            = L"Status",
     .verVerifyFmt           = L"%hs (Verify)",
-    .optAttMisFmt           = L"%d/%d active, %d attention, %d mismatch",
-    .optAttFmt              = L"%d/%d active, %d attention",
-    .optMisFmt              = L"%d/%d active, %d patch mismatch",
-    .optActiveFmt           = L"%d/%d active",
     .lblVersion             = L"Version",
-    .lblOptimization        = L"Optimization",
-    .lblLatency             = L"Input Latency",
     .lblLanguage            = L"Language",
     .langAuto               = L"Auto",
     .troubleTitle           = L"Troubleshooting",
@@ -87,8 +96,7 @@ static constexpr LangStrings kLangEn = {
     .aboutCopyright         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.",
     .btnGitHub              = L"GitHub",
 
-    // Footer & status messages
-    .btnClose               = L"Close",
+    // Footer status messages
     .msgAutoSaveFail        = L"Auto-save failed - check folder permissions",
     .msgMasterOn            = L"CPU Optimization on (saved)",
     .msgMasterOff           = L"CPU Optimization off (saved)",

@@ -17,7 +17,7 @@ struct Gfx {
     HBITMAP dib;
     HGDIOBJ oldBm;
     int bw, bh;
-    IDWriteTextFormat *title, *h2, *name, *tileName, *body, *sm, *btn;
+    IDWriteTextFormat *title, *h2, *name, *tileName, *body, *bodyWrap, *sm, *btn;
     IDWriteInlineObject* ellipsis;
 };
 static Gfx g_gx;
@@ -34,12 +34,12 @@ static bool family_exists(const wchar_t* fam)
     fc->Release();
     return ex != FALSE;
 }
-static IDWriteTextFormat* fmt(const wchar_t* fam, float size, DWRITE_FONT_WEIGHT w, bool trim)
+static IDWriteTextFormat* fmt(const wchar_t* fam, float size, DWRITE_FONT_WEIGHT w, bool trim, bool wrap = false)
 {
     IDWriteTextFormat* f = nullptr;
     if (FAILED(g_gx.dw->CreateTextFormat(fam, nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"ko-kr", &f)) || !f) return nullptr;
-    f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    f->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     if (trim && g_gx.ellipsis) {
         DWRITE_TRIMMING t = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         f->SetTrimming(&t, g_gx.ellipsis);
@@ -70,10 +70,11 @@ static bool gfx_init()
     g_gx.name     = fmt(ui, 14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
     g_gx.tileName = fmt(ui, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
     g_gx.body     = fmt(ui, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, true);
+    g_gx.bodyWrap = fmt(ui, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, false, true);
     g_gx.sm       = fmt(ui, 11.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
     g_gx.btn      = fmt(ui, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, false);
     if (g_gx.btn) g_gx.btn->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    const bool ok = g_gx.title && g_gx.h2 && g_gx.name && g_gx.tileName && g_gx.body && g_gx.sm && g_gx.btn;
+    const bool ok = g_gx.title && g_gx.h2 && g_gx.name && g_gx.tileName && g_gx.body && g_gx.bodyWrap && g_gx.sm && g_gx.btn;
     if (!ok) gfx_free();
     return ok;
 }
@@ -109,7 +110,7 @@ static void gfx_target_free() { gfx_buf_free(); rel(g_gx.br); rel(g_gx.rt); }
 static void gfx_free()
 {
     gfx_target_free();
-    rel(g_gx.title); rel(g_gx.h2); rel(g_gx.name); rel(g_gx.tileName); rel(g_gx.body); rel(g_gx.sm); rel(g_gx.btn); rel(g_gx.ellipsis);
+    rel(g_gx.title); rel(g_gx.h2); rel(g_gx.name); rel(g_gx.tileName); rel(g_gx.body); rel(g_gx.bodyWrap); rel(g_gx.sm); rel(g_gx.btn); rel(g_gx.ellipsis);
     rel(g_gx.dw); rel(g_gx.d2d);
 }
 static bool gfx_target(HWND)
@@ -153,20 +154,34 @@ static float text_w(IDWriteTextFormat* f, const wchar_t* s)
 {
     IDWriteTextLayout* lay = nullptr;
     float w = 0;
-    if (f && s && SUCCEEDED(g_gx.dw->CreateTextLayout(s, (UINT32)wcslen(s), f, 4096, 64, &lay)) && lay) {
+    if (f && s && g_gx.dw && SUCCEEDED(g_gx.dw->CreateTextLayout(s, (UINT32)wcslen(s), f, 4096, 64, &lay)) && lay) {
         DWRITE_TEXT_METRICS m; if (SUCCEEDED(lay->GetMetrics(&m))) w = m.widthIncludingTrailingWhitespace;
         lay->Release();
     }
     return w;
 }
+static float text_wrap_h(IDWriteTextFormat* f, const wchar_t* s, float maxW)
+{
+    IDWriteTextLayout* lay = nullptr;
+    float h = 18.0f;
+    if (f && s && g_gx.dw && maxW > 8.0f && SUCCEEDED(g_gx.dw->CreateTextLayout(s, (UINT32)wcslen(s), f, maxW, 256.0f, &lay)) && lay) {
+        DWRITE_TEXT_METRICS m; if (SUCCEEDED(lay->GetMetrics(&m))) h = m.height;
+        lay->Release();
+    }
+    return h;
+}
 static D2D1_COLOR_F tone(Tone t) { return t == T_OK ? g_th.ok : t == T_WARN ? g_th.warn : t == T_BAD ? g_th.bad : g_th.text3; }
-static float pill(float x, float y, const wchar_t* s, const D2D1_COLOR_F& c, IDWriteTextFormat* f, bool right, float h = 24.0f)
+static float pill(float x, float y, const wchar_t* s, const D2D1_COLOR_F& c, IDWriteTextFormat* f, bool right, float h = 24.0f,
+                  float fillAlpha = 0.16f, bool border = false, RectF4* outRect = nullptr)
 {
     const float padX = h <= 20.0f ? 8.0f : 10.0f;
     const float w = text_w(f, s) + padX * 2.0f;
     if (right) x -= w;
-    fill_rr({x, y, x + w, y + h}, h / 2, D2D1::ColorF(c.r, c.g, c.b, 0.16f));
+    const RectF4 R = {x, y, x + w, y + h};
+    fill_rr(R, h / 2, D2D1::ColorF(c.r, c.g, c.b, fillAlpha));
+    if (border) stroke_rr(R, h / 2, D2D1::ColorF(c.r, c.g, c.b, 0.55f), 1.0f);
     text(f, s, x + padX, y, x + w - padX + 4.0f, y + h, c);
+    if (outRect) *outRect = R;
     return w;
 }
 static void focus_ring(const RectF4& r, float rad)
@@ -186,6 +201,27 @@ static void toggle(float x, float y, float w, float h, float knob, bool enabled)
 }
 static bool hit_is(int id) { return g_hot == id; }
 
+static void paint_banner(bool compact)
+{
+    if (g_warnCount <= 0 || g_bannerR.r <= g_bannerR.l) return;
+    const RectF4& B = g_bannerR;
+    fill_rr(B, 8, D2D1::ColorF(g_th.warn.r, g_th.warn.g, g_th.warn.b, 0.10f));
+    stroke_rr(B, 8, D2D1::ColorF(g_th.warn.r, g_th.warn.g, g_th.warn.b, 0.42f));
+    fill_rr({B.l + 1.0f, B.t + 6.0f, B.l + 4.5f, B.b - 6.0f}, 2.0f, g_th.warn);
+
+    const RectF4& R = g_btnR[B_RELEASE];
+    const int id = H_BTN * 100 + B_RELEASE;
+    const bool hot = hit_is(id);
+    fill_rr(R, 6, hot ? D2D1::ColorF(g_th.warn.r, g_th.warn.g, g_th.warn.b, 0.24f) : g_th.card);
+    stroke_rr(R, 6, hot ? g_th.warn : D2D1::ColorF(g_th.warn.r, g_th.warn.g, g_th.warn.b, 0.55f));
+    if (g_focus == id) focus_ring(R, 6);
+    text(g_gx.btn, S().btnCheckReleases, R.l, R.t, R.r, R.b, g_th.text);
+
+    wchar_t msg[192];
+    swprintf_s(msg, S().bannerMismatchFmt, g_warnCount);
+    text(compact ? g_gx.sm : g_gx.body, msg, B.l + 14.0f, B.t, R.l - 12.0f, B.b, g_th.text);
+}
+
 static void paint_master()
 {
     const RectF4& R = g_masterR;
@@ -203,7 +239,7 @@ static void paint_master()
     D2D1_COLOR_F pcol = g_th.text2;
     if (ms.bad > 0) { swprintf_s(pbuf, S().masterPillAttentionFmt, ms.bad); pcol = g_th.bad; }
     else if (ms.warn > 0) { swprintf_s(pbuf, S().masterPillMismatchFmt, ms.warn); pcol = g_th.warn; }
-    else if (ms.pending > 0) { wcscpy_s(pbuf, S().masterPillRestart); pcol = g_th.accent; }
+    else if (ms.pending > 0) { wcscpy_s(pbuf, S().masterPillRestart); pcol = g_th.pending; }
     else if (ms.instOn > 0 && ms.instOn < ms.instTotal) {
         swprintf_s(pbuf, S().masterPillPartialFmt, ms.instOn, ms.instTotal);
         pcol = g_th.text2;
@@ -214,8 +250,12 @@ static void paint_master()
         titleRight -= pw + 8.0f;
     }
     text(g_gx.name, S().masterTitle, lx, R.t + 14.0f, titleRight, R.t + 38.0f, enabled ? g_th.text : g_th.text3);
-    text(g_gx.body, S().masterDesc,
-         lx, R.t + 44.0f, rx, R.t + 68.0f, g_th.text2);
+    text(g_gx.body, S().masterDesc, lx, R.t + 42.0f, rx, R.t + 64.0f, g_th.text2);
+    if (g_hk.valid && g_hk.label[0]) {
+        wchar_t hb[80];
+        swprintf_s(hb, S().masterHotkeyFmt, g_hk.label);
+        text(g_gx.sm, hb, lx, R.t + 66.0f, rx, R.b - 6.0f, g_th.text3);
+    }
 }
 
 static void paint_tile(int f)
@@ -224,30 +264,134 @@ static void paint_tile(int f)
     const TileState st = tile_state(f);
     const int id = H_TILE * 100 + f;
     const bool hot = st.enabled && hit_is(id);
+    const ULONGLONG now = GetTickCount64();
+    const bool flashing = (f == g_flashTile && now < g_flashUntil);
+
     fill_rr(R, 6, hot ? (g_press == id ? g_th.card : g_th.cardHover) : g_th.card);
-    stroke_rr(R, 6, g_th.stroke);
+    if (flashing) {
+        const float frac = (float)(g_flashUntil - now) / (float)kFlashMs;
+        const D2D1_COLOR_F fc = st.tone == T_BAD ? g_th.bad : g_th.warn;
+        fill_rr(R, 6, D2D1::ColorF(fc.r, fc.g, fc.b, 0.20f * frac));
+        stroke_rr(R, 6, D2D1::ColorF(fc.r, fc.g, fc.b, 0.40f + 0.60f * frac), 2.0f);
+    } else {
+        stroke_rr(R, 6, g_th.stroke);
+    }
     if (g_focus == id) focus_ring(R, 6);
+
     const float lx = R.l + 12.0f, rx = R.r - 12.0f;
     const float tw = 34.0f, th = 18.0f;
     toggle(rx - tw, R.t + (R.b - R.t - th) * 0.5f, tw, th, st.enabled ? g_knob[f] : 0.0f, st.enabled);
+
     const wchar_t* badge = nullptr;
     D2D1_COLOR_F bcol = g_th.text3;
     if (st.tone == T_BAD) {
         badge = g_feat[f].installed ? S().badgeOverwritten : S().badgeFailed;
         bcol = g_th.bad;
     } else if (st.tone == T_WARN) { badge = S().badgeMismatch; bcol = g_th.warn; }
-    else if (*st.tag) { badge = S().badgeRestart; bcol = g_th.accent; }
+    else if (*st.tag) { badge = S().badgeRestart; bcol = g_th.pending; }
     else if (!g_feat[f].installed) { badge = S().badgeDisabled; bcol = g_th.text3; }
+
     float nameRight = rx - tw - 10.0f;
     if (badge) {
         const float pw = pill(rx - tw - 8.0f, R.t + (R.b - R.t - 20.0f) * 0.5f, badge, bcol, g_gx.sm, true, 20.0f);
         nameRight -= pw + 6.0f;
     }
-    text(g_gx.tileName, feat_text(f).name, lx, R.t, nameRight, R.b, st.enabled ? g_th.text : g_th.text3);
+
+    float nameLeft = lx;
+    if (g_act[f] >= 0) {
+        circle(lx + 3.0f, (R.t + R.b) * 0.5f, 3.0f, g_act[f] > 0 ? g_th.ok : g_th.text3);
+        nameLeft = lx + 12.0f;
+    }
+    text(g_gx.tileName, feat_text(f).name, nameLeft, R.t, nameRight, R.b, st.enabled ? g_th.text : g_th.text3);
+}
+
+static int active_tooltip_tile()
+{
+    if (g_tab != TAB_DETAIL) return -1;
+    if (g_hot >= H_TILE * 100 && g_hot < H_TILE * 100 + F_COUNT) return g_hot - H_TILE * 100;
+    if (g_focusVisible && g_focus >= H_TILE * 100 && g_focus < H_TILE * 100 + F_COUNT) return g_focus - H_TILE * 100;
+    return -1;
+}
+
+static void paint_tooltip(int f)
+{
+    const RectF4& T = g_tileR[f];
+    const TileState st = tile_state(f);
+    const FeatText& ft = feat_text(f);
+
+    wchar_t stateBuf[128];
+    if (st.tone == T_BAD && g_feat[f].installed) {
+        wchar_t mod[64] = {};
+        if (feat_overwriter(f, mod, ARRAYSIZE(mod)) && mod[0])
+            swprintf_s(stateBuf, S().tileOverwrittenByFmt, mod);
+        else
+            wcscpy_s(stateBuf, S().tileOverwritten);
+    } else if (*st.tag) {
+        wcscpy_s(stateBuf, st.tag);
+    } else {
+        wcscpy_s(stateBuf, st.label);
+    }
+    const D2D1_COLOR_F scol = st.tone == T_BAD ? g_th.bad : st.tone == T_WARN ? g_th.warn
+                            : *st.tag ? g_th.pending : st.tone == T_OK ? g_th.ok : g_th.text3;
+
+    const bool showAct = (g_act[f] >= 0);
+    const wchar_t* actTxt = showAct ? (g_act[f] > 0 ? S().actSeen : S().actIdle) : L"";
+    const float padX = 12.0f, padY = 10.0f;
+    const float popW = 352.0f;
+    const float innerW = popW - padX * 2.0f;
+
+    const float stateW = text_w(g_gx.sm, stateBuf);
+    const float actW = showAct ? (12.0f + text_w(g_gx.sm, actTxt)) : 0.0f;
+    const bool actSameRow = showAct && (stateW + 14.0f + actW <= innerW);
+    const float descH = text_wrap_h(g_gx.bodyWrap, ft.desc, innerW);
+
+    const float rowNameH = 18.0f;
+    const float rowStateH = 16.0f;
+    const float rowActExtra = (showAct && !actSameRow) ? 18.0f : 0.0f;
+    const float popH = padY + rowNameH + 3.0f + rowStateH + rowActExtra + 6.0f + descH + padY;
+
+    const float margin = 12.0f, gap = 6.0f;
+    float px = T.l;
+    if (px + popW > g_curW - margin) px = g_curW - margin - popW;
+    if (px < margin) px = margin;
+    float py = T.b + gap;
+    if (py + popH > g_curH - margin) py = T.t - gap - popH;
+    if (py < margin) py = margin;
+    if (py + popH > g_curH - margin) py = g_curH - margin - popH;
+
+    const RectF4 P = {px, py, px + popW, py + popH};
+    g_tooltipTile = f;
+    g_tooltipR = P;
+
+    // soft shadow + elevated popover surface
+    fill_rr({P.l - 2.0f, P.t + 2.0f, P.r + 2.0f, P.b + 5.0f}, 10.0f, D2D1::ColorF(0, 0, 0, 0.34f));
+    fill_rr({P.l - 1.0f, P.t + 1.0f, P.r + 1.0f, P.b + 2.5f}, 9.0f, D2D1::ColorF(0, 0, 0, 0.24f));
+    fill_rr(P, 8.0f, rgb(0x242424));
+    stroke_rr(P, 8.0f, rgb(0x4E4E4E));
+
+    float y = P.t + padY;
+    text(g_gx.tileName, ft.name, P.l + padX, y, P.r - padX, y + rowNameH, g_th.text);
+    y += rowNameH + 3.0f;
+    text(g_gx.sm, stateBuf, P.l + padX, y, P.r - padX, y + rowStateH, scol);
+    if (showAct) {
+        const D2D1_COLOR_F acol = g_act[f] > 0 ? g_th.ok : g_th.text3;
+        if (actSameRow) {
+            const float ax = P.l + padX + stateW + 14.0f;
+            circle(ax + 3.0f, y + rowStateH * 0.5f, 3.0f, acol);
+            text(g_gx.sm, actTxt, ax + 10.0f, y, P.r - padX, y + rowStateH, acol);
+        } else {
+            y += rowStateH + 2.0f;
+            circle(P.l + padX + 3.0f, y + rowStateH * 0.5f, 3.0f, acol);
+            text(g_gx.sm, actTxt, P.l + padX + 10.0f, y, P.r - padX, y + rowStateH, acol);
+        }
+    }
+    y += rowStateH + 6.0f;
+    text(g_gx.bodyWrap, ft.desc, P.l + padX, y, P.r - padX, P.b - padY + 2.0f, g_th.text2);
 }
 
 static void paint(HWND h, HDC dstDC)
 {
+    if (warn_count() != g_warnCount) layout();
     RECT rc; GetClientRect(h, &rc);
     const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
     if (!gfx_buf_ensure(h, cw, ch)) { g_paintErrors.fetch_add(1); return; }
@@ -288,10 +432,22 @@ static void paint(HWND h, HDC dstDC)
              A.l, A.t, A.r, A.b, lt > 0 ? g_th.text : g_th.text3);
         pillRight = A.l - 10.0f;
     }
-    if (bad) { swprintf_s(b, S().pillAttentionFmt, bad); pill(pillRight, 22.0f, b, g_th.bad, g_gx.h2, true, 24.0f); }
-    else if (skipped) { swprintf_s(b, S().pillMismatchFmt, skipped); pill(pillRight, 22.0f, b, g_th.warn, g_gx.h2, true, 24.0f); }
-    else if (on > 0) { swprintf_s(b, S().pillActiveFmt, on, inst); pill(pillRight, 22.0f, b, g_th.ok, g_gx.h2, true, 24.0f); }
-    else { pill(pillRight, 22.0f, S().pillAllOff, g_th.text3, g_gx.h2, true, 24.0f); }
+    g_pillClickable = (bad > 0 || skipped > 0);
+    const bool pillHot = g_pillClickable && hit_is(H_PILL * 100);
+    const float pillAlpha = pillHot ? 0.28f : 0.16f;
+    if (bad) {
+        swprintf_s(b, S().pillAttentionFmt, bad);
+        pill(pillRight, 22.0f, b, g_th.bad, g_gx.h2, true, 24.0f, pillAlpha, pillHot, &g_pillR);
+    } else if (skipped) {
+        swprintf_s(b, S().pillMismatchFmt, skipped);
+        pill(pillRight, 22.0f, b, g_th.warn, g_gx.h2, true, 24.0f, pillAlpha, pillHot, &g_pillR);
+    } else if (on > 0) {
+        swprintf_s(b, S().pillActiveFmt, on, inst);
+        pill(pillRight, 22.0f, b, g_th.ok, g_gx.h2, true, 24.0f, 0.16f, false, &g_pillR);
+    } else {
+        pill(pillRight, 22.0f, S().pillAllOff, g_th.text3, g_gx.h2, true, 24.0f, 0.16f, false, &g_pillR);
+    }
+    if (g_pillClickable && g_focus == H_PILL * 100) focus_ring(g_pillR, 12.0f);
 
     // tab bar
     fill_rr(g_tabBar, 8, g_th.tabBg);
@@ -301,7 +457,7 @@ static void paint(HWND h, HDC dstDC)
         S().tabDetails,
         S().tabInfo,
     };
-    const float uPad = g_curW > 600.0f ? 44.0f : 32.0f;
+    const float uPad = 44.0f;
     for (int i = 0; i < TAB_COUNT; ++i) {
         const RectF4& T = g_tabR[i];
         const int id = H_TAB * 100 + i;
@@ -320,8 +476,12 @@ static void paint(HWND h, HDC dstDC)
         tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 
+    g_tooltipTile = -1;
+    g_tooltipR = {};
+
     // tab content
     if (g_tab == TAB_BASIC) {
+        paint_banner(false);
         paint_master();
 
         const RectF4& D = g_dxCard;
@@ -329,11 +489,11 @@ static void paint(HWND h, HDC dstDC)
         stroke_rr(D, 8, g_th.stroke);
         const float lx = D.l + 16.0f;
         const wchar_t* latTitle = S().latTitle;
-        text(g_gx.name, latTitle, lx, D.t + 14.0f, lx + 110.0f, D.t + 38.0f, g_th.text);
+        const float latTitleW = text_w(g_gx.name, latTitle);
+        text(g_gx.name, latTitle, lx, D.t + 14.0f, lx + latTitleW + 8.0f, D.t + 38.0f, g_th.text);
         Tone tn; dxgi_status(b, ARRAYSIZE(b), &tn);
-        const float px = lx + text_w(g_gx.name, latTitle) + 8.0f;
-        pill(px, D.t + 15.0f, b, tone(tn), g_gx.sm, false, 22.0f);
-        const bool latPending = g_wantLat != g_cfg.maxLatency;   // spelled out once, in the accent hint line below
+        pill(lx + latTitleW + 10.0f, D.t + 15.0f, b, tone(tn), g_gx.sm, false, 22.0f);
+        const bool latPending = g_wantLat != g_cfg.maxLatency;
 
         for (int k = 0; k < g_segN; ++k) {
             const RectF4& S_ = g_segR[k];
@@ -347,87 +507,37 @@ static void paint(HWND h, HDC dstDC)
             if (g_focus == H_SEG * 100 + k) focus_ring(bx, 5);
             text(g_gx.btn, sl, bx.l, bx.t, bx.r, bx.b, sel ? g_th.onAccent : g_th.text);
         }
-        text(g_gx.body, S().latDesc,
-             lx, D.t + 46.0f, D.r - 16.0f, D.t + 66.0f, g_th.text2);
+        text(g_gx.body, S().latDesc, lx, D.t + 46.0f, D.r - 16.0f, D.t + 66.0f, g_th.text2);
         text(g_gx.sm,
              latPending ? S().latHintPending : S().latHintRec,
-             lx, D.t + 68.0f, D.r - 16.0f, D.b - 8.0f, latPending ? g_th.accent : g_th.text3);
+             lx, D.t + 68.0f, D.r - 16.0f, D.b - 8.0f, latPending ? g_th.pending : g_th.text3);
     } else if (g_tab == TAB_DETAIL) {
-        // group headers (kFeat[].uiCol): name left, "n/m on" right, over each column
-        for (int c = 0; c < 2; ++c) {
-            if (!g_colCount[c]) continue;
-            const RectF4& T0 = g_tileR[g_colFeat[c][0]];
+        paint_banner(true);
+
+        // 4 group headers (kFeat[].uiGroup): name left, "n/m on" right
+        const wchar_t* const kGrpName[GRP_COUNT] = {
+            S().grpRender, S().grpMem, S().grpAnim, S().grpTerrain,
+        };
+        for (int g = 0; g < GRP_COUNT; ++g) {
+            if (!g_grpCount[g]) continue;
+            const RectF4& H = g_grpHdrR[g];
             int con = 0;
-            for (int r = 0; r < g_colCount[c]; ++r) {
-                const int f = g_colFeat[c][r];
+            for (int r = 0; r < g_grpCount[g]; ++r) {
+                const int f = g_grpFeat[g][r];
                 con += g_feat[f].installed && g_feat[f].on.load();
             }
-            wchar_t cnt[32]; swprintf_s(cnt, S().grpCountFmt, con, g_colCount[c]);
-            const float cy0 = kDetailTop - 26.0f, cy1 = kDetailTop - 4.0f;
+            wchar_t cnt[32]; swprintf_s(cnt, S().grpCountFmt, con, g_grpCount[g]);
             const float cntW = text_w(g_gx.sm, cnt);
-            text(g_gx.h2, c == 0 ? S().grpRender : S().grpAnim, T0.l + 4.0f, cy0, T0.r - cntW - 16.0f, cy1, g_th.text2);
-            text(g_gx.sm, cnt, T0.r - 4.0f - cntW, cy0, T0.r, cy1, g_th.text3);
+            text(g_gx.h2, kGrpName[g], H.l + 4.0f, H.t, H.r - cntW - 14.0f, H.b, g_th.text2);
+            text(g_gx.sm, cnt, H.r - 4.0f - cntW, H.t, H.r, H.b, g_th.text3);
         }
         for (int c = 0; c < 2; ++c)
             for (int row = 0; row < g_colCount[c]; ++row) paint_tile(g_colFeat[c][row]);
 
-        // 2-line description area: line 1 = name + state, line 2 = description
-        const float hy = kDetailTop + g_detailRows * 36.0f + 4.0f;
-        int active = -1;
-        if (g_hot >= H_TILE * 100 && g_hot < H_TILE * 100 + F_COUNT) active = g_hot - H_TILE * 100;
-        else if (g_focus >= H_TILE * 100 && g_focus < H_TILE * 100 + F_COUNT) active = g_focus - H_TILE * 100;
-        if (active >= 0) {
-            const TileState st = tile_state(active);
-            const FeatText& ft = feat_text(active);
-            const float nameW = text_w(g_gx.tileName, ft.name);
-            text(g_gx.tileName, ft.name, kPad + 2.0f, hy, g_curW - kPad, hy + 20.0f, g_th.text);
-            const wchar_t* stateTxt = *st.tag ? st.tag : st.label;
-            const D2D1_COLOR_F scol = st.tone == T_BAD ? g_th.bad : st.tone == T_WARN ? g_th.warn : *st.tag ? g_th.accent
-                                    : st.tone == T_OK ? g_th.ok : g_th.text3;
-            text(g_gx.body, stateTxt, kPad + 2.0f + nameW + 10.0f, hy, g_curW - kPad, hy + 20.0f, scol);
-            text(g_gx.body, ft.desc, kPad + 2.0f, hy + 21.0f, g_curW - kPad, hy + 41.0f, g_th.text2);
-        } else {
-            text(g_gx.body, S().detailHoverHint, kPad + 2.0f, hy, g_curW - kPad, hy + 20.0f, g_th.text3);
-        }
+        // single hint line at bottom of Details (full details appear in the hover/focus tooltip popover)
+        text(g_gx.sm, S().detailHoverHint, kPad + 2.0f, g_detailHintY, g_curW - kPad, g_detailHintY + 20.0f, g_th.text3);
     } else {
-        // TAB_INFO: 3-row status card + language card + troubleshooting card (3 buttons)
-        const RectF4& I = g_infoCard;
-        fill_rr(I, 8, g_th.card);
-        stroke_rr(I, 8, g_th.stroke);
-        const float lx = I.l + 16.0f, vx = I.l + 132.0f, rx = I.r - 16.0f;
-        text(g_gx.name, S().statusTitle, lx, I.t + 12.0f, rx, I.t + 34.0f, g_th.text);
-
-        wchar_t v0[48], v1[96], v2[96], v3[64];
-#ifdef VERIFY_EQUIVALENCE
-        swprintf_s(v0, S().verVerifyFmt, SWIFTCAST_VERSION);
-#else
-        swprintf_s(v0, L"%hs", SWIFTCAST_VERSION);
-#endif
-        swprintf_s(v1, L"%s  (%hs)", v0, SOURCE_HASH);
-        if (bad && skipped) swprintf_s(v2, S().optAttMisFmt, on, inst, bad, skipped);
-        else if (bad) swprintf_s(v2, S().optAttFmt, on, inst, bad);
-        else if (skipped) swprintf_s(v2, S().optMisFmt, on, inst, skipped);
-        else swprintf_s(v2, S().optActiveFmt, on, inst);
-        Tone dtn; dxgi_status(v3, ARRAYSIZE(v3), &dtn);
-
-        const wchar_t* const labels[3] = {
-            S().lblVersion,
-            S().lblOptimization,
-            S().lblLatency,
-        };
-        const wchar_t* const vals[3] = {v1, v2, v3};
-        const D2D1_COLOR_F vcols[3] = {
-            g_th.text,
-            bad ? g_th.bad : (skipped ? g_th.warn : (on > 0 ? g_th.ok : g_th.text2)),
-            dtn == T_OK ? g_th.ok : g_th.text2,
-        };
-        for (int i = 0; i < 3; ++i) {
-            const float y = I.t + 40.0f + i * 26.0f;
-            text(g_gx.body, labels[i], lx, y, vx - 8.0f, y + 24.0f, g_th.text3);
-            text(g_gx.body, vals[i], vx, y, rx, y + 24.0f, vcols[i]);
-        }
-
-        // language card
+        // TAB_INFO: language card + troubleshooting card (3 buttons) + about card (with version + build hash)
         const RectF4& Lc = g_langCard;
         fill_rr(Lc, 8, g_th.card);
         stroke_rr(Lc, 8, g_th.stroke);
@@ -448,9 +558,8 @@ static void paint(HWND h, HDC dstDC)
         const RectF4& A = g_actionCard;
         fill_rr(A, 8, g_th.card);
         stroke_rr(A, 8, g_th.stroke);
-        text(g_gx.name, S().troubleTitle, A.l + 16.0f, A.t + 10.0f, A.r - 16.0f, A.t + 32.0f, g_th.text);
-        text(g_gx.body, S().troubleDesc,
-             A.l + 16.0f, A.t + 31.0f, A.r - 16.0f, A.t + 50.0f, g_th.text2);
+        text(g_gx.name, S().troubleTitle, A.l + 16.0f, A.t + 12.0f, A.r - 16.0f, A.t + 34.0f, g_th.text);
+        text(g_gx.body, S().troubleDesc, A.l + 16.0f, A.t + 33.0f, A.r - 16.0f, A.t + 52.0f, g_th.text2);
         const int ab[3] = {B_LOG, B_COPY, B_RESET};
         const bool armed = g_resetArmUntil != 0;
         const wchar_t* const at[3] = {
@@ -469,7 +578,7 @@ static void paint(HWND h, HDC dstDC)
             text(g_gx.btn, at[i], B.l, B.t, B.r, B.b, warnBtn ? g_th.bad : g_th.text);
         }
 
-        // about card: non-affiliation notice + trademark / copyright lines + GitHub button
+        // about card: version + source hash + non-affiliation notice + trademark / copyright + GitHub button
         const RectF4& Ab = g_aboutCard;
         fill_rr(Ab, 8, g_th.card);
         stroke_rr(Ab, 8, g_th.stroke);
@@ -482,25 +591,31 @@ static void paint(HWND h, HDC dstDC)
             if (g_focus == id) focus_ring(W, 6);
             text(g_gx.btn, S().btnGitHub, W.l, W.t, W.r, W.b, g_th.text);
         }
-        text(g_gx.body, S().aboutDisclaimer, Ab.l + 16.0f, Ab.t + 42.0f, Ab.r - 16.0f, Ab.t + 60.0f, g_th.text2);
-        text(g_gx.sm, S().aboutTrademark, Ab.l + 16.0f, Ab.t + 62.0f, Ab.r - 16.0f, Ab.t + 78.0f, g_th.text3);
-        text(g_gx.sm, S().aboutCopyright, Ab.l + 16.0f, Ab.t + 79.0f, Ab.r - 16.0f, Ab.t + 95.0f, g_th.text3);
+        wchar_t v0[48], v1[96];
+#ifdef VERIFY_EQUIVALENCE
+        swprintf_s(v0, S().verVerifyFmt, SWIFTCAST_VERSION);
+#else
+        swprintf_s(v0, L"%hs", SWIFTCAST_VERSION);
+#endif
+        swprintf_s(v1, L"%s  (%hs)", v0, SOURCE_HASH);
+        const float lblW = text_w(g_gx.body, S().lblVersion);
+        text(g_gx.body, S().lblVersion, Ab.l + 16.0f, Ab.t + 40.0f, Ab.l + 16.0f + lblW + 8.0f, Ab.t + 60.0f, g_th.text3);
+        text(g_gx.body, v1, Ab.l + 16.0f + lblW + 14.0f, Ab.t + 40.0f, Ab.r - 16.0f, Ab.t + 60.0f, g_th.text);
+
+        text(g_gx.body, S().aboutDisclaimer, Ab.l + 16.0f, Ab.t + 66.0f, Ab.r - 16.0f, Ab.t + 84.0f, g_th.text2);
+        text(g_gx.sm, S().aboutTrademark, Ab.l + 16.0f, Ab.t + 88.0f, Ab.r - 16.0f, Ab.t + 104.0f, g_th.text3);
+        text(g_gx.sm, S().aboutCopyright, Ab.l + 16.0f, Ab.t + 105.0f, Ab.r - 16.0f, Ab.t + 121.0f, g_th.text3);
 
         text(g_gx.sm, S().infoTrayHint,
-             kPad + 2.0f, g_aboutCard.b + 6.0f, g_curW - kPad, g_aboutCard.b + 24.0f, g_th.text3);
+             kPad + 2.0f, g_aboutCard.b + 10.0f, g_curW - kPad, g_aboutCard.b + 28.0f, g_th.text3);
     }
 
-    // footer (auto-save status left, Close button right)
-    if (g_msg[0]) text(g_gx.body, g_msg, kPad, g_btnR[B_CLOSE].t, g_btnR[B_CLOSE].l - 12.0f, g_btnR[B_CLOSE].b, g_th.text2);
-    {
-        const RectF4& B = g_btnR[B_CLOSE];
-        const int id = H_BTN * 100 + B_CLOSE;
-        const bool hot = hit_is(id);
-        fill_rr(B, 6, hot ? g_th.cardHover : g_th.card);
-        stroke_rr(B, 6, g_th.stroke);
-        if (g_focus == id) focus_ring(B, 6);
-        text(g_gx.btn, S().btnClose, B.l, B.t, B.r, B.b, g_th.text);
-    }
+    // footer (auto-save status message only; Esc and title bar X close the window)
+    if (g_msg[0]) text(g_gx.body, g_msg, kPad, g_curH - 34.0f, g_curW - kPad, g_curH - 12.0f, g_th.text2);
+
+    // floating tooltip popover drawn last so it overlays tiles cleanly
+    const int tipTile = active_tooltip_tile();
+    if (tipTile >= 0) paint_tooltip(tipTile);
 
     const HRESULT hr = rt->EndDraw();
     if (SUCCEEDED(hr)) { BitBlt(dstDC, 0, 0, cw, ch, g_gx.memDC, 0, 0, SRCCOPY); g_paints.fetch_add(1); }

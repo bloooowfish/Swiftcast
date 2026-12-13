@@ -3,21 +3,30 @@
 namespace ui {
 
 static constexpr LangStrings kLangKo = {
-    // 트레이 메뉴 및 툴팁
+    // 트레이 메뉴, 툴팁 및 알림
     .trayTipFmt             = L"Swiftcast %hs - 최적화 %d/%d 켜짐",
+    .menuStatusFmt          = L"Swiftcast %hs - %d/%d 켜짐",
     .menuOpen               = L"설정 열기",
     .menuLogs               = L"로그 폴더 열기",
-    .menuHide               = L"트레이 아이콘 숨기기 (최적화는 유지)",
+    .menuHideSub            = L"트레이 아이콘 숨기기",
+    .menuHideConfirm        = L"숨기기 (다음 실행 시 다시 표시)",
+    .balloonFirstRunHkFmt   = L"최적화가 실행 중입니다. 트레이 아이콘을 클릭해 설정을 열거나 %s로 전환할 수 있습니다.",
+    .balloonFirstRunNoHk    = L"최적화가 실행 중입니다. 트레이 아이콘을 클릭해 설정을 열 수 있습니다.",
+    .balloonHkOnFmt         = L"CPU 최적화 켜짐 (%s)",
+    .balloonHkOffFmt        = L"CPU 최적화 꺼짐 (%s)",
 
     // 타일 상태 라벨 및 태그
     .tilePatternMismatch    = L"패턴 불일치 (건너뜀)",
     .tileInstallFailed      = L"설치 실패 (로그 참조)",
     .tileOverwritten        = L"다른 모드가 덮어씀",
-    .tileDisabled           = L"비활성 상태",
+    .tileOverwrittenByFmt   = L"다른 모드가 덮어씀 (%s)",
+    .tileDisabled           = L"시작 시 꺼짐",
     .tileNextLaunchOn       = L"다음 실행부터 켜짐",
     .tileOn                 = L"켜짐",
     .tileOff                = L"꺼짐 (원본 코드)",
     .tileNextLaunchOff      = L"다음 실행부터 꺼짐",
+    .actSeen                = L"최근 1초 동안 실행됨",
+    .actIdle                = L"최근 1초 동안 호출 없음",
 
     // DXGI 상태
     .dxgiActiveFmt          = L"적용됨 (%d → %d)",
@@ -37,6 +46,10 @@ static constexpr LangStrings kLangKo = {
     .tabDetails             = L"세부 항목",
     .tabInfo                = L"정보",
 
+    // 패치 불일치 배너
+    .bannerMismatchFmt      = L"게임 업데이트로 기능 %d개를 사용할 수 없습니다. 새 버전을 확인하세요.",
+    .btnCheckReleases       = L"새 버전 확인",
+
     // 기본 탭
     .masterPillAttentionFmt = L"주의 %d",
     .masterPillMismatchFmt  = L"패치 확인 %d",
@@ -44,6 +57,7 @@ static constexpr LangStrings kLangKo = {
     .masterPillPartialFmt   = L"일부 적용 %d/%d",
     .masterTitle            = L"CPU 최적화",
     .masterDesc             = L"프레임 저하를 유발하는 CPU 연산 병목을 줄여 성능을 높입니다.",
+    .masterHotkeyFmt        = L"전역 단축키: %s",
 
     .latTitle               = L"입력 반응 속도",
     .latDefault             = L"게임 기본",
@@ -56,22 +70,17 @@ static constexpr LangStrings kLangKo = {
     .badgeFailed            = L"설치 실패",
     .badgeMismatch          = L"패치 미일치",
     .badgeRestart           = L"재시작 적용",
-    .badgeDisabled          = L"비활성",
-    .detailHoverHint        = L"항목에 마우스를 올리면 설명이 표시됩니다. 스위치는 즉시 적용됩니다.",
-    .grpRender              = L"렌더링 및 엔진",
-    .grpAnim                = L"애니메이션 및 충돌",
+    .badgeDisabled          = L"시작 시 꺼짐",
+    .detailHoverHint        = L"항목에 마우스를 올리거나 포커스를 옮기면 설명이 표시됩니다. 스위치는 즉시 적용됩니다.",
+    .grpRender              = L"화면 그리기",
+    .grpMem                 = L"메모리 및 스레드",
+    .grpAnim                = L"캐릭터 애니메이션",
+    .grpTerrain             = L"지형 및 충돌",
     .grpCountFmt            = L"%d/%d 켜짐",
 
     // 정보 탭
-    .statusTitle            = L"상태",
     .verVerifyFmt           = L"%hs (검증용)",
-    .optAttMisFmt           = L"%d/%d 켜짐, 주의 %d, 미인식 %d",
-    .optAttFmt              = L"%d/%d 켜짐, 주의 %d건",
-    .optMisFmt              = L"%d/%d 켜짐, 패치 미지원 %d개",
-    .optActiveFmt           = L"%d/%d 켜짐",
     .lblVersion             = L"버전",
-    .lblOptimization        = L"최적화",
-    .lblLatency             = L"입력 반응 속도",
     .lblLanguage            = L"언어",
     .langAuto               = L"자동",
     .troubleTitle           = L"문제 해결",
@@ -87,8 +96,7 @@ static constexpr LangStrings kLangKo = {
     .aboutCopyright         = L"FINAL FANTASY XIV © SQUARE ENIX CO., LTD. All Rights Reserved.",
     .btnGitHub              = L"GitHub",
 
-    // 하단 푸터 및 안내 메시지
-    .btnClose               = L"닫기",
+    // 하단 푸터 안내 메시지
     .msgAutoSaveFail        = L"자동 저장 실패 - 폴더 권한을 확인하세요",
     .msgMasterOn            = L"CPU 최적화를 켰습니다 (저장됨)",
     .msgMasterOff           = L"CPU 최적화를 껐습니다 (저장됨)",

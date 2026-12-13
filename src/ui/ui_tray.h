@@ -3,7 +3,7 @@
 // * Its own low-priority thread with its own hidden window and message loop; nothing of the game is touched: no
 //   Present / ResizeBuffers / WndProc hook, no overlay.
 // * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
-//   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed
+//   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed-size
 //   dark Windows 11 settings style with 3 tabs ("기본 / General", "세부 항목 / Details", "정보 / Info"), Korean/English
 //   language selection (auto = Korean on Korean Windows, English otherwise), and immediate auto-save to swiftcast.ini.
 // * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the
@@ -39,26 +39,6 @@ static BOOL adjust_rect(RECT* rc, DWORD style, UINT dpi)
     return AdjustWindowRectEx(rc, style, FALSE, 0);
 }
 
-static void resize_to_tab(HWND h)
-{
-    if (!h) return;
-    RECT wr; GetWindowRect(h, &wr);
-    POINT c = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
-    int cw, ch; fit(g_dpi, c, &cw, &ch);
-    RECT rc = {0, 0, cw, ch};
-    adjust_rect(&rc, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), g_dpi);
-    const int nw = rc.right - rc.left, nh = rc.bottom - rc.top;
-    MONITORINFO mi = {sizeof(mi)};
-    GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi);
-    int nx = wr.left, ny = wr.top;
-    if (nx + nw > mi.rcWork.right) nx = mi.rcWork.right - nw;
-    if (ny + nh > mi.rcWork.bottom) ny = mi.rcWork.bottom - nh;
-    if (nx < mi.rcWork.left) nx = mi.rcWork.left;
-    if (ny < mi.rcWork.top) ny = mi.rcWork.top;
-    gfx_buf_free();
-    SetWindowPos(h, nullptr, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
 static void switch_tab(HWND h, int t)
 {
     if (t < 0 || t >= TAB_COUNT || g_tab == t) return;
@@ -69,10 +49,44 @@ static void switch_tab(HWND h, int t)
     const int k = g_focus >= 0 ? g_focus / 100 : -1;
     if (k == H_MASTER || k == H_SEG || k == H_TILE || k == H_LANG ||
         (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET ||
-                        g_focus % 100 == B_WEB)))
+                        g_focus % 100 == B_WEB || g_focus % 100 == B_RELEASE)))
         g_focus = H_TAB * 100 + t;
     g_resetArmUntil = 0;
-    resize_to_tab(h);
+    if (h) InvalidateRect(h, nullptr, FALSE);
+}
+
+// Shared master toggle used by General card, tray menu item, and global hotkey.
+static bool toggle_master(const char* src, bool* newOn = nullptr)
+{
+    const MasterState ms = master_state();
+    if (ms.enabledCount == 0) return false;
+    const bool target = !ms.toggleOn;
+    int changed = 0;
+    for (int f = 0; f < F_COUNT; ++f) {
+        if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+            g_want[f] = target ? 1 : 0;
+            feature_set(f, target);
+            ++changed;
+        }
+    }
+    if (g_win) anim_start(g_win);
+    logf("ui: %s -> %s (%d features)", src, target ? "ON" : "OFF", changed);
+    auto_save(target ? S().msgMasterOn : S().msgMasterOff);
+    icon_tip_update();
+    if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+    if (newOn) *newOn = target;
+    return true;
+}
+
+static bool trigger_hotkey()
+{
+    bool on = false;
+    if (!toggle_master("hotkey", &on)) return false;
+    wchar_t body[128];
+    const wchar_t* hkLbl = g_hk.label[0] ? g_hk.label : L"Ctrl+Shift+F12";
+    swprintf_s(body, on ? S().balloonHkOnFmt : S().balloonHkOffFmt, hkLbl);
+    icon_balloon(L"Swiftcast", body);   // suppressed in g_test
+    return true;
 }
 
 static void activate(HWND h, int id)
@@ -82,21 +96,20 @@ static void activate(HWND h, int id)
     if (!(kind == H_BTN && idx == B_RESET)) g_resetArmUntil = 0;   // any other action disarms Reset Defaults
     if (kind == H_TAB) {
         switch_tab(h, idx);
-    } else if (kind == H_MASTER) {
-        const MasterState ms = master_state();
-        if (ms.enabledCount == 0) return;
-        const bool target = !ms.toggleOn;
-        int changed = 0;
-        for (int f = 0; f < F_COUNT; ++f) {
-            if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
-                g_want[f] = target ? 1 : 0;
-                feature_set(f, target);
-                ++changed;
-            }
+    } else if (kind == H_PILL) {
+        if (!g_pillClickable) return;
+        const int prob = first_problem_tile();
+        if (g_tab != TAB_DETAIL) switch_tab(h, TAB_DETAIL);
+        if (prob >= 0) {
+            g_focus = H_TILE * 100 + prob;
+            g_focusVisible = true;
+            g_flashTile = prob;
+            g_flashUntil = GetTickCount64() + kFlashMs;
+            anim_start(h);
         }
-        anim_start(h);
-        logf("ui: master toggle -> %s (%d features)", target ? "ON" : "OFF", changed);
-        auto_save(target ? S().msgMasterOn : S().msgMasterOff);
+    } else if (kind == H_MASTER) {
+        toggle_master("master toggle");
+        return;
     } else if (kind == H_TILE) {
         const int f = idx;
         if (!tile_state(f).enabled) return;
@@ -123,7 +136,7 @@ static void activate(HWND h, int id)
         }
     } else if (kind == H_BTN) {
         if (idx == B_LOG) {
-            if (p_ShellExecuteW && !g_test) p_ShellExecuteW(nullptr, L"open", g_cfg.logDir, nullptr, nullptr, SW_SHOWNORMAL);
+            open_logs();
         } else if (idx == B_COPY) {
             if (copy_diag()) set_msg(S().msgCopied);
             else set_msg(S().msgCopyFail);
@@ -149,8 +162,9 @@ static void activate(HWND h, int id)
             auto_save(S().msgReset);
         } else if (idx == B_WEB) {
             if (p_ShellExecuteW && !g_test) p_ShellExecuteW(nullptr, L"open", kProjectUrl, nullptr, nullptr, SW_SHOWNORMAL);
-        } else if (idx == B_CLOSE) { DestroyWindow(h); return; }
-        else if (idx == B_ALL) {
+        } else if (idx == B_RELEASE) {
+            if (p_ShellExecuteW && !g_test) p_ShellExecuteW(nullptr, L"open", kReleasesUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (idx == B_ALL) {
             int lt = 0, lo = 0; batch_counts(&lt, &lo);
             if (lt == 0) return;
             const bool target = (lo == 0);
@@ -176,8 +190,11 @@ static int focus_list(int* out)
 {
     detail_layout_init();
     int n = 0;
+    if (g_pillClickable) out[n++] = H_PILL * 100;
     if (g_tab == TAB_DETAIL) out[n++] = H_BTN * 100 + B_ALL;
     for (int i = 0; i < TAB_COUNT; ++i) out[n++] = H_TAB * 100 + i;
+    if ((g_tab == TAB_BASIC || g_tab == TAB_DETAIL) && g_warnCount > 0)
+        out[n++] = H_BTN * 100 + B_RELEASE;
     if (g_tab == TAB_BASIC) {
         out[n++] = H_MASTER * 100;
         for (int k = 0; k < g_segN; ++k) out[n++] = H_SEG * 100 + k;
@@ -191,12 +208,12 @@ static int focus_list(int* out)
         out[n++] = H_BTN * 100 + B_RESET;
         out[n++] = H_BTN * 100 + B_WEB;
     }
-    out[n++] = H_BTN * 100 + B_CLOSE;
     return n;
 }
 static void focus_move(HWND h, int d)
 {
     int L[F_COUNT + 16]; const int n = focus_list(L);
+    if (!n) return;
     int i = 0; while (i < n && L[i] != g_focus) ++i;
     i = i >= n ? (d > 0 ? 0 : n - 1) : (i + d + n) % n;
     g_focus = L[i]; g_focusVisible = true;
@@ -232,6 +249,9 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_ERASEBKGND: return 1;
     case WM_SIZE:
         gfx_buf_free();
+        return 0;
+    case WM_EXITSIZEMOVE:
+        save_win_pos(h);
         return 0;
     case WM_DPICHANGED: {
         g_dpi = HIWORD(w);
@@ -296,14 +316,24 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         break;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_TIMER:
-        if (w == TIMER_REFRESH) { icon_tip_update(); ui_expire(); if (anim_step()) anim_start(h); InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (w == TIMER_REFRESH) {
+            activity_poll();
+            if (warn_count() != g_warnCount) layout();
+            icon_tip_update();
+            ui_expire();
+            if (anim_step()) anim_start(h);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         if (w == TIMER_ANIM) { if (!anim_step()) KillTimer(h, TIMER_ANIM); InvalidateRect(h, nullptr, FALSE); return 0; }
         break;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_DESTROY:
+        save_win_pos(h);
         KillTimer(h, TIMER_REFRESH); KillTimer(h, TIMER_ANIM);
         gfx_target_free();
         g_win = nullptr; g_hot = g_press = g_focus = -1;
+        g_flashTile = -1; g_flashUntil = 0; g_tooltipTile = -1; g_tooltipR = {};
         return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -317,22 +347,42 @@ static void open_window()
     theme_load();
     if (!g_test) {
         load_lang();
+        load_hotkey();
         load_want_from_ini();
     } else {
         for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
         g_wantLat = g_cfg.maxLatency;
     }
     g_dirty = false; g_msg[0] = 0; g_resetArmUntil = 0; g_tab = TAB_BASIC;
+    g_flashTile = -1; g_flashUntil = 0; g_tooltipTile = -1; g_tooltipR = {};
+    for (int f = 0; f < F_COUNT; ++f) g_act[f] = -1;
+    activity_poll();
     layout();
     for (int f = 0; f < F_COUNT; ++f) g_knob[f] = tile_state(f).on ? 1.0f : 0.0f;
     g_masterKnob = master_state().toggleOn ? 1.0f : 0.0f;
-    POINT cur; GetCursorPos(&cur);
+
+    int posX = CW_USEDEFAULT, posY = CW_USEDEFAULT;
+    const bool hasPos = load_win_pos(&posX, &posY);
+    POINT refPt;
+    if (hasPos) { refPt.x = posX; refPt.y = posY; }
+    else GetCursorPos(&refPt);
     g_dpi = window_dpi(nullptr);
-    int cw, ch; fit(g_dpi, cur, &cw, &ch);
+    int cw, ch; fit(g_dpi, refPt, &cw, &ch);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT rc = {0, 0, cw, ch};
     adjust_rect(&rc, style, g_dpi);
-    g_win = CreateWindowExW(0, L"SwiftcastStatus", L"Swiftcast", style, CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
+    int winW = rc.right - rc.left, winH = rc.bottom - rc.top;
+    if (hasPos) {
+        HMONITOR mon = MonitorFromPoint(refPt, MONITOR_DEFAULTTONULL);
+        MONITORINFO mi = {sizeof(mi)};
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            if (posX + winW > mi.rcWork.right) posX = mi.rcWork.right - winW;
+            if (posY + winH > mi.rcWork.bottom) posY = mi.rcWork.bottom - winH;
+            if (posX < mi.rcWork.left) posX = mi.rcWork.left;
+            if (posY < mi.rcWork.top) posY = mi.rcWork.top;
+        }
+    }
+    g_win = CreateWindowExW(0, L"SwiftcastStatus", L"Swiftcast", style, posX, posY, winW, winH,
                             nullptr, nullptr, (HINSTANCE)g_self, nullptr);
     if (!g_win) return;
     const UINT d = window_dpi(g_win);
@@ -373,18 +423,30 @@ static void menu(HWND h)
 {
     HMENU m = CreatePopupMenu();
     if (!m) return;
+    wchar_t st[128]; menu_status_text(st, ARRAYSIZE(st));
+    AppendMenuW(m, MF_STRING | MF_GRAYED | MF_DISABLED, IDM_STATUS, st);
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    const MasterState ms = master_state();
+    UINT mFlags = MF_STRING | (ms.toggleOn ? MF_CHECKED : MF_UNCHECKED);
+    if (ms.enabledCount == 0) mFlags |= MF_GRAYED | MF_DISABLED;
+    AppendMenuW(m, mFlags, IDM_MASTER, S().masterTitle);
     AppendMenuW(m, MF_STRING, IDM_OPEN, S().menuOpen);
     AppendMenuW(m, MF_STRING, IDM_LOGDIR, S().menuLogs);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_HIDE, S().menuHide);
+    HMENU sub = CreatePopupMenu();
+    if (sub) {
+        AppendMenuW(sub, MF_STRING, IDM_HIDE, S().menuHideConfirm);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, S().menuHideSub);
+    }
     SetMenuDefaultItem(m, IDM_OPEN, FALSE);
     POINT pt; GetCursorPos(&pt);
     SetForegroundWindow(h);
     const UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, nullptr);
     PostMessageW(h, WM_NULL, 0, 0);
     DestroyMenu(m);
-    if (cmd == IDM_OPEN) open_window();
-    else if (cmd == IDM_LOGDIR) { if (p_ShellExecuteW) p_ShellExecuteW(nullptr, L"open", g_cfg.logDir, nullptr, nullptr, SW_SHOWNORMAL); }
+    if (cmd == IDM_MASTER) toggle_master("tray menu");
+    else if (cmd == IDM_OPEN) open_window();
+    else if (cmd == IDM_LOGDIR) open_logs();
     else if (cmd == IDM_HIDE) { logf("ui: hidden by the user (optimizations stay as they are)"); shutdown(h); }
 }
 
@@ -397,6 +459,9 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         case NIN_SELECT: case NIN_KEYSELECT: case WM_LBUTTONUP: open_window(); return 0;
         case WM_CONTEXTMENU: case WM_RBUTTONUP: menu(h); return 0;
         }
+        return 0;
+    case WM_HOTKEY:
+        if (w == HOTKEY_MASTER) { trigger_hotkey(); return 0; }
         return 0;
     case WM_UI_OPEN: open_window(); return 0;
     case WM_UI_QUIT: case WM_CLOSE: shutdown(h); return 0;
@@ -413,6 +478,7 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == TIMER_TEST_TIMEOUT) { shutdown(h); return 0; }
         break;
     case WM_DESTROY:
+        if (g_hkRegistered) { UnregisterHotKey(h, HOTKEY_MASTER); g_hkRegistered = false; }
         KillTimer(h, TIMER_WATCH); KillTimer(h, TIMER_TEST_TIMEOUT);
         PostQuitMessage(0);
         return 0;
@@ -453,7 +519,15 @@ static DWORD WINAPI thread_main(void*)
         dwm = LoadLibraryW(p);
         p_DwmSetWindowAttribute = dwm ? (PFN_DwmSetWindowAttribute)GetProcAddress(dwm, "DwmSetWindowAttribute") : nullptr;
     }
-    if (!g_test) load_lang();
+    if (!g_test) {
+        load_lang();
+        load_hotkey();
+        load_want_from_ini();
+    } else {
+        for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
+        g_wantLat = g_cfg.maxLatency;
+        if (!g_hk.valid && !g_hk.disabled) parse_hotkey(L"ctrl+shift+f12", &g_hk);
+    }
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     auto load_app_icon = [](int px) -> HICON {
         HMODULE mod = g_self ? (HMODULE)g_self : GetModuleHandleW(nullptr);
@@ -477,7 +551,19 @@ static DWORD WINAPI thread_main(void*)
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, L"SwiftcastTray", L"Swiftcast", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, (HINSTANCE)g_self, nullptr);
     g_hidden.store(h);
     if (h) {
-        if (!icon_add(h)) logf("ui: tray icon could not be added (shell32 %p)", (void*)g_shell32);
+        if (!g_test && g_hk.valid && g_hk.vk) {
+            g_hkRegistered = RegisterHotKey(h, HOTKEY_MASTER, g_hk.mods | MOD_NOREPEAT, g_hk.vk) != FALSE;
+            if (g_hkRegistered) logf("ui: hotkey %ls registered", g_hk.label);
+            else logf("ui: hotkey %ls could not be registered (%lu)", g_hk.label, GetLastError());
+        }
+        if (icon_add(h)) {
+            if (g_cfg.firstRun && !g_test) {
+                wchar_t body[256];
+                if (g_hk.valid && g_hk.label[0]) swprintf_s(body, S().balloonFirstRunHkFmt, g_hk.label);
+                else wcscpy_s(body, S().balloonFirstRunNoHk);
+                icon_balloon(L"Swiftcast", body);
+            }
+        } else logf("ui: tray icon could not be added (shell32 %p)", (void*)g_shell32);
         SetTimer(h, TIMER_WATCH, 250, nullptr);
         if (g_test) SetTimer(h, TIMER_TEST_TIMEOUT, g_testTimeoutMs, nullptr);
         logf("ui: tray thread %lu running", GetCurrentThreadId());

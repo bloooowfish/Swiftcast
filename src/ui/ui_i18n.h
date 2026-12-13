@@ -38,18 +38,27 @@ static_assert(sizeof(FeatTextTable) == sizeof(FeatText) * F_COUNT && alignof(Fea
 
 struct LangStrings {
     const wchar_t* trayTipFmt;
+    const wchar_t* menuStatusFmt;
     const wchar_t* menuOpen;
     const wchar_t* menuLogs;
-    const wchar_t* menuHide;
+    const wchar_t* menuHideSub;
+    const wchar_t* menuHideConfirm;
+    const wchar_t* balloonFirstRunHkFmt;
+    const wchar_t* balloonFirstRunNoHk;
+    const wchar_t* balloonHkOnFmt;
+    const wchar_t* balloonHkOffFmt;
 
     const wchar_t* tilePatternMismatch;
     const wchar_t* tileInstallFailed;
     const wchar_t* tileOverwritten;
+    const wchar_t* tileOverwrittenByFmt;
     const wchar_t* tileDisabled;
     const wchar_t* tileNextLaunchOn;
     const wchar_t* tileOn;
     const wchar_t* tileOff;
     const wchar_t* tileNextLaunchOff;
+    const wchar_t* actSeen;
+    const wchar_t* actIdle;
 
     const wchar_t* dxgiActiveFmt;
     const wchar_t* dxgiPending;
@@ -66,12 +75,16 @@ struct LangStrings {
     const wchar_t* tabDetails;
     const wchar_t* tabInfo;
 
+    const wchar_t* bannerMismatchFmt;
+    const wchar_t* btnCheckReleases;
+
     const wchar_t* masterPillAttentionFmt;
     const wchar_t* masterPillMismatchFmt;
     const wchar_t* masterPillRestart;
     const wchar_t* masterPillPartialFmt;
     const wchar_t* masterTitle;
     const wchar_t* masterDesc;
+    const wchar_t* masterHotkeyFmt;
 
     const wchar_t* latTitle;
     const wchar_t* latDefault;
@@ -86,18 +99,13 @@ struct LangStrings {
     const wchar_t* badgeDisabled;
     const wchar_t* detailHoverHint;
     const wchar_t* grpRender;
+    const wchar_t* grpMem;
     const wchar_t* grpAnim;
+    const wchar_t* grpTerrain;
     const wchar_t* grpCountFmt;
 
-    const wchar_t* statusTitle;
     const wchar_t* verVerifyFmt;
-    const wchar_t* optAttMisFmt;
-    const wchar_t* optAttFmt;
-    const wchar_t* optMisFmt;
-    const wchar_t* optActiveFmt;
     const wchar_t* lblVersion;
-    const wchar_t* lblOptimization;
-    const wchar_t* lblLatency;
     const wchar_t* lblLanguage;
     const wchar_t* langAuto;
     const wchar_t* troubleTitle;
@@ -113,7 +121,6 @@ struct LangStrings {
     const wchar_t* aboutCopyright;
     const wchar_t* btnGitHub;
 
-    const wchar_t* btnClose;
     const wchar_t* msgAutoSaveFail;
     const wchar_t* msgMasterOn;
     const wchar_t* msgMasterOff;
@@ -135,21 +142,23 @@ struct LangStrings {
 
 constexpr bool lang_complete(const LangStrings& l)
 {
-    const bool uiOk = l.trayTipFmt && l.menuOpen && l.menuLogs && l.menuHide
-        && l.tilePatternMismatch && l.tileInstallFailed && l.tileOverwritten && l.tileDisabled
-        && l.tileNextLaunchOn && l.tileOn && l.tileOff && l.tileNextLaunchOff
+    const bool uiOk = l.trayTipFmt && l.menuStatusFmt && l.menuOpen && l.menuLogs && l.menuHideSub && l.menuHideConfirm
+        && l.balloonFirstRunHkFmt && l.balloonFirstRunNoHk && l.balloonHkOnFmt && l.balloonHkOffFmt
+        && l.tilePatternMismatch && l.tileInstallFailed && l.tileOverwritten && l.tileOverwrittenByFmt && l.tileDisabled
+        && l.tileNextLaunchOn && l.tileOn && l.tileOff && l.tileNextLaunchOff && l.actSeen && l.actIdle
         && l.dxgiActiveFmt && l.dxgiPending && l.dxgiDefault
         && l.btnTurnAllOff && l.btnTurnAllOn && l.pillAttentionFmt && l.pillMismatchFmt && l.pillActiveFmt && l.pillAllOff
         && l.tabGeneral && l.tabDetails && l.tabInfo
-        && l.masterPillAttentionFmt && l.masterPillMismatchFmt && l.masterPillRestart && l.masterPillPartialFmt && l.masterTitle && l.masterDesc
+        && l.bannerMismatchFmt && l.btnCheckReleases
+        && l.masterPillAttentionFmt && l.masterPillMismatchFmt && l.masterPillRestart && l.masterPillPartialFmt
+        && l.masterTitle && l.masterDesc && l.masterHotkeyFmt
         && l.latTitle && l.latDefault && l.latDesc && l.latHintPending && l.latHintRec
         && l.badgeOverwritten && l.badgeFailed && l.badgeMismatch && l.badgeRestart && l.badgeDisabled && l.detailHoverHint
-        && l.grpRender && l.grpAnim && l.grpCountFmt
-        && l.statusTitle && l.verVerifyFmt && l.optAttMisFmt && l.optAttFmt && l.optMisFmt && l.optActiveFmt
-        && l.lblVersion && l.lblOptimization && l.lblLatency && l.lblLanguage && l.langAuto
+        && l.grpRender && l.grpMem && l.grpAnim && l.grpTerrain && l.grpCountFmt
+        && l.verVerifyFmt && l.lblVersion && l.lblLanguage && l.langAuto
         && l.troubleTitle && l.troubleDesc && l.btnOpenLogs && l.btnCopyDiag && l.btnResetDefaults && l.btnResetConfirm && l.infoTrayHint
         && l.aboutTitle && l.aboutDisclaimer && l.aboutTrademark && l.aboutCopyright && l.btnGitHub
-        && l.btnClose && l.msgAutoSaveFail && l.msgMasterOn && l.msgMasterOff && l.msgTileOn && l.msgTileOff
+        && l.msgAutoSaveFail && l.msgMasterOn && l.msgMasterOff && l.msgTileOn && l.msgTileOff
         && l.msgNextLaunch && l.msgLatencySaved && l.msgLangSaved && l.msgCopied && l.msgCopyFail
         && l.msgReset && l.msgResetArm && l.msgAllOn && l.msgAllOff && l.msgSaved;
 #define SWIFTCAST_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc
