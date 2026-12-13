@@ -76,10 +76,12 @@ static uint64_t rt_verify(bool mat, PFN_RtLoop orig, void* f, const uint8_t* tri
     }
     return orig(f, tris, count, vref, s, d, a7);         // the game always gets the original result in this build
 }
+KERN_TARGET("avx2")
 static uint64_t hk_RtMat(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
     return rt_verify(true, o_RtMat, f, tris, count, vref, s, d, a7);
 }
+KERN_TARGET("avx2")
 static uint64_t hk_RtAll(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
     return rt_verify(false, o_RtAll, f, tris, count, vref, s, d, a7);

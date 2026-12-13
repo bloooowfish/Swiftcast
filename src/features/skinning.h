@@ -28,13 +28,16 @@ static FStats g_vSkinning;
 static void hk_QsToMat4(const float* qs, float* out)
 {
     const long long idx = g_vSkinning.calls.fetch_add(1, std::memory_order_relaxed);
-    o_QsToMat4(qs, out);
-    if (!fin_verify(g_vSkinning, idx)) return;
+    const bool verify = fin_verify(g_vSkinning, idx);
     alignas(16) float m[16];
-    kern::qs_to_mat4_sse(qs, m);
+    if (verify) {
+        kern::qs_to_mat4_sse(qs, m);
 #ifdef SWIFTCAST_SELFTEST
-    if (g_finTestCorrupt & 8192) { uint32_t u; memcpy(&u, &m[0], 4); u ^= 1u; memcpy(&m[0], &u, 4); }
+        if (g_finTestCorrupt & 8192) { uint32_t u; memcpy(&u, &m[0], 4); u ^= 1u; memcpy(&m[0], &u, 4); }
 #endif
+    }
+    o_QsToMat4(qs, out);
+    if (!verify) return;
     g_vSkinning.verified.fetch_add(1, std::memory_order_relaxed);
     if (memcmp(m, out, 64) != 0) {
         if (fin_fail(g_vSkinning)) logf("VERIFY MISMATCH skinning QsToMat4 bit-exact check failed");
@@ -43,15 +46,36 @@ static void hk_QsToMat4(const float* qs, float* out)
     }
 }
 
+KERN_TARGET("avx2")
+static inline __m128 skin_row_w(__m128 c0, __m128 c1, __m128 c2, __m128 c3, __m128 w)
+{
+    return _mm_hadd_ps(_mm_hadd_ps(_mm_mul_ps(c0, w), _mm_mul_ps(c1, w)),
+                       _mm_hadd_ps(_mm_mul_ps(c2, w), _mm_mul_ps(c3, w)));
+}
+
+KERN_TARGET("avx2")
+static inline __m128 skin_mul_i(__m128 i0, __m128 i1, __m128 i2, __m128 i3, __m128 vr)
+{
+    return _mm_hadd_ps(_mm_hadd_ps(_mm_mul_ps(i0, vr), _mm_mul_ps(i1, vr)),
+                       _mm_hadd_ps(_mm_mul_ps(i2, vr), _mm_mul_ps(i3, vr)));
+}
+
+KERN_TARGET("avx2")
 static void hk_SkinLoop(kern::SkinLoopArgs* a)
 {
     const long long idx = g_vSkinning.calls.fetch_add(1, std::memory_order_relaxed);
     a->calcBoneFn = g_skinCalcBone;
     a->transpose4x3 = g_skinTranspose;
-    kern::skinning_build_loop(a);
-    if (!fin_verify(g_vSkinning, idx) || !a->count) return;
-    float* ref = (float*)HeapAlloc(GetProcessHeap(), 0, (size_t)a->count * 12 * sizeof(float));
-    if (!ref) { g_vSkinning.unverified.fetch_add(1, std::memory_order_relaxed); return; }
+    if (!a->count) return;
+    if (!fin_verify(g_vSkinning, idx)) { kern::skinning_build_loop(a); return; }
+    float* buf = (float*)HeapAlloc(GetProcessHeap(), 0, (size_t)a->count * 24 * sizeof(float));
+    if (!buf) {
+        g_vSkinning.unverified.fetch_add(1, std::memory_order_relaxed);
+        kern::skinning_build_loop(a);
+        return;
+    }
+    float* ref = buf;
+    float* mine = buf + (size_t)a->count * 12;
     const __m128 one15 = _mm_set_ss(1.0f);
     const __m128 zero = _mm_setzero_ps();
     for (uint64_t k = 0; k < a->count; ++k) {
@@ -61,8 +85,13 @@ static void hk_SkinLoop(kern::SkinLoopArgs* a)
         const float* tf;
         if (!pose) tf = a->defaultTf;
         else {
-            const uint8_t* ms = nullptr; memcpy(&ms, pose + 24, 8);
-            tf = (const float*)(ms + 48ULL * bone);
+            const uint8_t* flags = nullptr; memcpy(&flags, pose + 40, 8);
+            if (flags[4ULL * bone] & 2) {
+                tf = a->calcBoneFn(pose, (int32_t)bone);
+            } else {
+                const uint8_t* ms = nullptr; memcpy(&ms, pose + 24, 8);
+                tf = (const float*)(ms + 48ULL * bone);
+            }
         }
         alignas(16) float mat[16];
         o_QsToMat4(tf, mat);
@@ -70,26 +99,18 @@ static void hk_SkinLoop(kern::SkinLoopArgs* a)
         __m128 c1 = _mm_move_ss(_mm_shuffle_ps(_mm_load_ps(mat + 4), _mm_load_ps(mat + 4), 0x1B), zero);
         __m128 c2 = _mm_move_ss(_mm_shuffle_ps(_mm_load_ps(mat + 8), _mm_load_ps(mat + 8), 0x1B), zero);
         __m128 c3 = _mm_move_ss(_mm_shuffle_ps(_mm_load_ps(mat + 12), _mm_load_ps(mat + 12), 0x1B), one15);
-        auto row_w = [&](__m128 w) {
-            return _mm_hadd_ps(_mm_hadd_ps(_mm_mul_ps(c0, w), _mm_mul_ps(c1, w)),
-                               _mm_hadd_ps(_mm_mul_ps(c2, w), _mm_mul_ps(c3, w)));
-        };
-        const __m128 vr0 = row_w(a->worldRows[0]);
-        const __m128 vr1 = row_w(a->worldRows[1]);
-        const __m128 vr2 = row_w(a->worldRows[2]);
+        const __m128 vr0 = skin_row_w(c0, c1, c2, c3, a->worldRows[0]);
+        const __m128 vr1 = skin_row_w(c0, c1, c2, c3, a->worldRows[1]);
+        const __m128 vr2 = skin_row_w(c0, c1, c2, c3, a->worldRows[2]);
         const float* iv = a->invBind + 12 * k;
         const __m128 i0 = _mm_movelh_ps(_mm_unpacklo_ps(_mm_set_ss(iv[0]), _mm_set_ss(iv[4])), _mm_set_ss(iv[8]));
         const __m128 i1 = _mm_movelh_ps(_mm_unpacklo_ps(_mm_set_ss(iv[1]), _mm_set_ss(iv[5])), _mm_set_ss(iv[9]));
         const __m128 i2 = _mm_movelh_ps(_mm_unpacklo_ps(_mm_set_ss(iv[2]), _mm_set_ss(iv[6])), _mm_set_ss(iv[10]));
         const __m128 i3 = _mm_movelh_ps(_mm_unpacklo_ps(_mm_set_ss(iv[3]), _mm_set_ss(iv[7])), _mm_unpacklo_ps(_mm_set_ss(iv[11]), one15));
-        auto mul_i = [&](__m128 vr) {
-            return _mm_hadd_ps(_mm_hadd_ps(_mm_mul_ps(i0, vr), _mm_mul_ps(i1, vr)),
-                               _mm_hadd_ps(_mm_mul_ps(i2, vr), _mm_mul_ps(i3, vr)));
-        };
         float* rd = ref + 12 * k;
-        _mm_storeu_ps(rd + 0, mul_i(vr0));
-        _mm_storeu_ps(rd + 4, mul_i(vr1));
-        _mm_storeu_ps(rd + 8, mul_i(vr2));
+        _mm_storeu_ps(rd + 0, skin_mul_i(i0, i1, i2, i3, vr0));
+        _mm_storeu_ps(rd + 4, skin_mul_i(i0, i1, i2, i3, vr1));
+        _mm_storeu_ps(rd + 8, skin_mul_i(i0, i1, i2, i3, vr2));
         if (g_skinTranspose) {
             const float r0[4] = {rd[0], rd[1], rd[2], rd[3]}, r1[4] = {rd[4], rd[5], rd[6], rd[7]}, r2[4] = {rd[8], rd[9], rd[10], rd[11]};
             rd[0] = r0[0]; rd[1] = r1[0]; rd[2] = r2[0]; rd[3]  = r0[1];
@@ -97,16 +118,20 @@ static void hk_SkinLoop(kern::SkinLoopArgs* a)
             rd[8] = r2[2]; rd[9] = r0[3]; rd[10] = r1[3]; rd[11] = r2[3];
         }
     }
+    memcpy(a->dst, ref, (size_t)a->count * 12 * sizeof(float));
+    kern::SkinLoopArgs ma = *a;
+    ma.dst = mine;
+    kern::skinning_build_loop(&ma);
 #ifdef SWIFTCAST_SELFTEST
-    if (g_finTestCorrupt & 8192) ref[0] = -ref[0] - 1.0f;
+    if (g_finTestCorrupt & 8192) mine[0] = -mine[0] - 1.0f;
 #endif
     g_vSkinning.verified.fetch_add(1, std::memory_order_relaxed);
-    if (memcmp(a->dst, ref, (size_t)a->count * 12 * sizeof(float)) != 0) {
+    if (memcmp(mine, ref, (size_t)a->count * 12 * sizeof(float)) != 0) {
         if (fin_fail(g_vSkinning)) logf("VERIFY MISMATCH skinning loop count=%llu T=%d", (unsigned long long)a->count, g_skinTranspose);
     } else {
         g_vSkinning.ok.fetch_add(1, std::memory_order_relaxed);
     }
-    HeapFree(GetProcessHeap(), 0, ref);
+    HeapFree(GetProcessHeap(), 0, buf);
 }
 
 #endif  // VERIFY_EQUIVALENCE

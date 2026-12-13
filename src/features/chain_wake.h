@@ -42,11 +42,17 @@ static void wake_n_threads(uint8_t* pool, int maxWakes, bool fromMain)
             bumpCand = t;
         }
     }
-    if (woken == 0 && bumpCand && *(const volatile LONG*)(bumpCand + 0x38) < 2) {
-        const LONG prev = InterlockedExchangeAdd((volatile LONG*)(bumpCand + 0x38), 1);
-        if (prev == 0) {
-            SetEvent(*(HANDLE*)(bumpCand + 0x40));
-            (fromMain ? g_chainMainEvents : g_chainWorkerEvents).fetch_add(1, std::memory_order_relaxed);
+    if (woken == 0 && bumpCand) {
+        for (;;) {
+            const LONG cur = *(const volatile LONG*)(bumpCand + 0x38);
+            if (cur >= 2) break;
+            if (InterlockedCompareExchange((volatile LONG*)(bumpCand + 0x38), cur + 1, cur) == cur) {
+                if (cur == 0) {
+                    SetEvent(*(HANDLE*)(bumpCand + 0x40));
+                    (fromMain ? g_chainMainEvents : g_chainWorkerEvents).fetch_add(1, std::memory_order_relaxed);
+                }
+                break;
+            }
         }
     }
 }
@@ -177,7 +183,7 @@ static bool chainwake_setup(uint8_t* base)
 
 static void chainwake_bind(const aob::Result& r) { kHookWakeAll.rva = r.ok[aob::T_CHAINWAKE] ? r.wakeAll : 0u; }
 static bool chainwake_install(uint8_t* base, const CpuCaps&) { return chainwake_setup(base); }
-static bool chainwake_installed() { return o_WakeAll != nullptr; }
+static bool chainwake_installed() { return g_feat[F_CHAINWAKE].installed; }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* chainwake_fstats() { return &g_vChainWake; }
 #endif

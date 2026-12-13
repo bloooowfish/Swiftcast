@@ -32,6 +32,7 @@ static uint64_t hk_PoseModel(uint8_t* pose, const uint8_t* arr)
     g_poseFallbacks.fetch_add(1, std::memory_order_relaxed);
     return o_PoseModel(pose, arr);
 }
+KERN_TARGET("avx2")
 static const float* hk_CalcBone(uint8_t* pose, int32_t boneIdx)
 {
     const float* out = nullptr;
@@ -47,9 +48,25 @@ static FStats g_vPose;
 // the AVX2 kernel runs on a shadow pose (same skeleton and source, private dst/flags buffers), the original on the
 // real one; dst bytes, flags, the +0x38 word and rax must match. Cases the shadow cannot model (flags aliasing the pose
 // header, the source or the destination; n > 4096) only run the original and are counted as unverified.
-static thread_local uint8_t* t_poseShadow;
-static thread_local size_t t_poseShadowCap;
+struct PoseShadowBuf {
+    uint8_t* ptr = nullptr;
+    size_t cap = 0;
+    ~PoseShadowBuf() { _aligned_free(ptr); }
+    uint8_t* ensure(size_t need)
+    {
+        if (cap < need) {
+            _aligned_free(ptr);
+            cap = need < 65536 ? 65536 : need;
+            ptr = (uint8_t*)_aligned_malloc(cap, 64);
+            if (!ptr) cap = 0;
+        }
+        return ptr;
+    }
+};
+static thread_local PoseShadowBuf t_poseShadow;
+
 template <bool ModelSpace>
+KERN_TARGET("avx2")
 static uint64_t pose_space_verify(uint8_t* pose, const uint8_t* arr, PFN_Pose orig)
 {
     const long long idx = g_vPose.calls.fetch_add(1, std::memory_order_relaxed);
@@ -68,15 +85,12 @@ static uint64_t pose_space_verify(uint8_t* pose, const uint8_t* arr, PFN_Pose or
         g_vPose.unverified.fetch_add(1, std::memory_order_relaxed);
         return orig(pose, arr);
     }
-    const size_t need = 64 + bytes + 64 + fbytes;
-    if (t_poseShadowCap < need) {
-        _aligned_free(t_poseShadow);
-        t_poseShadowCap = need < 65536 ? 65536 : need;
-        t_poseShadow = (uint8_t*)_aligned_malloc(t_poseShadowCap, 64);
-        if (!t_poseShadow) { t_poseShadowCap = 0; g_vPose.unverified.fetch_add(1, std::memory_order_relaxed); return orig(pose, arr); }
-    }
-    uint8_t* sdst = t_poseShadow + ((uintptr_t)dst & 63);
-    uint8_t* sfl = t_poseShadow + 64 + ((bytes + 63) & ~(size_t)63) + ((uintptr_t)fl & 63);
+    const size_t bytesPad = (bytes + 63) & ~(size_t)63;
+    const size_t need = 64 + bytesPad + 64 + fbytes;
+    uint8_t* sh = t_poseShadow.ensure(need);
+    if (!sh) { g_vPose.unverified.fetch_add(1, std::memory_order_relaxed); return orig(pose, arr); }
+    uint8_t* sdst = sh + ((uintptr_t)dst & 63);
+    uint8_t* sfl = sh + 64 + bytesPad + ((uintptr_t)fl & 63);
     alignas(16) uint8_t sp[0x40];
     memcpy(sp, pose, 0x40);
     memcpy(sp + dstOff, &sdst, 8); memcpy(sp + 0x28, &sfl, 8);
@@ -101,9 +115,13 @@ static uint64_t pose_space_verify(uint8_t* pose, const uint8_t* arr, PFN_Pose or
     }
     return r;
 }
+KERN_TARGET("avx2")
 static uint64_t hk_Pose(uint8_t* pose, const uint8_t* arr) { return pose_space_verify<false>(pose, arr, o_Pose); }
+KERN_TARGET("avx2")
 static uint64_t hk_PoseModel(uint8_t* pose, const uint8_t* arr) { return pose_space_verify<true>(pose, arr, o_PoseModel); }
 
+KERN_TARGET("avx2")
+KERN_TARGET("avx2")
 static const float* hk_CalcBone(uint8_t* pose, int32_t boneIdx)
 {
     const long long idx = g_vPose.calls.fetch_add(1, std::memory_order_relaxed);
@@ -121,15 +139,12 @@ static const float* hk_CalcBone(uint8_t* pose, int32_t boneIdx)
     }
     const size_t cnt = (size_t)boneIdx + 1;
     const size_t mbytes = cnt * 48, fbytes = cnt * 4;
-    const size_t need = 64 + mbytes + 64 + fbytes;
-    if (t_poseShadowCap < need) {
-        _aligned_free(t_poseShadow);
-        t_poseShadowCap = need < 65536 ? 65536 : need;
-        t_poseShadow = (uint8_t*)_aligned_malloc(t_poseShadowCap, 64);
-        if (!t_poseShadow) { t_poseShadowCap = 0; g_vPose.unverified.fetch_add(1, std::memory_order_relaxed); return o_CalcBone(pose, boneIdx); }
-    }
-    uint8_t* sModel = t_poseShadow + ((uintptr_t)modelPose & 63);
-    uint8_t* sFlags = t_poseShadow + 64 + ((mbytes + 63) & ~(size_t)63) + ((uintptr_t)flags & 63);
+    const size_t mbytesPad = (mbytes + 63) & ~(size_t)63;
+    const size_t need = 64 + mbytesPad + 64 + fbytes;
+    uint8_t* sh = t_poseShadow.ensure(need);
+    if (!sh) { g_vPose.unverified.fetch_add(1, std::memory_order_relaxed); return o_CalcBone(pose, boneIdx); }
+    uint8_t* sModel = sh + ((uintptr_t)modelPose & 63);
+    uint8_t* sFlags = sh + 64 + mbytesPad + ((uintptr_t)flags & 63);
     memcpy(sModel, modelPose, mbytes);
     memcpy(sFlags, flags, fbytes);
     alignas(16) uint8_t sp[0x40];
@@ -195,7 +210,7 @@ static void pose_bind(const aob::Result& r)
     kRangePose.rva = kHookPose.rva;
 }
 static bool pose_install(uint8_t* base, const CpuCaps& cpu) { return pose_setup(base, cpu.avx2); }
-static bool pose_installed() { return o_Pose != nullptr; }
+static bool pose_installed() { return g_feat[F_POSE].installed; }
 static int pose_extra_json(char* dst, size_t cap) { return snprintf(dst, cap, ", \"pose_fallbacks\": %lld", g_poseFallbacks.load()); }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* pose_fstats() { return &g_vPose; }

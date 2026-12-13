@@ -100,7 +100,7 @@ struct ActiveList {
         const uintptr_t k = (uintptr_t)p;
         const uint32_t mask = mCap - 1;
         uint32_t s = hash_ptr(k) & mask, firstTomb = UINT32_MAX;
-        for (;;) {
+        for (uint32_t probe = 0; probe < mCap; ++probe) {
             const uintptr_t cur = keys[s];
             if (cur == k) return;
             if (cur == 0) {
@@ -121,6 +121,20 @@ struct ActiveList {
             }
             if (cur == 1 && firstTomb == UINT32_MAX) firstTomb = s;
             s = (s + 1) & mask;
+        }
+        if (firstTomb != UINT32_MAX) {
+            --mTomb;
+            if (count == cap) {
+                uint32_t nc = cap ? cap * 2 : 1024u;
+                HANDLE h = GetProcessHeap();
+                uint8_t** np = (uint8_t**)(items ? HeapReAlloc(h, 0, items, (size_t)nc * sizeof(uint8_t*))
+                                                 : HeapAlloc(h, 0, (size_t)nc * sizeof(uint8_t*)));
+                if (!np) return;
+                items = np; cap = nc;
+            }
+            items[count] = p;
+            keys[firstTomb] = k; idx[firstTomb] = count;
+            ++count; ++mUsed;
         }
     }
     void remove(const uint8_t* p)
@@ -259,7 +273,7 @@ static void hk_NotifUnlink(uint8_t* node)
     EnterCriticalSection(g_notifCs);
     o_NotifUnlink(node);
     if (g_inSkipWalk) g_skipUnlinkedInWalk = true;
-    if (!g_ptSkipResetReq.load(std::memory_order_acquire) && g_skipSeeded && !g_skipFallback && g_feat[F_PTSKIP].on.load(std::memory_order_acquire)) {
+    if (g_skipSeeded || g_inSkipWalk) {
         g_activeA.remove(node);
         g_activeB.remove(node);
     }
@@ -520,7 +534,11 @@ static void posttick_log_res(const aob::Result& r)
     if (r.ok[aob::T_POSTTICK]) logf("aob: posttick loops A/C/B +0x%X/+0x%X/+0x%X in fn +0x%X, notifier head +0x%X", r.ptLoop[0], r.ptLoop[1],
                                     r.ptLoop[2], r.ptFunc, r.ptHead);
 }
-static const FeatureOps kOps_Posttick = {posttick_bind, posttick_install, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, posttick_log_res, nullptr, nullptr
+static void posttick_on_toggle(bool)
+{
+    g_ptSkipResetReq.store(true, std::memory_order_release);
+}
+static const FeatureOps kOps_Posttick = {posttick_bind, posttick_install, nullptr, posttick_on_toggle, nullptr, nullptr, nullptr, nullptr, posttick_log_res, nullptr, nullptr
 #ifdef VERIFY_EQUIVALENCE
     , nullptr
 #endif

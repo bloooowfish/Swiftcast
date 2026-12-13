@@ -9,18 +9,23 @@ static PFN_Q40 o_Q40;
 
 #ifndef VERIFY_EQUIVALENCE
 
+KERN_TARGET("ssse3")
 static uint64_t hk_Q40(const uint8_t* p, __m128* out) { return kern::q40(p, out); }
 
 #else  // VERIFY_EQUIVALENCE
 
 static KStats g_vQ40;
 
+KERN_TARGET("ssse3")
 static uint64_t hk_Q40(const uint8_t* p, __m128* out)
 {
     const long long idx = g_vQ40.calls.fetch_add(1, std::memory_order_relaxed);
     if (!should_verify(g_vQ40, idx)) return o_Q40(p, out);
     alignas(16) float mine[4];
     const uint64_t rMine = kern::q40(p, (__m128*)mine);
+#ifdef SWIFTCAST_SELFTEST
+    if (g_finTestCorrupt & 32768) mine[0] += 1.0f;
+#endif
     const uint64_t rOrig = o_Q40(p, out);
     const float* o = (const float*)out;
     bool exact = rMine == rOrig, ok = rMine == rOrig;

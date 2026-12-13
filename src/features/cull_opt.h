@@ -11,6 +11,7 @@ static bool g_cullOptOn;
 KERN_TARGET("avx2")
 static void hk_CullTrimClear(void* mgr) { kern::cull_trim_clear_avx2(mgr); }
 KERN_TARGET("avx2")
+KERN_TARGET("avx2")
 static uint64_t hk_CullBucketScan(const void* mgr, uint32_t viewIdx, uint16_t* v104, uint16_t* v105, uint16_t* v106)
 {
     return kern::cull_bucket_scan_avx2(mgr, viewIdx, v104, v105, v106, g_cullScanSkipType3);
@@ -20,6 +21,7 @@ static uint64_t hk_CullBucketScan(const void* mgr, uint32_t viewIdx, uint16_t* v
 
 static FStats g_vCullOpt;
 
+KERN_TARGET("avx2")
 static void hk_CullTrimClear(void* mgr)
 {
     const long long idx = g_vCullOpt.calls.fetch_add(1, std::memory_order_relaxed);
@@ -29,7 +31,7 @@ static void hk_CullTrimClear(void* mgr)
     memcpy(&buf, (const uint8_t*)mgr + 0x20, 8);
     if (!buf) { g_vCullOpt.unverified.fetch_add(1, std::memory_order_relaxed); return; }
 #ifdef SWIFTCAST_SELFTEST
-    if (g_finTestCorrupt & 4096) buf[12345] ^= 1;
+    if (g_finTestCorrupt & (4096 | 131072)) buf[12345] ^= 1;
 #endif
     __m128i acc = _mm_setzero_si128();
     for (size_t off = 0; off < 40960ULL * 16ULL; off += 16)
@@ -43,6 +45,7 @@ static void hk_CullTrimClear(void* mgr)
     }
 }
 
+KERN_TARGET("avx2")
 static uint64_t hk_CullBucketScan(const void* mgr, uint32_t viewIdx, uint16_t* v104, uint16_t* v105, uint16_t* v106)
 {
     const long long idx = g_vCullOpt.calls.fetch_add(1, std::memory_order_relaxed);
@@ -184,7 +187,16 @@ static bool cullopt_setup(uint8_t* base, bool avx2)
 }
 
 static bool cullopt_install(uint8_t* base, const CpuCaps& cpu) { return cullopt_setup(base, cpu.avx2); }
-static void cullopt_on_toggle(bool) { kern::cull_trim_reset_shadow(); }
+static bool cullopt_custom_toggle(bool on)
+{
+    FeatState& s = g_feat[F_CULLOPT];
+    if (on) kern::cull_trim_reset_shadow();
+    for (int i = 0; i < s.nslot; ++i) InterlockedExchangePointer((PVOID volatile*)s.slot[i], on ? s.detour[i] : s.tramp[i]);
+    s.on.store(on ? 1 : 0, std::memory_order_seq_cst);
+    if (!on) kern::cull_trim_reset_shadow();
+    logf("runtime: %s %s", kFeat[F_CULLOPT].key, on ? "ON" : "OFF (the game's original code runs)");
+    return true;
+}
 static bool cullopt_installed() { return g_cullOptOn; }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* cullopt_fstats() { return &g_vCullOpt; }
@@ -194,7 +206,7 @@ static void cullopt_log_res(const aob::Result& r)
     if (r.ok[aob::T_CULLOPT]) logf("aob: cull_opt TrimClear +0x%X->+0x%X BucketScan +0x%X->+0x%X",
                                    r.cullTrim, r.cullTrimExit, r.cullScan, r.cullScanExit);
 }
-static const FeatureOps kOps_CullOpt = {nullptr, cullopt_install, nullptr, cullopt_on_toggle, "cull_opt", "cullOpt", cullopt_installed, nullptr, cullopt_log_res, nullptr, nullptr
+static const FeatureOps kOps_CullOpt = {nullptr, cullopt_install, nullptr, nullptr, "cull_opt", "cullOpt", cullopt_installed, nullptr, cullopt_log_res, cullopt_custom_toggle, nullptr
 #ifdef VERIFY_EQUIVALENCE
     , cullopt_fstats
 #endif

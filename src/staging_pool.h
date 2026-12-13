@@ -14,14 +14,23 @@ static inline size_t hybrid_safe_getsize(const uint8_t* alloc, const void* ptr)
 {
     if (!alloc || !ptr) return 0;
     const uint8_t* pool = alloc + 0x90;
-    const uintptr_t pAddr = (uintptr_t)ptr & ~(uintptr_t)0x3FFu;
-    const uint32_t v5 = *(const uint32_t*)(pAddr + 0x1C);
-    const uint8_t* chunks = *(const uint8_t* const*)(pool + 272);
-    const uint8_t* cBase = (v5 < *(const uint32_t*)(pool + 304) && chunks)
-                               ? *(const uint8_t* const*)(chunks + 48ull * v5 + 16)
-                               : nullptr;
-    if (cBase && (uintptr_t)((const uint8_t*)ptr - cBase) < 0x4000u)
-        return *(const uint32_t*)(pAddr + 0x10);
+    if (*(const uint8_t* const*)(pool + 272) && *(const uint32_t*)(pool + 304)) {
+        CRITICAL_SECTION* cs = (CRITICAL_SECTION*)(pool + 344);
+        EnterCriticalSection(cs);
+        const uint8_t* chunks = *(const uint8_t* const*)(pool + 272);
+        const uint32_t maxChunks = *(const uint32_t*)(pool + 304);
+        if (chunks && maxChunks) {
+            const uintptr_t pAddr = (uintptr_t)ptr & ~(uintptr_t)0x3FFu;
+            const uint32_t v5 = *(const uint32_t*)(pAddr + 0x1C);
+            const uint8_t* cBase = (v5 < maxChunks) ? *(const uint8_t* const*)(chunks + 48ull * v5 + 16) : nullptr;
+            if (cBase && (uintptr_t)((const uint8_t*)ptr - cBase) < 0x4000u) {
+                const size_t blkSz = *(const uint32_t*)(pAddr + 0x10);
+                LeaveCriticalSection(cs);
+                return blkSz;
+            }
+        }
+        LeaveCriticalSection(cs);
+    }
     if (*(const uint16_t*)((const uint8_t*)ptr - 16) == 0xFFFFu)
         return 0;
     const uint64_t endOff = *(const uint64_t*)((const uint8_t*)ptr - 32);
@@ -135,11 +144,12 @@ struct StagingPool {
 
     void drain(void* alloc)
     {
+        if (!alloc) return;
         for (int i = 0; i < kBuckets; ++i) {
             PSLIST_ENTRY e = InterlockedFlushSList(&buckets[i].head);
             while (e) {
                 PSLIST_ENTRY next = e->Next;
-                if (alloc) allocopt::vt_free(alloc, e);
+                allocopt::vt_free(alloc, e);
                 e = next;
             }
         }

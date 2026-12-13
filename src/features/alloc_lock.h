@@ -38,13 +38,33 @@ static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4)
 {
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
     void* r = o_AllocPoolRealloc(a1, a2, a3, a4);
-    if (fin_verify(g_vAlloc, idx)) {
-        g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);
-        bool ok = true;
+    if (r && fin_verify(g_vAlloc, idx)) {
+        const uint8_t* base = (const uint8_t*)a1;
+        bool alignOk = ((uintptr_t)r & 7) == 0;
+        if (a4 >= 8 && (a4 & (a4 - 1)) == 0) alignOk = alignOk && (((uintptr_t)r & (a4 - 1)) == 0);
+        bool poolOk = true;
+        if (base) {
+            EnterCriticalSection((CRITICAL_SECTION*)(base + 344));
+            const uint8_t* chunks = *(const uint8_t* const*)(base + 272);
+            const uint32_t maxChunks = *(const uint32_t*)(base + 304);
+            for (uint32_t i = 0; i < maxChunks && chunks; ++i) {
+                const uint8_t* cb = *(const uint8_t* const*)(chunks + 48ull * i + 16);
+                if (cb && (uintptr_t)((const uint8_t*)r - cb) < 0x4000u) {
+                    const uintptr_t pAddr = (uintptr_t)r & ~(uintptr_t)0x3FFu;
+                    const uint32_t blkSz = *(const uint32_t*)(pAddr + 0x10);
+                    const uint32_t v5 = *(const uint32_t*)(pAddr + 0x1C);
+                    poolOk = (v5 == i) && (((uintptr_t)r & 0x3FFu) >= sizeof(void*) * 5) && (blkSz >= a3);
+                    break;
+                }
+            }
+            LeaveCriticalSection((CRITICAL_SECTION*)(base + 344));
+        }
+        bool ok = alignOk && poolOk;
 #ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 128) ok = false;
 #endif
-        if (!ok) { if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (PoolRealloc)"); }
+        g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);
+        if (!ok) { if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (PoolRealloc: ptr=%p req=%zu align=%zu)", r, a3, a4); }
         else g_vAlloc.ok.fetch_add(1, std::memory_order_relaxed);
     }
     return r;
@@ -52,17 +72,28 @@ static void* hk_AllocPoolRealloc(void* a1, void* a2, size_t a3, size_t a4)
 static void hk_AllocPoolFree(void* a1, void* a2)
 {
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
-    if (a2 && fin_verify(g_vAlloc, idx)) {
+    if (a1 && a2 && fin_verify(g_vAlloc, idx)) {
         const uint8_t* base = (const uint8_t*)a1;
-        const uintptr_t pAddr = (uintptr_t)a2 & ~(uintptr_t)0x3FFu;
-        const uint32_t v5 = *(const uint32_t*)(pAddr + 0x1C);
+        bool inPool = false, ok = true;
+        EnterCriticalSection((CRITICAL_SECTION*)(base + 344));
         const uint8_t* chunks = *(const uint8_t* const*)(base + 272);
-        const uint8_t* cb = (v5 < *(const uint32_t*)(base + 304) && chunks) ? *(const uint8_t* const*)(chunks + 48ull * v5 + 16) : nullptr;
-        const bool inPool = cb && (uintptr_t)((const uint8_t*)a2 - cb) < 0x4000u;
-        const bool shouldBeHeap = ((uintptr_t)a2 & 0x3FFu) < sizeof(void*) * 5;
+        const uint32_t maxChunks = *(const uint32_t*)(base + 304);
+        for (uint32_t i = 0; i < maxChunks && chunks; ++i) {
+            const uint8_t* cb = *(const uint8_t* const*)(chunks + 48ull * i + 16);
+            if (cb && (uintptr_t)((const uint8_t*)a2 - cb) < 0x4000u) {
+                inPool = true;
+                const uintptr_t pAddr = (uintptr_t)a2 & ~(uintptr_t)0x3FFu;
+                const uint32_t v5 = *(const uint32_t*)(pAddr + 0x1C);
+                const bool shouldBeHeap = ((uintptr_t)a2 & 0x3FFu) < sizeof(void*) * 5;
+                ok = (v5 == i) && !shouldBeHeap;
+                break;
+            }
+        }
+        LeaveCriticalSection((CRITICAL_SECTION*)(base + 344));
+        (void)inPool;
         g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);
-        if (inPool && shouldBeHeap) {
-            if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (PoolFree: pointer %p inside pool page header)", a2);
+        if (!ok) {
+            if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (PoolFree: pointer %p invalid pool block)", a2);
         } else {
             g_vAlloc.ok.fetch_add(1, std::memory_order_relaxed);
         }
@@ -91,16 +122,48 @@ static void* hk_AllocHeapAlloc(void* a1, size_t a2, size_t a3)
 }
 static void* hk_AllocHeapRealloc(void* a1, void* a2, size_t a3, size_t a4)
 {
-    g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
-    return o_AllocHeapRealloc(a1, a2, a3, a4);
+    const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
+    void* r = o_AllocHeapRealloc(a1, a2, a3, a4);
+    if (r && fin_verify(g_vAlloc, idx)) {
+        const uint8_t* base = (const uint8_t*)a1;
+        const uint16_t tag = *(const uint16_t*)((const uint8_t*)r - 16);
+        const size_t endOff = *(const size_t*)((const uint8_t*)r - 32);
+        const size_t usedOff = *(const size_t*)((const uint8_t*)r - 24);
+        const size_t blkSz = endOff >= usedOff ? (endOff - usedOff) : 0;
+        bool alignOk = ((uintptr_t)r & 7) == 0;
+        if (a4 >= 8 && (a4 & (a4 - 1)) == 0) alignOk = alignOk && (((uintptr_t)r & (a4 - 1)) == 0);
+        bool tagOk = (tag == 0xFFFFu);
+        if (!tagOk && base) {
+            EnterCriticalSection((CRITICAL_SECTION*)(base + 96));
+            tagOk = (tag < *(const uint32_t*)(base + 40));
+            LeaveCriticalSection((CRITICAL_SECTION*)(base + 96));
+        }
+        const bool sizeOk = (tag == 0xFFFFu) ? (*(const uintptr_t*)((const uint8_t*)r - 64) != 0) : (blkSz >= a3);
+        bool ok = alignOk && tagOk && sizeOk;
+#ifdef SWIFTCAST_SELFTEST
+        if (g_finTestCorrupt & 128) ok = false;
+#endif
+        g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);
+        if (!ok) { if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (HeapRealloc: ptr=%p req=%zu blk=%zu tag=%04X)", r, a3, blkSz, tag); }
+        else g_vAlloc.ok.fetch_add(1, std::memory_order_relaxed);
+    }
+    return r;
 }
 static void hk_AllocHeapFree(void* a1, void* a2)
 {
     const long long idx = g_vAlloc.calls.fetch_add(1, std::memory_order_relaxed);
-    if (a2 && fin_verify(g_vAlloc, idx)) {
+    if (a1 && a2 && fin_verify(g_vAlloc, idx)) {
         const uint8_t* base = (const uint8_t*)a1;
         const uint16_t tag = *(const uint16_t*)((const uint8_t*)a2 - 16);
-        const bool ok = tag != 0xFFFFu || *(const uint32_t*)(base + 40) < 0xFFFFu;
+        bool ok = true;
+        if (tag == 0xFFFFu) {
+            EnterCriticalSection((CRITICAL_SECTION*)(base + 96));
+            ok = *(const uint32_t*)(base + 40) < 0xFFFFu;
+            LeaveCriticalSection((CRITICAL_SECTION*)(base + 96));
+        }
+#ifdef SWIFTCAST_SELFTEST
+        if (g_finTestCorrupt & 128) ok = false;
+#endif
         g_vAlloc.verified.fetch_add(1, std::memory_order_relaxed);
         if (!ok) { if (fin_fail(g_vAlloc)) logf("VERIFY MISMATCH alloc_lock (HeapFree: >=65535 slabs)"); }
         else g_vAlloc.ok.fetch_add(1, std::memory_order_relaxed);

@@ -186,10 +186,11 @@ static inline void* heap_try_direct_alloc(uint8_t* a1, size_t size, size_t align
     if (tookDirect) *tookDirect = false;
     if (align < 8 || (align & (align - 1)) != 0) return nullptr;
     size_t v3 = size < align ? align : size;
+    if (v3 > ~(size_t)7) return nullptr;
     const size_t v6 = (v3 + 7) & ~(size_t)7;
     const size_t s0 = *(const size_t*)(a1 + 80), s1 = *(const size_t*)(a1 + 88);
     const size_t maxSlab = s0 > s1 ? s0 : s1;
-    if (maxSlab == 0 || v6 + 1024 <= maxSlab) return nullptr;
+    if (maxSlab == 0 || (maxSlab > 1024 && v6 <= maxSlab - 1024)) return nullptr;
     if (v6 > ~(size_t)0 - align - 64) return nullptr;
     void* parent = *(void**)(a1 + 8);
     if (!parent) return nullptr;

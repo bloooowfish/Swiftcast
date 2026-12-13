@@ -44,6 +44,7 @@ static KStats g_vSST;
 
 // v2 (sst_prefilter=2): every call the X/Z replica rejects must be one where the original returns 0 AND leaves the
 // outNormal / t buffers untouched (snapshot compare). Calls it passes run the original (identical by construction).
+KERN_TARGET("sse4.1")
 static char sst_verify_v2(const float* s, const float* d, const float* a, const float* b, const float* c, float* n, float* t, long long idx)
 {
     if (!kern::sst_xz_reject(g_xz, s, d, a, b, c)) {
@@ -56,7 +57,10 @@ static char sst_verify_v2(const float* s, const float* d, const float* a, const 
     memcpy(nBefore, n, 12); memcpy(&tBefore, t, 4);
     const char r = o_SST(s, d, a, b, c, n, t);  // the game always gets the original result in this build
     g_vSST.compared.fetch_add(1, std::memory_order_relaxed);
-    const bool wrote = memcmp(nBefore, n, 12) != 0 || memcmp(&tBefore, t, 4) != 0;
+    bool wrote = memcmp(nBefore, n, 12) != 0 || memcmp(&tBefore, t, 4) != 0;
+#ifdef SWIFTCAST_SELFTEST
+    if (g_finTestCorrupt & 16384) wrote = true;
+#endif
     if (r != 0 || wrote) {
         g_vSST.mismatches.fetch_add(1);
         g_verifyFail.store(true);
@@ -83,7 +87,11 @@ static char hk_SST(const float* s, const float* d, const float* a, const float* 
     memcpy(nBefore, n, 12); memcpy(&tBefore, t, 4);
     const char r = o_SST(s, d, a, b, c, n, t);  // the game always gets the original result in this build
     g_vSST.compared.fetch_add(1, std::memory_order_relaxed);
-    if (r != 0) {
+    bool fail = r != 0;
+#ifdef SWIFTCAST_SELFTEST
+    if (g_finTestCorrupt & 16384) fail = true;
+#endif
+    if (fail) {
         g_vSST.mismatches.fetch_add(1);
         g_verifyFail.store(true);
         if (take_log_slot(g_vSST))
@@ -96,6 +104,7 @@ static char hk_SST(const float* s, const float* d, const float* a, const float* 
     }
     return r;
 }
+KERN_TARGET("sse4.1")
 static char hk_SST_v2(const float* s, const float* d, const float* a, const float* b, const float* c, float* n, float* t)
 {
     return hk_SST(s, d, a, b, c, n, t);   // mode is taken from g_cfg.sst

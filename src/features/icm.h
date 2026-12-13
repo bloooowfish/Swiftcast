@@ -37,9 +37,10 @@ static inline bool icm_known(void* f)
 }
 
 #ifndef VERIFY_EQUIVALENCE
+KERN_TARGET("sse4.1")
 static uint32_t hk_ICM(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
-    if (!icm_known(f)) { nt_add(g_icmFallbacks, 1); return o_ICM(f, tris, count, vref, s, d, a7); }
+    if (!icm_known(f)) { g_icmFallbacks.fetch_add(1, std::memory_order_relaxed); return o_ICM(f, tris, count, vref, s, d, a7); }
     return kern::icm_batched(f, tris, count, vref, s, d, a7, g_icmSst, g_xz);
 }
 #else
@@ -56,18 +57,18 @@ static long long icm_mismatches()
     return g_vICM.laneMismatch.load() + g_vICM.origMismatch.load() + g_vICM.hitNoWrite.load() + g_vICM.inputChanged.load();
 }
 
-static void icm_verify_lanes(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d)
-{
-    static const uint32_t kSent = 0x7FA0BEEFu;   // NaN payload no float operation produces
-    uint64_t mask, val;
-    kern::icm_mask_val(f, &mask, &val);
-    kern::XzBatch xb;
-    kern::xz_batch_setup(g_xz, s, d, xb);
-#ifdef SWIFTCAST_SELFTEST
-    xb.R = _mm_mul_ps(xb.R, _mm_set1_ps(g_icmTestRadiusScale));
-#endif
-    long long nTri = 0, nRej = 0, nHit = 0;
-    kern::icm_batches(tris, count, mask, val, vref, xb, [&](auto P, const uint32_t* idx, int m, int rej) {
+struct IcmVerifyLaneCb {
+    const float* s;
+    const float* d;
+    long long* nTri;
+    long long* nRej;
+    long long* nHit;
+
+    template <class PtrArr>
+    KERN_TARGET("sse4.1")
+    void operator()(PtrArr P, const uint32_t* idx, int m, int rej) const
+    {
+        static const uint32_t kSent = 0x7FA0BEEFu;   // NaN payload no float operation produces
         for (int j = 0; j < m; ++j) {
             const bool lane = ((rej >> j) & 1) != 0;
             const bool scalar = kern::sst_xz_reject(g_xz, s, d, P[j][0], P[j][1], P[j][2]);
@@ -79,13 +80,13 @@ static void icm_verify_lanes(void* f, const uint8_t* tris, uint32_t count, const
             const bool noneWritten = nb[0] == kSent && nb[1] == kSent && nb[2] == kSent && tb == kSent;
             const bool allWritten = nb[0] != kSent && nb[1] != kSent && nb[2] != kSent && tb != kSent;
             const char* what = nullptr;
-            ++nTri;
+            ++(*nTri);
             if (lane != scalar) { g_vICM.laneMismatch.fetch_add(1); what = "lane decision != scalar replica"; }
             if (lane) {
-                ++nRej;
+                ++(*nRej);
                 if (r != 0 || !noneWritten) { g_vICM.origMismatch.fetch_add(1); what = "lane rejected but the original SST hit or wrote an output"; }
             } else if (r) {
-                ++nHit;
+                ++(*nHit);
                 if (!allWritten) { g_vICM.hitNoWrite.fetch_add(1); what = "SST hit without writing all of n and t"; }
             }
             if (what) {
@@ -97,18 +98,35 @@ static void icm_verify_lanes(void* f, const uint8_t* tris, uint32_t count, const
                          P[j][1][0], P[j][1][1], P[j][1][2], P[j][2][0], P[j][2][1], P[j][2][2]);
             }
         }
-    });
+    }
+};
+
+KERN_TARGET("sse4.1")
+static void icm_verify_lanes(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d)
+{
+    uint64_t mask, val;
+    kern::icm_mask_val(f, &mask, &val);
+    kern::XzBatch xb;
+    kern::xz_batch_setup(g_xz, s, d, xb);
+#ifdef SWIFTCAST_SELFTEST
+    xb.R = _mm_mul_ps(xb.R, _mm_set1_ps(g_icmTestRadiusScale));
+#endif
+    long long nTri = 0, nRej = 0, nHit = 0;
+    IcmVerifyLaneCb cb{s, d, &nTri, &nRej, &nHit};
+    kern::icm_batches(tris, count, mask, val, vref, xb, cb);
     g_vICM.tris.fetch_add(nTri, std::memory_order_relaxed);
     g_vICM.rejXz.fetch_add(nRej, std::memory_order_relaxed);
     g_vICM.compared.fetch_add(nRej, std::memory_order_relaxed);
     g_vICM.hits.fetch_add(nHit, std::memory_order_relaxed);
 }
 
+KERN_TARGET("sse4.1")
 static uint32_t hk_ICM(void* f, const uint8_t* tris, uint32_t count, const float* const* vref, const float* s, const float* d, void* a7)
 {
     const long long idx = g_vICM.calls.fetch_add(1, std::memory_order_relaxed);
     if (!icm_known(f)) { g_icmFallbacks.fetch_add(1, std::memory_order_relaxed); return o_ICM(f, tris, count, vref, s, d, a7); }
-    if (count && (g_cfg.verifyMaxCalls <= 0 || idx < g_cfg.verifyMaxCalls)) icm_verify_lanes(f, tris, count, vref, s, d);
+    if (!count) return o_ICM(f, tris, count, vref, s, d, a7);
+    if (g_cfg.verifyMaxCalls <= 0 || idx < g_cfg.verifyMaxCalls) icm_verify_lanes(f, tris, count, vref, s, d);
     float sd[7];
     memcpy(sd, s, 16); memcpy(sd + 4, d, 12);
     uint64_t mv[2], mv2[2];

@@ -22,9 +22,14 @@ static FStats g_vSort;
 // our sort runs on private copies of both buffers, then the original sorts the real ones; all 16 bytes of every entry
 // must match. The original's self-calls come back through the hooked entry: they only run the original (t_sortIn).
 // For more than 7 entries the kernel relies on dst and src holding the same input: checked here on every call.
+struct SortScratch {
+    kern::Cmd* buf = nullptr;
+    size_t cap = 0;
+    ~SortScratch() { _aligned_free(buf); }
+};
 static thread_local bool t_sortIn;
-static thread_local kern::Cmd* t_sortBuf;
-static thread_local size_t t_sortCap;
+static thread_local SortScratch t_sort;
+KERN_TARGET("avx2")
 static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi)
 {
     if (t_sortIn) { o_CmdSort(dst, src, lo, hi); return; }
@@ -32,20 +37,20 @@ static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi)
     const size_t n = lo < hi ? (size_t)((int64_t)hi - lo + 1) : 0;
     bool check = fin_verify(g_vSort, idx);
     if (check && n > ((size_t)1 << 20)) { g_vSort.unverified.fetch_add(1, std::memory_order_relaxed); check = false; }
-    if (check && t_sortCap < 2 * n) {
-        _aligned_free(t_sortBuf);
-        t_sortCap = 2 * n < 4096 ? 4096 : 2 * n;
-        t_sortBuf = (kern::Cmd*)_aligned_malloc(t_sortCap * sizeof(kern::Cmd), 64);
-        if (!t_sortBuf) { t_sortCap = 0; g_vSort.unverified.fetch_add(1, std::memory_order_relaxed); check = false; }
+    if (check && t_sort.cap < 2 * n) {
+        _aligned_free(t_sort.buf);
+        t_sort.cap = 2 * n < 4096 ? 4096 : 2 * n;
+        t_sort.buf = (kern::Cmd*)_aligned_malloc(t_sort.cap * sizeof(kern::Cmd), 64);
+        if (!t_sort.buf) { t_sort.cap = 0; g_vSort.unverified.fetch_add(1, std::memory_order_relaxed); check = false; }
     }
     bool contract = true;
     if (check && n) {
-        memcpy(t_sortBuf, dst + lo, n * sizeof(kern::Cmd));
-        memcpy(t_sortBuf + n, src + lo, n * sizeof(kern::Cmd));
-        contract = n <= 7 || memcmp(t_sortBuf, t_sortBuf + n, n * sizeof(kern::Cmd)) == 0;
-        kern::cmd_sort(t_sortBuf, t_sortBuf + n, 0, (int32_t)n - 1);
+        memcpy(t_sort.buf, dst + lo, n * sizeof(kern::Cmd));
+        memcpy(t_sort.buf + n, src + lo, n * sizeof(kern::Cmd));
+        contract = n <= 7 || memcmp(t_sort.buf, t_sort.buf + n, n * sizeof(kern::Cmd)) == 0;
+        kern::cmd_sort(t_sort.buf, t_sort.buf + n, 0, (int32_t)n - 1);
 #ifdef SWIFTCAST_SELFTEST
-        if (g_finTestCorrupt & 32) t_sortBuf[n - 1].c ^= 1;
+        if (g_finTestCorrupt & 32) t_sort.buf[n - 1].c ^= 1;
 #endif
     }
     t_sortIn = true;
@@ -53,9 +58,9 @@ static void hk_CmdSort(kern::Cmd* dst, kern::Cmd* src, int32_t lo, int32_t hi)
     t_sortIn = false;
     if (!check) return;
     g_vSort.verified.fetch_add(1, std::memory_order_relaxed);
-    if (!contract || (n && memcmp(t_sortBuf, dst + lo, n * sizeof(kern::Cmd)) != 0)) {
+    if (!contract || (n && memcmp(t_sort.buf, dst + lo, n * sizeof(kern::Cmd)) != 0)) {
         if (fin_fail(g_vSort)) {
-            size_t k = 0; while (k < n && memcmp(&t_sortBuf[k], &dst[lo + k], sizeof(kern::Cmd)) == 0) ++k;
+            size_t k = 0; while (k < n && memcmp(&t_sort.buf[k], &dst[lo + k], sizeof(kern::Cmd)) == 0) ++k;
             logf("VERIFY MISMATCH cmd_sort: %zu entries (lo %d hi %d), dst == src at entry %s, first differing entry %lld", n, lo, hi,
                  contract ? "yes" : "NO", k < n ? (long long)k : -1LL);
         }

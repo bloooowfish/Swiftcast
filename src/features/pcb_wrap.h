@@ -39,7 +39,7 @@ static uint64_t hk_PcbWrap(void* a, void* b, void* c, void* d)
         __m128i acc = _mm_setzero_si128();
         for (size_t i = 0; i < sizeof(buf); i += 16) acc = _mm_or_si128(acc, _mm_load_si128((const __m128i*)(buf + i)));
         g_vWrap.verified.fetch_add(1, std::memory_order_relaxed);
-        if (!_mm_testz_si128(acc, acc)) { if (fin_fail(g_vWrap)) logf("VERIFY MISMATCH pcb wrapper: SSE-zeroed buffer not all zero"); }
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(acc, _mm_setzero_si128())) != 0xFFFF) { if (fin_fail(g_vWrap)) logf("VERIFY MISMATCH pcb wrapper: SSE-zeroed buffer not all zero"); }
         else g_vWrap.ok.fetch_add(1, std::memory_order_relaxed);
     }
     return g_pcbImpl(a, b, c, d, buf);

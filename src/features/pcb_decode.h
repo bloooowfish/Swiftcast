@@ -17,6 +17,7 @@ static DWORD g_pcbTls = TLS_OUT_OF_INDEXES;
 static const DWORD kTebTlsSlots = 0x1480;
 
 // Leaf decode patch target (memcpy call at 0x14213920B: rcx = buffer, rdx = node + 0x30, r8 = 12 * numRaw).
+KERN_TARGET("sse4.1")
 static void* __cdecl pcb_memcpy_decode(void* dst, const void* src, size_t n)
 {
     memcpy(dst, src, n);
@@ -36,6 +37,7 @@ static FStats g_vDec;
 
 // called from the stub at the scalar loop exit 0x1421392AE (rcx = node = [r13+0x18], rdx = buffer = [rbp+0x110]),
 // after the ORIGINAL memcpy and decode loop ran. Compares the SSE decode of the same leaf with what the original wrote.
+KERN_TARGET("sse4.1")
 static void pcb_decode_check(const uint8_t* node, const float* buf)
 {
     const long long idx = g_vDec.calls.fetch_add(1, std::memory_order_relaxed);
@@ -63,8 +65,9 @@ static void pcb_decode_check(const uint8_t* node, const float* buf)
 }
 #endif  // VERIFY_EQUIVALENCE
 
-static bool pcb_decode_setup(uint8_t* base)
+static bool pcb_decode_setup(uint8_t* base, bool sse41 = true)
 {
+    if (!sse41) { logf("pcb decode: SSE4.1 not available - NOT patched"); return false; }
     if (!g_res.ok[aob::T_PCBDEC]) { logf("pcb decode: %s - NOT patched", g_res.why[aob::T_PCBDEC]); return false; }
     if (!range_ok(base, kRangeDecode) || !range_ok(base, kRangePcbHead)) return false;
     // 65535.0f: the operand of IntersectImpl's own "movss xmm0, [rip+disp32]" right before the per-axis divss (+0x9C)
@@ -178,7 +181,7 @@ static void pcb_decode_bind(const aob::Result& r)
     kPcbExitContRva = r.ok[aob::T_PCBDEC] ? r.pcbExitCont : 0u;
     kPcb65535Rva = r.ok[aob::T_PCBDEC] ? r.pcb65535 : 0u;
 }
-static bool pcb_decode_install(uint8_t* base, const CpuCaps& cpu) { return cpu.sse41 && pcb_decode_setup(base); }
+static bool pcb_decode_install(uint8_t* base, const CpuCaps& cpu) { return pcb_decode_setup(base, cpu.sse41); }
 static bool pcb_decode_installed() { return g_pcbDecodeOn; }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* pcb_decode_fstats() { return &g_vDec; }

@@ -42,8 +42,9 @@ static void* buf_map_impl(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFla
     if (reqSzOut) *reqSzOut = 0;
     if (pooledPathOut) *pooledPathOut = false;
     const uint32_t v5 = *(const uint32_t*)(a1 + 0x38);
+    if (off > v5) return nullptr;
     const uint32_t v6 = sz ? sz : (v5 - off);
-    if (v5 < (uint32_t)(off + v6)) return nullptr;
+    if ((uint64_t)off + (uint64_t)v6 > (uint64_t)v5) return nullptr;
     const uint32_t v7 = *(const uint32_t*)(a1 + flagsOff);
     if ((v7 & 3u) != 0 && (mapFlags & 1u) != 0) return nullptr;
     void* const d3d = *(void* const*)(a1 + 8ull * (*g_mapFrameIdx) + d3dOff);
@@ -66,7 +67,7 @@ static void* buf_map_impl(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFla
             g_stagingPool.record_reused();
             return cur;
         }
-        if (!g_stagingPool.try_push((const uint8_t*)alloc, cur))
+        if (!g_feat[F_STAGING].on.load(std::memory_order_acquire) || !g_stagingPool.try_push((const uint8_t*)alloc, cur))
             allocopt::vt_free(alloc, cur);
         *stSlot = nullptr;
     }
@@ -86,7 +87,7 @@ static void* upload_slot_impl(uint8_t* bufObj, uint32_t d3dOff, uint32_t stOff, 
     ((void(*)(void*, void*, uint32_t, const void*, const void*, uint32_t, uint32_t))(*(void***)dxCtx)[48])(dxCtx, d3d, 0, nullptr, p, 0, 0);
     p = *stSlot;
     if (!p) return nullptr;
-    if (!alloc || !g_stagingPool.try_push((const uint8_t*)alloc, p)) {
+    if (!alloc || !g_feat[F_STAGING].on.load(std::memory_order_acquire) || !g_stagingPool.try_push((const uint8_t*)alloc, p)) {
         if (alloc) allocopt::vt_free(alloc, p);
     }
     *stSlot = nullptr;
@@ -319,7 +320,7 @@ static void staging_bind(const aob::Result& r)
     kHookUploadSrb.rva    = r.ok[aob::T_STAGING] ? r.uploadSrb : 0u;
 }
 static bool staging_install(uint8_t* base, const CpuCaps&) { return staging_setup(base); }
-static void staging_on_toggle(bool on) { if (!on) staging_pool_drain(); }
+static void staging_on_toggle(bool) { staging_pool_drain(); }
 static bool staging_installed() { return o_UploadSrb != nullptr; }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* staging_fstats() { return &g_vStaging; }

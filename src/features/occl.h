@@ -82,6 +82,12 @@ static void snap_check(const uint8_t* m, const uint8_t* src)
     }
 }
 
+KERN_TARGET("avx") __declspec(noinline)
+static void* occl_call_avx(const uint8_t* src, __m128* myScr, __m128* myClip, const float* v)
+{
+    return kern::occl_avx(src, myScr, myClip, v);
+}
+
 static void* occl_verify(const uint8_t* m, __m128* scr, __m128* clip, const float* v)
 {
     const long long idx = g_vOCCL.calls.fetch_add(1, std::memory_order_relaxed);
@@ -89,8 +95,14 @@ static void* occl_verify(const uint8_t* m, __m128* scr, __m128* clip, const floa
     __m128 myScr[8], myClip[8];
     const uint8_t* src = g_occlSnapOn ? occl_src(m) : m;      // the snapshot copy when PrepareOcclusion is hooked
     if (g_occlSnapOn) snap_check(m, src);
-    void* rMine = g_occlUseAvx ? kern::occl_avx(src, myScr, myClip, v) : kern::occl_sse(src, myScr, myClip, v);  // inputs read first
+    void* rMine = g_occlUseAvx ? occl_call_avx(src, myScr, myClip, v) : kern::occl_sse(src, myScr, myClip, v);  // inputs read first
     void* rOrig = o_OCCL(m, scr, clip, v);
+#ifdef SWIFTCAST_SELFTEST
+    if (g_finTestCorrupt & 65536) {
+        const uint32_t bad = fbits(((const float*)scr)[0]) == 0x3F800000u ? 0x40000000u : 0x3F800000u;
+        memcpy(&myScr[0], &bad, 4);
+    }
+#endif
     bool exact = rMine == rOrig, ok = rMine == rOrig;
     const float* a = (const float*)myScr; const float* b = (const float*)scr;
     const float* c = (const float*)myClip; const float* e = (const float*)clip;
@@ -133,6 +145,10 @@ static bool occl_snapshot_setup(uint8_t* base)
 static void occl_bind(const aob::Result& r) { kHookOCCL.rva = r.ok[aob::T_OCCL] ? r.rva[aob::T_OCCL] : 0u; }
 static bool occl_install(uint8_t* base, const CpuCaps&)
 {
+    if (!g_res.ok[aob::T_OCCL] || !prologue_ok(base, kHookOCCL)) {
+        logf("occl kernel: %s - NOT hooked", g_res.ok[aob::T_OCCL] ? "prologue mismatch" : g_res.why[aob::T_OCCL]);
+        return false;
+    }
     if (g_cfg.occlSnap && !o_Prep) g_occlSnapOn = occl_snapshot_setup(base);   // before the occl hook
     void* d = g_occlSnapOn ? (g_occlUseAvx ? (void*)&hk_OCCL_avx_snap : (void*)&hk_OCCL_sse_snap) : (g_occlUseAvx ? (void*)&hk_OCCL_avx : (void*)&hk_OCCL_sse);
     o_OCCL = (PFN_OCCL)install_hook(base, kHookOCCL, d);

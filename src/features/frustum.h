@@ -38,7 +38,9 @@ KERN_TARGET("avx2")
 static const float* hk_FrustumChunk(void* a1, const float* planes, const uint8_t* a3, const uint8_t* a4,
                                     uint32_t frustumCount, const uint8_t* chunk)
 {
-    if (frustumCount > 64) return o_FrustumChunk(a1, planes, a3, a4, frustumCount, chunk);
+    uint16_t objCount = 0;
+    if (chunk) memcpy(&objCount, chunk + 2040, 2);
+    if (!chunk || frustumCount > 64 || objCount > 60) return o_FrustumChunk(a1, planes, a3, a4, frustumCount, chunk);
     return kern::frustum_cull_chunk_avx2(a1, planes, a3, a4, frustumCount, chunk);
 }
 
@@ -46,6 +48,7 @@ static const float* hk_FrustumChunk(void* a1, const float* planes, const uint8_t
 
 static FStats g_vFrustum;
 
+KERN_TARGET("avx2")
 static uint32_t hk_Frustum(void* self, uint8_t* outFlags, uint8_t* outIndices, const float* planes, uint32_t count, const float* sphere)
 {
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
@@ -76,6 +79,7 @@ static uint32_t hk_Frustum(void* self, uint8_t* outFlags, uint8_t* outIndices, c
     return ro;
 }
 
+KERN_TARGET("avx2")
 static uint32_t hk_FrustumSph(void* self, const float* planes, const float* sphere)
 {
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
@@ -95,6 +99,7 @@ static uint32_t hk_FrustumSph(void* self, const float* planes, const float* sphe
     return ro;
 }
 
+KERN_TARGET("avx2")
 static uint32_t hk_FrustumAabb(void* self, const float* planes, const float* center, const float* extent)
 {
     const long long idx = g_vFrustum.calls.fetch_add(1, std::memory_order_relaxed);
@@ -114,6 +119,7 @@ static uint32_t hk_FrustumAabb(void* self, const float* planes, const float* cen
     return ro;
 }
 
+KERN_TARGET("avx2")
 static const float* hk_FrustumChunk(void* a1, const float* planes, const uint8_t* a3, const uint8_t* a4,
                                     uint32_t frustumCount, const uint8_t* chunk)
 {
@@ -227,7 +233,7 @@ static void frustum_bind(const aob::Result& r)
     kHookFrustumChunk.rva = r.ok[aob::T_FRUSTUM] ? r.frustumChunk : 0u;
 }
 static bool frustum_install(uint8_t* base, const CpuCaps& cpu) { return frustum_setup(base, cpu.avx2); }
-static bool frustum_installed() { return o_Frustum != nullptr; }
+static bool frustum_installed() { return g_feat[F_FRUSTUM].installed; }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* frustum_fstats() { return &g_vFrustum; }
 #endif

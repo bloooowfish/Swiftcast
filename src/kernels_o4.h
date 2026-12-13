@@ -141,7 +141,7 @@ struct Ray8 { __m256 sx, sy, sz, dx, dy, dz; };
 
 // vertices are packed float3: a 16-byte load could run past the vertex array, these loads cannot
 KERN_TARGET("avx2") static __forceinline __m128 rt_vtx(const float* vb, uint8_t i) { return _mm_maskload_ps(vb + 3 * (size_t)i, _mm_setr_epi32(-1, -1, -1, 0)); }
-static __forceinline __m128 rt_ld3(const float* p) { return _mm_insert_ps(_mm_castpd_ps(_mm_load_sd((const double*)p)), _mm_load_ss(p + 2), 0x28); }
+KERN_TARGET("avx2") static __forceinline __m128 rt_ld3(const float* p) { return _mm_insert_ps(_mm_castpd_ps(_mm_load_sd((const double*)p)), _mm_load_ss(p + 2), 0x28); }
 
 KERN_TARGET("avx2")
 static __forceinline void rt_load8(const float* vb, const uint8_t* const tr[8], int k, __m256& X, __m256& Y, __m256& Z)

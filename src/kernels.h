@@ -35,6 +35,8 @@ static inline __m128 mul_o(__m128 a, __m128 b) { __asm__("mulps %1, %0" : "+x"(a
 static inline __m128 add_o_ss(__m128 a, __m128 b) { __asm__("addss %1, %0" : "+x"(a) : "x"(b)); return a; }
 // {vex3}: LLVM's assembler otherwise swaps the sources of a commutable VEX op to get the 2-byte VEX prefix when the second
 // source is ymm8-15 (VEX3 -> VEX2 optimisation), which flips the NaN precedence; the forced 3-byte form keeps a first.
+KERN_TARGET("avx") static inline __m128 add_o128_vex(__m128 a, __m128 b) { __m128 r; __asm__("%{vex3%} vaddps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
+KERN_TARGET("avx") static inline __m128 mul_o128_vex(__m128 a, __m128 b) { __m128 r; __asm__("%{vex3%} vmulps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 KERN_TARGET("avx") static inline __m256 add_o256(__m256 a, __m256 b) { __m256 r; __asm__("%{vex3%} vaddps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 KERN_TARGET("avx") static inline __m256 mul_o256(__m256 a, __m256 b) { __m256 r; __asm__("%{vex3%} vmulps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 #else

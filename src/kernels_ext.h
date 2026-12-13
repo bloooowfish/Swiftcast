@@ -148,17 +148,25 @@ static inline bool pose_set_local_avx2(uint8_t* pose, const uint8_t* arr, uint64
 // Original sets dirty ancestor bit 0x08 and scans 0..boneIdx linearly; we walk ONLY the dirty
 // ancestor chain on stack (preserving exact SSE evaluation order without FMA).
 // ---------------------------------------------------------------------------------------------
+KERN_TARGET("avx2")
 static inline bool pose_calc_bone_model_space(uint8_t* pose, int32_t boneIdx, const float** outPtr)
 {
-    if (boneIdx < 0) return false;
+    if (!pose || !outPtr || boneIdx < 0) return false;
+    const uint8_t* skel = *(const uint8_t* const*)pose;
+    if (!skel) return false;
+    int32_t numBones = 0;
+    memcpy(&numBones, skel + 0x30, 4);
+    if (boneIdx >= numBones) return false;
     uint32_t* flags = *(uint32_t* const*)(pose + 0x28);
     uint8_t* modelPose = *(uint8_t* const*)(pose + 0x18);
+    if (!flags || !modelPose || (((uintptr_t)modelPose) & 15)) return false;
     if ((flags[boneIdx] & 2u) == 0) {
         *outPtr = (const float*)(modelPose + (size_t)boneIdx * 48);
         return true;
     }
-    const uint8_t* skel = *(const uint8_t* const*)pose;
     const int16_t* parents = *(const int16_t* const*)(skel + 0x18);
+    const uint8_t* localPose = *(const uint8_t* const*)(pose + 0x08);
+    if (!parents || !localPose || (((uintptr_t)localPose) & 15)) return false;
     int32_t chain[256];
     int depth = 0;
     int32_t cur = boneIdx;
@@ -170,7 +178,6 @@ static inline bool pose_calc_bone_model_space(uint8_t* pose, int32_t boneIdx, co
         chain[depth++] = cur;
         cur = par;
     }
-    const uint8_t* localPose = *(const uint8_t* const*)(pose + 0x08);
     if (dirtyRoot >= 0) {
         const uint8_t* src = localPose + (size_t)dirtyRoot * 48;
         uint8_t* dst = modelPose + (size_t)dirtyRoot * 48;
@@ -192,35 +199,35 @@ static inline bool pose_calc_bone_model_space(uint8_t* pose, int32_t boneIdx, co
 
         const __m128 lt = _mm_load_ps((const float*)locTf);
         const __m128 pq = _mm_load_ps((const float*)(parTf + 16));
-        const __m128 prod = _mm_mul_ps(lt, pq);
-        __m128 cross = _mm_sub_ps(_mm_mul_ps(_mm_shuffle_ps(lt, lt, 0xC9), pq),
-                                  _mm_mul_ps(_mm_shuffle_ps(pq, pq, 0xC9), lt));
+        const __m128 prod = mul_o128_vex(lt, pq);
+        __m128 cross = _mm_sub_ps(mul_o128_vex(_mm_shuffle_ps(lt, lt, 0xC9), pq),
+                                  mul_o128_vex(_mm_shuffle_ps(pq, pq, 0xC9), lt));
         const __m128 pqw = _mm_shuffle_ps(pq, pq, 0xFF);
-        cross = _mm_mul_ps(_mm_shuffle_ps(cross, cross, 0xC9), pqw);
-        __m128 dot = _mm_add_ps(_mm_shuffle_ps(prod, prod, 0x55), _mm_shuffle_ps(prod, prod, 0x00));
-        dot = _mm_add_ps(dot, _mm_shuffle_ps(prod, prod, 0xAA));
-        const __m128 wterm = _mm_mul_ps(_mm_sub_ps(_mm_mul_ps(pqw, pqw), half), lt);
-        __m128 tr = _mm_add_ps(_mm_add_ps(_mm_mul_ps(dot, pq), wterm), cross);
-        tr = _mm_add_ps(tr, tr);
-        tr = _mm_add_ps(tr, _mm_load_ps((const float*)parTf));
+        cross = mul_o128_vex(_mm_shuffle_ps(cross, cross, 0xC9), pqw);
+        __m128 dot = add_o128_vex(_mm_shuffle_ps(prod, prod, 0x55), _mm_shuffle_ps(prod, prod, 0x00));
+        dot = add_o128_vex(dot, _mm_shuffle_ps(prod, prod, 0xAA));
+        const __m128 wterm = mul_o128_vex(_mm_sub_ps(mul_o128_vex(pqw, pqw), half), lt);
+        __m128 tr = add_o128_vex(add_o128_vex(mul_o128_vex(dot, pq), wterm), cross);
+        tr = add_o128_vex(tr, tr);
+        tr = add_o128_vex(tr, _mm_load_ps((const float*)parTf));
         _mm_store_ps((float*)outTf, tr);
 
         const __m128 lq = _mm_load_ps((const float*)(locTf + 16));
         const __m128 lqw = _mm_shuffle_ps(lq, lq, 0xFF);
-        const __m128 pqxLq = _mm_mul_ps(pq, lq);
-        __m128 rvec = _mm_sub_ps(_mm_mul_ps(_mm_shuffle_ps(lq, lq, 0xC9), pq),
-                                 _mm_mul_ps(_mm_shuffle_ps(pq, pq, 0xC9), lq));
+        const __m128 pqxLq = mul_o128_vex(pq, lq);
+        __m128 rvec = _mm_sub_ps(mul_o128_vex(_mm_shuffle_ps(lq, lq, 0xC9), pq),
+                                 mul_o128_vex(_mm_shuffle_ps(pq, pq, 0xC9), lq));
         rvec = _mm_shuffle_ps(rvec, rvec, 0xC9);
-        rvec = _mm_add_ps(rvec, _mm_mul_ps(lq, pqw));
-        rvec = _mm_add_ps(rvec, _mm_mul_ps(pq, lqw));
-        __m128 qdot = _mm_add_ps(_mm_shuffle_ps(pqxLq, pqxLq, 0x55), _mm_shuffle_ps(pqxLq, pqxLq, 0x00));
-        qdot = _mm_add_ps(qdot, _mm_shuffle_ps(pqxLq, pqxLq, 0xAA));
-        const __m128 rw = _mm_sub_ps(_mm_mul_ps(lqw, pqw), qdot);
+        rvec = add_o128_vex(rvec, mul_o128_vex(lq, pqw));
+        rvec = add_o128_vex(rvec, mul_o128_vex(pq, lqw));
+        __m128 qdot = add_o128_vex(_mm_shuffle_ps(pqxLq, pqxLq, 0x55), _mm_shuffle_ps(pqxLq, pqxLq, 0x00));
+        qdot = add_o128_vex(qdot, _mm_shuffle_ps(pqxLq, pqxLq, 0xAA));
+        const __m128 rw = _mm_sub_ps(mul_o128_vex(lqw, pqw), qdot);
         const __m128 rhi = _mm_unpackhi_ps(rvec, rw);
         _mm_store_ps((float*)(outTf + 16), _mm_shuffle_ps(rvec, rhi, 0xC4));
 
         _mm_store_ps((float*)(outTf + 32),
-                     _mm_mul_ps(_mm_load_ps((const float*)(parTf + 32)), _mm_load_ps((const float*)(locTf + 32))));
+                     mul_o128_vex(_mm_load_ps((const float*)(parTf + 32)), _mm_load_ps((const float*)(locTf + 32))));
         flags[b] &= ~0xAu;
     }
     *outPtr = (const float*)(modelPose + (size_t)boneIdx * 48);
@@ -259,6 +266,7 @@ static inline bool pcb_decode_fits(const uint8_t* node)
 }
 static inline __m128 load3f(const float* p) { return _mm_movelh_ps(_mm_castpd_ps(_mm_load_sd((const double*)p)), _mm_load_ss(p + 2)); }
 // Decodes the compressed vertices of 'node' into buf + 3*numRaw (raw vertices are the caller's memcpy).
+KERN_TARGET("sse4.1")
 static inline void pcb_decode_leaf(float* buf, const uint8_t* node, float k65535)
 {
     uint16_t nc, nr; memcpy(&nc, node + 0x28, 2); memcpy(&nr, node + 0x2C, 2);
@@ -585,7 +593,7 @@ static inline const float* frustum_cull_chunk_avx2(void* a1, const float* planes
 {
     uint32_t objCount = 0;
     memcpy(&objCount, chunk + 2040, 2);
-    if (!objCount || !frustumCount) return planes;
+    if (!objCount || !frustumCount || objCount > 60 || frustumCount > 64) return planes;
     uint8_t* visBase = nullptr;
     memcpy(&visBase, (const uint8_t*)a1 + 32, 8);
     const __m256 zero = _mm256_setzero_ps();
@@ -666,6 +674,7 @@ static inline const float* frustum_cull_chunk_avx2(void* a1, const float* planes
 // ---------------------------------------------------------------------------------------------
 struct CullTrimShadow {
     std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    std::atomic<uint64_t> epoch{0};
     const void* lastMgr = nullptr;
     const void* lastBuf = nullptr;
     alignas(32) uint32_t prevMask[1280] = {};
@@ -675,6 +684,7 @@ static inline void cull_trim_reset_shadow()
 {
     CullTrimShadow& s = cull_trim_state();
     while (s.lock.test_and_set(std::memory_order_acquire)) {}
+    s.epoch.fetch_add(1, std::memory_order_release);
     s.lastMgr = nullptr;
     s.lastBuf = nullptr;
     memset(s.prevMask, 0, sizeof(s.prevMask));
@@ -691,7 +701,13 @@ static inline void cull_trim_clear_avx2(void* mgr)
     }
     if (!buf) return;
     CullTrimShadow& s = cull_trim_state();
+    const uint64_t ep = s.epoch.load(std::memory_order_acquire);
     while (s.lock.test_and_set(std::memory_order_acquire)) {}
+    if (s.epoch.load(std::memory_order_acquire) != ep) {
+        memset(buf, 0, 40960ULL * 16ULL);
+        s.lock.clear(std::memory_order_release);
+        return;
+    }
     if (!cur || s.lastMgr != mgr || s.lastBuf != buf) {
         memset(buf, 0, 40960ULL * 16ULL);
         if (cur) memcpy(s.prevMask, cur, sizeof(s.prevMask));
@@ -763,47 +779,53 @@ static inline uint64_t cull_bucket_scan_avx2(const void* mgr, uint32_t viewIdx,
 // Preserves exact IEEE-754 operations & parenthesization of sub_142004460 + sub_14201D290 + sub_14201EC10,
 // including 0.0f*rot terms (identical NaN/Inf/-0.0 output).
 // ---------------------------------------------------------------------------------------------
+#define KERN_QS_TO_MAT4_BODY(ADD, MUL)                                                                                          \
+    const __m128 oneZero = _mm_set_ps(0.0f, 0.0f, 0.0f, 1.0f);                                                                  \
+    const __m128 neg0 = _mm_castsi128_ps(_mm_set_epi32(int(0x80000000), int(0x80000000), int(0x80000000), 0));                  \
+    const __m128 neg1 = _mm_castsi128_ps(_mm_set_epi32(int(0x80000000), int(0x80000000), 0, int(0x80000000)));                  \
+    const __m128 v3 = ADD(a1, a1);                                                                                              \
+    const __m128 v4_s = _mm_mul_ss(a1, v3);                                                                                     \
+    const __m128 v5 = MUL(_mm_shuffle_ps(v3, v3, 165), _mm_shuffle_ps(a1, a1, 65));                                             \
+    const __m128 diag2 = _mm_sub_ss(_mm_sub_ss(oneZero, v4_s), v5);                                                             \
+    const __m128 v6 = _mm_move_ss(oneZero, diag2);                                                                              \
+    __m128 v7 = _mm_xor_ps(neg0, v5);                                                                                           \
+    __m128 v8 = _mm_xor_ps(MUL(_mm_shuffle_ps(a1, a1, 254), _mm_shuffle_ps(v3, v3, 26)), neg1);                                 \
+    v8 = _mm_move_ss(v8, _mm_add_ss(v8, oneZero));                                                                              \
+    const __m128 r0 = _mm_sub_ps(v8, v7);                                                                                       \
+    v7 = _mm_move_ss(v7, v4_s);                                                                                                 \
+    const __m128 r1_sub = _mm_sub_ps(_mm_xor_ps(neg0, v8), v7);                                                                 \
+    const __m128 r1 = _mm_shuffle_ps(r1_sub, r1_sub, 177);                                                                      \
+    const __m128 hi = _mm_movehl_ps(r1, r1);                                                                                    \
+    const __m128 r0_mod = _mm_castpd_ps(_mm_move_sd(_mm_castps_pd(r0), _mm_castps_pd(hi)));                                     \
+    const __m128 r2 = _mm_shuffle_ps(r0_mod, v6, 141);                                                                          \
+    const __m128 kM0 = _mm_set_ps(0.0f, 0.0f, 0.0f, 1.0f);                                                                      \
+    const __m128 kM1 = _mm_set_ps(0.0f, 0.0f, 1.0f, 0.0f);                                                                      \
+    const __m128 kM2 = _mm_set_ps(0.0f, 1.0f, 0.0f, 0.0f);                                                                      \
+    const __m128 s0 = MUL(a2, kM0);                                                                                             \
+    const __m128 s1 = MUL(a2, kM1);                                                                                             \
+    const __m128 s2 = MUL(a2, kM2);                                                                                             \
+    const __m128 m0 = ADD(ADD(MUL(_mm_shuffle_ps(s0, s0, 0x55), r1), MUL(_mm_shuffle_ps(s0, s0, 0x00), r0)), MUL(_mm_shuffle_ps(s0, s0, 0xAA), r2)); \
+    const __m128 m1 = ADD(ADD(MUL(_mm_shuffle_ps(s1, s1, 0x55), r1), MUL(_mm_shuffle_ps(s1, s1, 0x00), r0)), MUL(_mm_shuffle_ps(s1, s1, 0xAA), r2)); \
+    const __m128 m2 = ADD(ADD(MUL(_mm_shuffle_ps(s2, s2, 0x55), r1), MUL(_mm_shuffle_ps(s2, s2, 0x00), r0)), MUL(_mm_shuffle_ps(s2, s2, 0xAA), r2)); \
+    const __m128i sh0 = _mm_srli_si128(_mm_slli_si128(_mm_castps_si128(m0), 4), 4);                                              \
+    const __m128i sh1 = _mm_srli_si128(_mm_slli_si128(_mm_castps_si128(m1), 4), 4);                                              \
+    const __m128i sh2 = _mm_srli_si128(_mm_slli_si128(_mm_castps_si128(m2), 4), 4);                                              \
+    const __m128 ones = _mm_set1_ps(1.0f);                                                                                      \
+    out[0] = _mm_castsi128_ps(sh0);                                                                                             \
+    out[1] = _mm_castsi128_ps(sh1);                                                                                             \
+    out[2] = _mm_castsi128_ps(sh2);                                                                                             \
+    out[3] = _mm_shuffle_ps(a0, _mm_unpackhi_ps(a0, ones), 196);
+
 static inline void qs_to_mat4_regs(__m128 a0, __m128 a1, __m128 a2, __m128 out[4])
 {
-    const __m128 oneZero = _mm_set_ps(0.0f, 0.0f, 0.0f, 1.0f);
-    const __m128 neg0 = _mm_castsi128_ps(_mm_set_epi32(int(0x80000000), int(0x80000000), int(0x80000000), 0));
-    const __m128 neg1 = _mm_castsi128_ps(_mm_set_epi32(int(0x80000000), int(0x80000000), 0, int(0x80000000)));
-    const __m128 v3 = _mm_add_ps(a1, a1);
-    const __m128 v4_s = _mm_mul_ss(a1, v3);
-    const __m128 v5 = _mm_mul_ps(_mm_shuffle_ps(v3, v3, 165), _mm_shuffle_ps(a1, a1, 65));
-    const __m128 diag2 = _mm_sub_ss(_mm_sub_ss(oneZero, v4_s), v5);
-    const __m128 v6 = _mm_move_ss(oneZero, diag2);
-    __m128 v7 = _mm_xor_ps(neg0, v5);
-    __m128 v8 = _mm_xor_ps(_mm_mul_ps(_mm_shuffle_ps(a1, a1, 254), _mm_shuffle_ps(v3, v3, 26)), neg1);
-    v8 = _mm_move_ss(v8, _mm_add_ss(v8, oneZero));
-    const __m128 r0 = _mm_sub_ps(v8, v7);
-    v7 = _mm_move_ss(v7, v4_s);
-    const __m128 r1 = _mm_shuffle_ps(_mm_sub_ps(_mm_xor_ps(neg0, v8), v7), _mm_sub_ps(_mm_xor_ps(neg0, v8), v7), 177);
-    const __m128 hi = _mm_movehl_ps(r1, r1);
-    const __m128 r0_mod = _mm_castpd_ps(_mm_move_sd(_mm_castps_pd(r0), _mm_castps_pd(hi)));
-    const __m128 r2 = _mm_shuffle_ps(r0_mod, v6, 141);
-
-    // sub_142004968 + sub_14201D290: scale masks preserve -0.0f and non-finite * 0.0f = QNaN
-    const __m128 kM0 = _mm_set_ps(0.0f, 0.0f, 0.0f, 1.0f);
-    const __m128 kM1 = _mm_set_ps(0.0f, 0.0f, 1.0f, 0.0f);
-    const __m128 kM2 = _mm_set_ps(0.0f, 1.0f, 0.0f, 0.0f);
-    const __m128 s0 = _mm_mul_ps(a2, kM0);
-    const __m128 s1 = _mm_mul_ps(a2, kM1);
-    const __m128 s2 = _mm_mul_ps(a2, kM2);
-    const __m128 m0 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(s0, s0, 0x55), r1), _mm_mul_ps(_mm_shuffle_ps(s0, s0, 0x00), r0)), _mm_mul_ps(_mm_shuffle_ps(s0, s0, 0xAA), r2));
-    const __m128 m1 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(s1, s1, 0x55), r1), _mm_mul_ps(_mm_shuffle_ps(s1, s1, 0x00), r0)), _mm_mul_ps(_mm_shuffle_ps(s1, s1, 0xAA), r2));
-    const __m128 m2 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(s2, s2, 0x55), r1), _mm_mul_ps(_mm_shuffle_ps(s2, s2, 0x00), r0)), _mm_mul_ps(_mm_shuffle_ps(s2, s2, 0xAA), r2));
-
-    // sub_14201EC10: clear lane 3 of cols 0..2, set lane 3 of col 3 to 1.0f
-    const __m128i sh0 = _mm_srli_si128(_mm_slli_si128(_mm_castps_si128(m0), 4), 4);
-    const __m128i sh1 = _mm_srli_si128(_mm_slli_si128(_mm_castps_si128(m1), 4), 4);
-    const __m128i sh2 = _mm_srli_si128(_mm_slli_si128(_mm_castps_si128(m2), 4), 4);
-    const __m128 ones = _mm_set1_ps(1.0f);
-    out[0] = _mm_castsi128_ps(sh0);
-    out[1] = _mm_castsi128_ps(sh1);
-    out[2] = _mm_castsi128_ps(sh2);
-    out[3] = _mm_shuffle_ps(a0, _mm_unpackhi_ps(a0, ones), 196);
+    KERN_QS_TO_MAT4_BODY(add_o, mul_o)
 }
+KERN_TARGET("avx")
+static inline void qs_to_mat4_regs_vex(__m128 a0, __m128 a1, __m128 a2, __m128 out[4])
+{
+    KERN_QS_TO_MAT4_BODY(add_o128_vex, mul_o128_vex)
+}
+#undef KERN_QS_TO_MAT4_BODY
 static inline void qs_to_mat4_sse(const float* qs, float* out4x4)
 {
     __m128 c[4];
@@ -867,7 +889,7 @@ static inline void skinning_build_loop(const SkinLoopArgs* a)
             }
         }
         __m128 col[4];
-        qs_to_mat4_regs(_mm_loadu_ps(tf), _mm_loadu_ps(tf + 4), _mm_loadu_ps(tf + 8), col);
+        qs_to_mat4_regs_vex(_mm_loadu_ps(tf), _mm_loadu_ps(tf + 4), _mm_loadu_ps(tf + 8), col);
 
         __m128 t0 = _mm_move_ss(_mm_shuffle_ps(col[0], col[0], 0x1B), zero);
         __m128 t1 = _mm_move_ss(_mm_shuffle_ps(col[1], col[1], 0x1B), zero);
@@ -876,9 +898,9 @@ static inline void skinning_build_loop(const SkinLoopArgs* a)
         _MM_TRANSPOSE4_PS(t0, t1, t2, t3);
 
         auto mul_world = [&](__m128 w) -> __m128 {
-            return _mm_add_ps(
-                _mm_add_ps(_mm_mul_ps(t0, _mm_shuffle_ps(w, w, 0x00)), _mm_mul_ps(t1, _mm_shuffle_ps(w, w, 0x55))),
-                _mm_add_ps(_mm_mul_ps(t2, _mm_shuffle_ps(w, w, 0xAA)), _mm_mul_ps(t3, _mm_shuffle_ps(w, w, 0xFF))));
+            return add_o128_vex(
+                add_o128_vex(mul_o128_vex(t0, _mm_shuffle_ps(w, w, 0x00)), mul_o128_vex(t1, _mm_shuffle_ps(w, w, 0x55))),
+                add_o128_vex(mul_o128_vex(t2, _mm_shuffle_ps(w, w, 0xAA)), mul_o128_vex(t3, _mm_shuffle_ps(w, w, 0xFF))));
         };
         const __m128 vr0 = mul_world(w0);
         const __m128 vr1 = mul_world(w1);
@@ -888,9 +910,9 @@ static inline void skinning_build_loop(const SkinLoopArgs* a)
         const __m128 ib1 = _mm_loadu_ps(inv + 4);
         const __m128 ib2 = _mm_loadu_ps(inv + 8);
         auto mul_inv = [&](__m128 vr) -> __m128 {
-            return _mm_add_ps(
-                _mm_add_ps(_mm_mul_ps(ib0, _mm_shuffle_ps(vr, vr, 0x00)), _mm_mul_ps(ib1, _mm_shuffle_ps(vr, vr, 0x55))),
-                _mm_add_ps(_mm_mul_ps(ib2, _mm_shuffle_ps(vr, vr, 0xAA)), _mm_mul_ps(ib3, _mm_shuffle_ps(vr, vr, 0xFF))));
+            return add_o128_vex(
+                add_o128_vex(mul_o128_vex(ib0, _mm_shuffle_ps(vr, vr, 0x00)), mul_o128_vex(ib1, _mm_shuffle_ps(vr, vr, 0x55))),
+                add_o128_vex(mul_o128_vex(ib2, _mm_shuffle_ps(vr, vr, 0xAA)), mul_o128_vex(ib3, _mm_shuffle_ps(vr, vr, 0xFF))));
         };
         const __m128 r0 = mul_inv(vr0);
         const __m128 r1 = mul_inv(vr1);

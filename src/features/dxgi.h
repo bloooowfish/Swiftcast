@@ -10,10 +10,11 @@ typedef HRESULT(STDMETHODCALLTYPE* PFN_CreateSwapChain)(IDXGIFactory*, IUnknown*
 typedef HRESULT(STDMETHODCALLTYPE* PFN_CreateSwapChainForHwnd)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
                                                                const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
 typedef HRESULT(STDMETHODCALLTYPE* PFN_Present)(IDXGISwapChain*, UINT, UINT);
+typedef ULONG(STDMETHODCALLTYPE* PFN_Release)(IDXGISwapChain*);
 typedef HRESULT(STDMETHODCALLTYPE* PFN_SetFullscreenState)(IDXGISwapChain*, BOOL, IDXGIOutput*);
 typedef HRESULT(STDMETHODCALLTYPE* PFN_ResizeBuffers)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 
-static PFN_CreateDXGIFactory o_CreateDXGIFactory;
+static PFN_CreateDXGIFactory o_CreateDXGIFactory, o_CreateDXGIFactory1;
 static PFN_D3D11CreateDevice o_D3D11CreateDevice;
 
 // vtable slot registry: several COM classes may be involved (overlays, wrappers).
@@ -50,13 +51,14 @@ static void vt_hook(void* obj, int slot, void* fn, const char* what)
 }
 
 struct SwapState {
-    IDXGISwapChain* sc;
+    std::atomic<IDXGISwapChain*> sc{nullptr};
     ID3D11DeviceContext* ctx;
     UINT buffers, addedFlags;
     bool tearing, fullscreen;
     std::atomic<long long> frames{0}, tearingFrames{0}, failed{0};
 };
 static SwapState g_swap;
+static SRWLOCK g_swapLock = SRWLOCK_INIT;
 
 static const char* fmt_name(DXGI_FORMAT f)
 {
@@ -89,6 +91,7 @@ static bool tearing_supported(IUnknown* factory)
 }
 
 static void apply_max_latency(IUnknown* dev, const char* where);
+static ULONG STDMETHODCALLTYPE hk_Release(IDXGISwapChain* sc);
 static HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags);
 static HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL fs, IDXGIOutput* out);
 static HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags);
@@ -98,16 +101,21 @@ static void register_swapchain(IDXGISwapChain* sc, IUnknown* dev, UINT buffers, 
     ID3D11DeviceContext* ctx = nullptr;
     ID3D11Device* d3d = nullptr;
     if (dev && SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device), (void**)&d3d)) && d3d) {
-        d3d->GetImmediateContext(&ctx);   // reference kept for the life of the process
+        d3d->GetImmediateContext(&ctx);
         d3d->Release();
     }
-    if (g_swap.ctx) g_swap.ctx->Release();
+    ID3D11DeviceContext* oldCtx = nullptr;
+    AcquireSRWLockExclusive(&g_swapLock);
+    oldCtx = g_swap.ctx;
     g_swap.ctx = ctx;
     g_swap.buffers = buffers;
     g_swap.addedFlags = added;
     g_swap.tearing = tearing;
     g_swap.fullscreen = false;
-    g_swap.sc = sc;
+    g_swap.sc.store(sc, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_swapLock);
+    if (oldCtx) oldCtx->Release();
+    vt_hook(sc, 2, (void*)&hk_Release, "IDXGISwapChain::Release");
     vt_hook(sc, 8, (void*)&hk_Present, "IDXGISwapChain::Present");
     vt_hook(sc, 10, (void*)&hk_SetFullscreenState, "IDXGISwapChain::SetFullscreenState");
     vt_hook(sc, 13, (void*)&hk_ResizeBuffers, "IDXGISwapChain::ResizeBuffers");
@@ -194,12 +202,45 @@ static HRESULT STDMETHODCALLTYPE hk_CreateSwapChainForHwnd(IDXGIFactory2* f, IUn
     return hr;
 }
 
+static ULONG STDMETHODCALLTYPE hk_Release(IDXGISwapChain* sc)
+{
+    auto orig = (PFN_Release)vt_orig(sc, 2);
+    if (!orig) return 0;
+    const ULONG rc = orig(sc);
+    if (rc == 0) {
+        ID3D11DeviceContext* oldCtx = nullptr;
+        AcquireSRWLockExclusive(&g_swapLock);
+        if (g_swap.sc.load(std::memory_order_acquire) == sc) {
+            g_swap.sc.store(nullptr, std::memory_order_release);
+            oldCtx = g_swap.ctx;
+            g_swap.ctx = nullptr;
+        }
+        ReleaseSRWLockExclusive(&g_swapLock);
+        if (oldCtx) oldCtx->Release();
+    }
+    return rc;
+}
+
 static HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags)
 {
     auto orig = (PFN_Present)vt_orig(sc, 8);
     if (!orig) return E_FAIL;
-    if (sc != g_swap.sc) return orig(sc, sync, flags);
-    if (g_swap.tearing && sync == 0 && !g_swap.fullscreen && !(flags & DXGI_PRESENT_TEST)) {
+    ID3D11DeviceContext* ctx = nullptr;
+    bool useTearing = false;
+    bool matched = false;
+    const bool wantRebind = g_cfg.flipRebind != 0;
+    AcquireSRWLockShared(&g_swapLock);
+    if (sc == g_swap.sc.load(std::memory_order_acquire)) {
+        matched = true;
+        useTearing = g_swap.tearing && sync == 0 && !g_swap.fullscreen && !(flags & DXGI_PRESENT_TEST);
+        if (wantRebind && g_swap.ctx) {
+            ctx = g_swap.ctx;
+            ctx->AddRef();
+        }
+    }
+    ReleaseSRWLockShared(&g_swapLock);
+    if (!matched) return orig(sc, sync, flags);
+    if (useTearing) {
         flags |= DXGI_PRESENT_ALLOW_TEARING;
         g_swap.tearingFrames.fetch_add(1, std::memory_order_relaxed);
     }
@@ -207,15 +248,25 @@ static HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT 
     // game's output-merger binding so the game sees the same state it had with the BLT swap chain.
     ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* dsv = nullptr;
-    ID3D11DeviceContext* ctx = g_cfg.flipRebind ? g_swap.ctx : nullptr;
     if (ctx) ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
     HRESULT hr = orig(sc, sync, flags);
+    if (hr == DXGI_ERROR_INVALID_CALL && (flags & DXGI_PRESENT_ALLOW_TEARING)) {
+        BOOL fs = FALSE;
+        if (SUCCEEDED(sc->GetFullscreenState(&fs, nullptr))) {
+            AcquireSRWLockExclusive(&g_swapLock);
+            if (sc == g_swap.sc.load(std::memory_order_acquire)) g_swap.fullscreen = (fs != FALSE);
+            ReleaseSRWLockExclusive(&g_swapLock);
+        }
+        flags &= ~(UINT)DXGI_PRESENT_ALLOW_TEARING;
+        hr = orig(sc, sync, flags);
+    }
     if (ctx) {
         UINT n = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;
         while (n && !rtv[n - 1]) --n;
         if (n || dsv) ctx->OMSetRenderTargets(n, rtv, dsv);
         for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) if (rtv[i]) rtv[i]->Release();
         if (dsv) dsv->Release();
+        ctx->Release();
     }
     const long long fr = g_swap.frames.fetch_add(1, std::memory_order_relaxed);
     if (FAILED(hr) && hr != DXGI_STATUS_OCCLUDED) {
@@ -230,8 +281,12 @@ static HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL 
     auto orig = (PFN_SetFullscreenState)vt_orig(sc, 10);
     if (!orig) return E_FAIL;
     HRESULT hr = orig(sc, fs, output);
-    if (sc == g_swap.sc) {
-        if (SUCCEEDED(hr)) g_swap.fullscreen = fs != FALSE;
+    if (sc == g_swap.sc.load(std::memory_order_acquire)) {
+        if (SUCCEEDED(hr)) {
+            AcquireSRWLockExclusive(&g_swapLock);
+            if (sc == g_swap.sc.load(std::memory_order_acquire)) g_swap.fullscreen = fs != FALSE;
+            ReleaseSRWLockExclusive(&g_swapLock);
+        }
         logf("dxgi: SetFullscreenState(%d) hr=0x%08X", (int)fs, (unsigned)hr);
     }
     return hr;
@@ -241,10 +296,19 @@ static HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count
 {
     auto orig = (PFN_ResizeBuffers)vt_orig(sc, 13);
     if (!orig) return E_FAIL;
-    if (sc != g_swap.sc) return orig(sc, count, w, h, fmt, flags);
+    bool matched = false;
+    UINT minBuffers = 0, addedFlags = 0;
+    AcquireSRWLockShared(&g_swapLock);
+    if (sc == g_swap.sc.load(std::memory_order_acquire)) {
+        matched = true;
+        minBuffers = g_swap.buffers;
+        addedFlags = g_swap.addedFlags;
+    }
+    ReleaseSRWLockShared(&g_swapLock);
+    if (!matched) return orig(sc, count, w, h, fmt, flags);
     const UINT gameCount = count, gameFlags = flags;
-    if (count != 0 && count < g_swap.buffers) count = g_swap.buffers;   // flip model needs >= 2
-    flags |= g_swap.addedFlags;                                         // ALLOW_TEARING must stay consistent
+    if (count != 0 && count < minBuffers) count = minBuffers;   // flip model needs >= 2
+    flags |= addedFlags;                                         // ALLOW_TEARING must stay consistent
     HRESULT hr = orig(sc, count, w, h, fmt, flags);
     logf("dxgi: ResizeBuffers(%u->%u, %ux%u, %s, flags 0x%X->0x%X) hr=0x%08X", gameCount, count, w, h, fmt_name(fmt), gameFlags, flags,
          (unsigned)hr);
@@ -265,7 +329,8 @@ static void apply_max_latency(IUnknown* dev, const char* where)
     if (before != want) hr = d1->SetMaximumFrameLatency(want);
     d1->GetMaximumFrameLatency(&after);
     d1->Release();
-    if (g_latBefore.load() < 0) g_latBefore.store((int)before);
+    int expected = -1;
+    g_latBefore.compare_exchange_strong(expected, (int)before);
     g_latApplied.store((int)after);
     if (before != want) logf("dxgi: %s: IDXGIDevice1::SetMaximumFrameLatency(%u) hr=0x%08X, latency %u -> %u", where, want, (unsigned)hr, before, after);
     else logf("dxgi: %s: maximum frame latency already %u - not set again", where, after);
@@ -288,6 +353,13 @@ static HRESULT WINAPI hk_CreateDXGIFactory(REFIID riid, void** pp)
 {
     HRESULT hr = o_CreateDXGIFactory(riid, pp);
     if (SUCCEEDED(hr) && pp && *pp) hook_factory((IUnknown*)*pp, "IDXGIFactory::CreateSwapChain (CreateDXGIFactory)");
+    return hr;
+}
+
+static HRESULT WINAPI hk_CreateDXGIFactory1(REFIID riid, void** pp)
+{
+    HRESULT hr = o_CreateDXGIFactory1(riid, pp);
+    if (SUCCEEDED(hr) && pp && *pp) hook_factory((IUnknown*)*pp, "IDXGIFactory::CreateSwapChain (CreateDXGIFactory1)");
     return hr;
 }
 
@@ -323,7 +395,8 @@ static void** find_iat_slot(uint8_t* base, const char* dll, const char* fn)
     if (!dir.VirtualAddress) return nullptr;
     for (auto imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; ++imp) {
         if (_stricmp((const char*)(base + imp->Name), dll) != 0) continue;
-        auto names = (IMAGE_THUNK_DATA64*)(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
+        if (!imp->OriginalFirstThunk) return nullptr;
+        auto names = (IMAGE_THUNK_DATA64*)(base + imp->OriginalFirstThunk);
         auto iat = (IMAGE_THUNK_DATA64*)(base + imp->FirstThunk);
         for (; names->u1.AddressOfData; ++names, ++iat) {
             if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
@@ -351,7 +424,10 @@ static bool patch_iat(uint8_t* base, const char* dll, const char* fn, void* hook
 // only the D3D11CreateDevice import, SetMaximumFrameLatency on the new device; no factory, Present or ResizeBuffers hook.
 static void dxgi_install(uint8_t* base)
 {
-    if (g_cfg.flip) patch_iat(base, "dxgi.dll", "CreateDXGIFactory", (void*)&hk_CreateDXGIFactory, (void**)&o_CreateDXGIFactory);
+    if (g_cfg.flip) {
+        patch_iat(base, "dxgi.dll", "CreateDXGIFactory", (void*)&hk_CreateDXGIFactory, (void**)&o_CreateDXGIFactory);
+        patch_iat(base, "dxgi.dll", "CreateDXGIFactory1", (void*)&hk_CreateDXGIFactory1, (void**)&o_CreateDXGIFactory1);
+    }
     if (g_cfg.flip || g_cfg.maxLatency > 0)
         patch_iat(base, "d3d11.dll", "D3D11CreateDevice", (void*)&hk_D3D11CreateDevice, (void**)&o_D3D11CreateDevice);
 }
