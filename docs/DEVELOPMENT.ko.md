@@ -66,8 +66,8 @@ KERN_TARGET("avx") static inline __m256 add_o256(__m256 a, __m256 b) {
 상태 창이나 진단 시 `feat_intact()`가 패치한 바이트 시퀀스를 다시 읽어 타 모드가 덮어썼는지(`OVERWRITTEN`) 검사하며, 추적 가능한 경우 `feat_overwriter()`로 덮어쓴 모듈명을 식별하고 위험한 토글을 잠급니다.
 
 ### 3. 프록시 DLL 구성 (`version.dll` vs `dinput8.dll`)
-- **리테일 클라이언트**: `ffxiv_dx11.exe`가 `version.dll`과 `dinput8.dll`을 모두 정적 임포트합니다. 릴리즈 배포(`.\build.ps1 -ReleaseOnly`)는 다른 모드와 파일명이 겹치지 않는 `version.dll`만 빌드합니다.
-- **EVERCOLD BENCH**: 벤치마크 실행 파일은 `dinput8.dll`만 임포트하고 `version.dll`을 임포트하지 않으므로, 일반/개발 빌드(`.\build.ps1`)에서는 `dinput8.dll`과 `version.dll`을 모두 생성합니다.
+- **리테일 클라이언트**: `ffxiv_dx11.exe`가 `version.dll`과 `dinput8.dll`을 모두 정적 임포트합니다. 릴리즈 배포(`.\scripts\build.ps1 -ReleaseOnly`)는 다른 모드와 파일명이 겹치지 않는 `version.dll`만 빌드합니다.
+- **EVERCOLD BENCH**: 벤치마크 실행 파일은 `dinput8.dll`만 임포트하고 `version.dll`을 임포트하지 않으므로, 일반/개발 빌드(`.\scripts\build.ps1`)에서는 `dinput8.dll`과 `version.dll`을 모두 생성합니다.
 
 ---
 

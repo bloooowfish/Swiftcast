@@ -52,7 +52,7 @@ jobs:
           } else {
               "v$ver"
           }
-          .\build.ps1 -ReleaseOnly -Version $ver
+          .\scripts\build.ps1 -ReleaseOnly -Version $ver
           "ver=$ver" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 

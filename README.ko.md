@@ -46,9 +46,9 @@
 
 ## 빌드 및 상세 문서
 
-- 전체 빌드 (전체 DLL 변형 + 오프라인 셀프테스트 17종): `.\build.ps1`
-- 릴리즈 단일 DLL 빌드 (`out\perf\version.dll`): `.\build.ps1 -ReleaseOnly`
-- 오프라인 전체 검증 실행: `.\run_offline_tests.ps1`
+- 전체 빌드 (전체 DLL 변형 + 오프라인 셀프테스트 17종): `.\scripts\build.ps1`
+- 릴리즈 단일 DLL 빌드 (`out\perf\version.dll`): `.\scripts\build.ps1 -ReleaseOnly`
+- 오프라인 전체 검증 실행: `.\scripts\run_offline_tests.ps1`
 
 각 최적화의 원본 코드 비효율과 실제 코드/SIMD 기반 개선 원리는 기술 상세 문서([한국어](docs/DEVELOPMENT.ko.md) | [English](docs/DEVELOPMENT.md))를 참고하세요.
 

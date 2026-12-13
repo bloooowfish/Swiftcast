@@ -46,9 +46,9 @@ Close the game and delete `version.dll` and `swiftcast.ini` (and optionally `swi
 
 ## Build & Documentation
 
-- Full build (all DLL variants + 17 offline self-tests): `.\build.ps1`
-- Release DLL only (`out\perf\version.dll`): `.\build.ps1 -ReleaseOnly`
-- Offline verification suite: `.\run_offline_tests.ps1`
+- Full build (all DLL variants + 17 offline self-tests): `.\scripts\build.ps1`
+- Release DLL only (`out\perf\version.dll`): `.\scripts\build.ps1 -ReleaseOnly`
+- Offline verification suite: `.\scripts\run_offline_tests.ps1`
 
 For code-level details on each optimization and its stock counterpart, see the Technical Reference ([English](docs/DEVELOPMENT.md) | [한국어](docs/DEVELOPMENT.ko.md)).
 

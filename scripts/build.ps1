@@ -1,4 +1,4 @@
-# build.ps1 - builds out\perf\{dinput8,version}.dll, out\verify\{dinput8,version}.dll (VERIFY_EQUIVALENCE) and the offline tests.
+# scripts/build.ps1 - builds out\perf\{dinput8,version}.dll, out\verify\{dinput8,version}.dll (VERIFY_EQUIVALENCE) and the offline tests.
 # With -ReleaseOnly, builds only out\perf\version.dll (used by GitHub Actions release packaging).
 # source_hash = SHA-256 (first 6 bytes) over all .h / .cpp files under src\ (sorted by path)
 # Toolchain: clang-cl + VS 2022 libs / Windows SDK via vcvars64. No FMA contraction.
@@ -7,7 +7,7 @@ param(
     [string]$Version = ''
 )
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot
 if (-not $Version -and (Test-Path -LiteralPath "$root\version.txt")) {
     $Version = (Get-Content -Raw -LiteralPath "$root\version.txt").Trim()
 }

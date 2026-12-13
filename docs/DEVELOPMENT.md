@@ -65,8 +65,8 @@ The `.text` section is patched once at startup using minimal redirects into a ne
 Status checks re-read every patched byte sequence (`feat_intact()`); external overwrites are surfaced as `OVERWRITTEN`, resolved to the overwriting module name when traceable (`feat_overwriter()`), and locked against unsafe toggling.
 
 ### 3. Proxy Variants (`version.dll` vs `dinput8.dll`)
-- **Retail client**: `ffxiv_dx11.exe` statically imports both `version.dll` and `dinput8.dll`. Release packaging (`.\build.ps1 -ReleaseOnly`) ships `version.dll` alone so filenames never collide with other mods.
-- **EVERCOLD BENCH**: The benchmark executable statically imports `dinput8.dll` and does **not** import `version.dll`. Full dev builds (`.\build.ps1`) therefore produce both `dinput8.dll` and `version.dll`.
+- **Retail client**: `ffxiv_dx11.exe` statically imports both `version.dll` and `dinput8.dll`. Release packaging (`.\scripts\build.ps1 -ReleaseOnly`) ships `version.dll` alone so filenames never collide with other mods.
+- **EVERCOLD BENCH**: The benchmark executable statically imports `dinput8.dll` and does **not** import `version.dll`. Full dev builds (`.\scripts\build.ps1`) therefore produce both `dinput8.dll` and `version.dll`.
 
 ---
 

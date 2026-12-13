@@ -1,9 +1,10 @@
-# run_offline_tests.ps1 - runs every offline test of the DLLs built by build.ps1 and writes one summary.
+# scripts/run_offline_tests.ps1 - runs every offline test of the DLLs built by scripts/build.ps1 and writes one summary.
 # Nothing here starts the game or the benchmark, and nothing is written to a game folder: the tests map
 # ffxiv_dx11.exe (bench and retail) with LoadLibraryExW(DONT_RESOLVE_DLL_REFERENCES) and read its version resource.
 # Logs: out\reports\retail_port\tests\*.txt, summary: out\reports\retail_port\offline_tests_summary.txt
 $ErrorActionPreference = 'Stop'
-$out = Join-Path $PSScriptRoot 'out'
+$root = Split-Path -Parent $PSScriptRoot
+$out = Join-Path $root 'out'
 $logDir = Join-Path $out 'reports\retail_port\tests'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $tests = @(
