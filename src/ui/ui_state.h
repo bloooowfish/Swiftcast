@@ -9,8 +9,9 @@
 
 namespace ui {
 
-enum : UINT { WM_TRAY = WM_APP + 1, WM_UI_QUIT = WM_APP + 2, WM_UI_OPEN = WM_APP + 3 };
-enum : UINT_PTR { TIMER_WATCH = 1, TIMER_REFRESH = 2, TIMER_TEST_TIMEOUT = 3, TIMER_ANIM = 4 };
+enum : UINT { WM_TRAY = WM_APP + 1, WM_UI_QUIT = WM_APP + 2, WM_UI_OPEN = WM_APP + 3, WM_UI_TOAST_TEST = WM_APP + 4 };
+enum : UINT_PTR { TIMER_WATCH = 1, TIMER_REFRESH = 2, TIMER_TEST_TIMEOUT = 3, TIMER_ANIM = 4, TIMER_TOAST = 5 };
+enum ToastTone : int { TOAST_INFO = 0, TOAST_ON = 1, TOAST_OFF = 2 };
 enum : int { IDM_STATUS = 1000, IDM_OPEN = 1001, IDM_LOGDIR = 1002, IDM_HIDE = 1003, IDM_MASTER = 1004 };
 enum : int { HOTKEY_MASTER = 1 };
 enum Tab : int { TAB_BASIC = 0, TAB_DETAIL = 1, TAB_INFO = 2, TAB_COUNT = 3 };
@@ -33,6 +34,11 @@ static HANDLE g_thread;
 static HANDLE g_ready;                    // set once the tray icon exists (or creation failed)
 static std::atomic<HWND> g_hidden{nullptr};
 static HWND g_win;
+static HWND g_toast;
+static wchar_t g_toastTitle[64], g_toastBody[256];
+static ToastTone g_toastTone = TOAST_INFO;
+static ULONGLONG g_toastHideAt;
+static const ULONGLONG kToastHotkeyMs = 2000, kToastFirstRunMs = 5000, kToastFadeMs = 240;
 static bool g_test;
 static UINT g_testTimeoutMs = 20000;      // test mode: the thread closes itself after this
 static HMODULE g_shell32, g_ole32;
@@ -321,19 +327,6 @@ static void icon_tip_update()
     wcscpy_s(g_nid.szTip, t);
     g_nid.uFlags = NIF_TIP | NIF_SHOWTIP;
     p_Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-}
-static void icon_balloon(const wchar_t* title, const wchar_t* body)
-{
-    if (g_test || !p_Shell_NotifyIconW || !g_nid.hWnd) return;
-    NOTIFYICONDATAW d = NOTIFYICONDATAW();
-    d.cbSize = sizeof(d);
-    d.hWnd = g_nid.hWnd;
-    d.uID = g_nid.uID;
-    d.uFlags = NIF_INFO;
-    d.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-    wcsncpy_s(d.szInfoTitle, title, _TRUNCATE);
-    wcsncpy_s(d.szInfo, body, _TRUNCATE);
-    if (p_Shell_NotifyIconW(NIM_MODIFY, &d)) g_balloons.fetch_add(1);
 }
 static void icon_delete()
 {

@@ -356,6 +356,58 @@ static bool shot(const wchar_t* dir, const wchar_t* name)
     return true;
 }
 
+static bool shot_toast(const wchar_t* dir, const wchar_t* name)
+{
+    ui::g_langMode = ui::LANG_KO;
+    wchar_t body[128];
+    swprintf_s(body, ui::S().balloonHkOnFmt, L"Ctrl+Shift+F12");
+    HDC mdc = nullptr; HBITMAP dib = nullptr; HGDIOBJ old = nullptr; void* bits = nullptr;
+    int W = 0, H = 0;
+    if (!ui::render_toast_dib(L"Swiftcast", body, ui::TOAST_ON, 96, &mdc, &dib, &old, &bits, &W, &H)) return false;
+
+    // Composite premultiplied BGRA over #141414 so rounded corners and shadow are visible in PNG
+    uint8_t* px = (uint8_t*)bits;
+    for (int i = 0; i < W * H; ++i) {
+        uint8_t* p = px + i * 4;
+        const int a = p[3];
+        const int inv = 255 - a;
+        const int bg = (20 * inv + 127) / 255;
+        p[0] = (uint8_t)((p[0] + bg) > 255 ? 255 : (p[0] + bg));
+        p[1] = (uint8_t)((p[1] + bg) > 255 ? 255 : (p[1] + bg));
+        p[2] = (uint8_t)((p[2] + bg) > 255 ? 255 : (p[2] + bg));
+        p[3] = 255;
+    }
+    SelectObject(mdc, old);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    wchar_t bmp[MAX_PATH]; swprintf_s(bmp, L"%s\\%s.bmp", dir, name);
+    bool wrote = false;
+    BITMAPFILEHEADER fh = {}; fh.bfType = 0x4D42; fh.bfOffBits = sizeof(fh) + sizeof(BITMAPINFOHEADER);
+    fh.bfSize = fh.bfOffBits + (DWORD)W * H * 4;
+    HANDLE f = CreateFileW(bmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD n;
+        wrote = WriteFile(f, &fh, sizeof(fh), &n, nullptr) && WriteFile(f, &bi.bmiHeader, sizeof(bi.bmiHeader), &n, nullptr) &&
+                WriteFile(f, bits, (DWORD)W * H * 4, &n, nullptr);
+        CloseHandle(f);
+    }
+    DeleteObject(dib); DeleteDC(mdc);
+    if (!wrote) return false;
+    wchar_t cmd[3 * MAX_PATH];
+    swprintf_s(cmd, L"python -c \"import sys,os;from PIL import Image;Image.open(sys.argv[1]).convert('RGB').save(sys.argv[2]);os.remove(sys.argv[1])\" \"%s\" \"%s\\%s.png\"",
+               bmp, dir, name);
+    STARTUPINFOW si = {sizeof(si)}; PROCESS_INFORMATION pi;
+    if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 20000);
+        DWORD ec = 1; GetExitCodeProcess(pi.hProcess, &ec);
+        CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+        if (ec != 0 && GetFileAttributesW(bmp) == INVALID_FILE_ATTRIBUTES) return false;
+    }
+    printf("    screenshot %ls\\%ls.png (%dx%d)\n", dir, name, W, H);
+    return true;
+}
+
 static HWND g_fakeGame;
 static LRESULT CALLBACK fake_proc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
 
@@ -701,6 +753,25 @@ int wmain(int argc, wchar_t** argv)
     check(h4 <= h1 && g4 <= g1 && u4 <= u1, "no growth over the 6 later UI lifetimes (handles %ld, GDI %ld, USER %ld vs after cycle 1)",
           (long)h4 - (long)h1, (long)g4 - (long)g1, (long)u4 - (long)u1);
 
+    // native click-through Direct2D toast popup (instant update, no focus steal, clean destroy on stop)
+    {
+        sim_mixed();
+        ui::g_langMode = ui::LANG_KO;
+        reset_ui_counters();
+        ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
+        wcscpy_s(ui::g_toastBody, L"CPU 최적화 켜짐 (Ctrl+Shift+F12)");
+        SendMessageW(ui::g_hidden.load(), ui::WM_UI_TOAST_TEST, ui::TOAST_ON, 2000);
+        const LONG_PTR ex = ui::g_toast ? GetWindowLongPtrW(ui::g_toast, GWL_EXSTYLE) : 0;
+        const LONG_PTR wantEx = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        const bool firstOk = ui::g_toast != nullptr && IsWindowVisible(ui::g_toast) && ((ex & wantEx) == wantEx) && ui::g_balloons.load() == 1;
+        wcscpy_s(ui::g_toastBody, L"CPU 최적화 꺼짐 (Ctrl+Shift+F12)");
+        SendMessageW(ui::g_hidden.load(), ui::WM_UI_TOAST_TEST, ui::TOAST_OFF, 2000);
+        const bool repeatOk = ui::g_toast != nullptr && IsWindowVisible(ui::g_toast) && ui::g_balloons.load() == 2;
+        ui_stop(5000);
+        check(firstOk && repeatOk && ui::g_toast == nullptr,
+              "native Direct2D toast: topmost+click-through+no-activate, instant repeat updates, clean destroy");
+    }
+
     // screenshots: fixed dark theme — Korean 3 tabs + mixed states + English 3 tabs
     wchar_t dir[MAX_PATH];
     if (shotDirArg) {
@@ -799,6 +870,7 @@ int wmain(int argc, wchar_t** argv)
         Sleep(200); redraw(); Sleep(150);
         check(ui::g_win && ui::g_warnCount >= 1 && shot(dir, L"ui_banner") && ui::g_paintErrors.load() == 0,
               "patch-mismatch banner (KO) rendered and captured");
+        check(shot_toast(dir, L"ui_toast"), "native Direct2D toast popup (KO) rendered and captured");
         ui_stop(5000);
         g_res.ok[aob::T_Q32C] = savedQ32Ok;
     }

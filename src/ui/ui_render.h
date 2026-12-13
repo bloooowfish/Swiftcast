@@ -13,6 +13,8 @@ struct Gfx {
     IDWriteFactory* dw;
     ID2D1DCRenderTarget* rt;
     ID2D1SolidColorBrush* br;
+    ID2D1DCRenderTarget* toastRt;
+    ID2D1SolidColorBrush* toastBr;
     HDC memDC;
     HBITMAP dib;
     HGDIOBJ oldBm;
@@ -106,7 +108,7 @@ static bool gfx_buf_ensure(HWND h, int w, int hgt)
     g_gx.bw = w; g_gx.bh = hgt;
     return true;
 }
-static void gfx_target_free() { gfx_buf_free(); rel(g_gx.br); rel(g_gx.rt); }
+static void gfx_target_free() { gfx_buf_free(); rel(g_gx.br); rel(g_gx.rt); rel(g_gx.toastBr); rel(g_gx.toastRt); }
 static void gfx_free()
 {
     gfx_target_free();
@@ -123,6 +125,21 @@ static bool gfx_target(HWND)
     if (FAILED(g_gx.d2d->CreateDCRenderTarget(&rp, &g_gx.rt))) return false;
     g_gx.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     if (FAILED(g_gx.rt->CreateSolidColorBrush(g_th.text, &g_gx.br))) { gfx_target_free(); return false; }
+    return true;
+}
+static bool gfx_toast_target()
+{
+    if (g_gx.toastRt && g_gx.toastBr) return true;
+    if (!g_gx.d2d) return false;
+    const D2D1_RENDER_TARGET_PROPERTIES rp = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    if (FAILED(g_gx.d2d->CreateDCRenderTarget(&rp, &g_gx.toastRt))) return false;
+    g_gx.toastRt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    if (FAILED(g_gx.toastRt->CreateSolidColorBrush(g_th.text, &g_gx.toastBr))) {
+        rel(g_gx.toastBr); rel(g_gx.toastRt);
+        return false;
+    }
     return true;
 }
 
@@ -620,6 +637,102 @@ static void paint(HWND h, HDC dstDC)
         if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { gfx_target_free(); if (g_win) InvalidateRect(g_win, nullptr, FALSE); }
         g_paintErrors.fetch_add(1);
     }
+}
+
+static bool render_toast_dib(const wchar_t* title, const wchar_t* body, ToastTone tn, UINT dpi,
+                             HDC* outDC, HBITMAP* outDib, HGDIOBJ* outOld, void** outBits, int* outW, int* outH)
+{
+    if (!title || !body || !outDC || !outDib || !outOld || !outBits || !outW || !outH) return false;
+    theme_load();
+    if (!gfx_init() || !gfx_toast_target()) return false;
+    if (dpi < 96) dpi = 96;
+
+    const float padOut = 8.0f, padX = 14.0f, padY = 11.0f;
+    const float titleW = text_w(g_gx.tileName, title);
+    const float bodyLineW = text_w(g_gx.body, body);
+    float cardW = (titleW + 14.0f > bodyLineW ? titleW + 14.0f : bodyLineW) + padX * 2.0f + 6.0f;
+    if (cardW < 260.0f) cardW = 260.0f;
+    if (cardW > 368.0f) cardW = 368.0f;
+    const float innerW = cardW - padX * 2.0f - 4.0f;
+    const float bodyH = text_wrap_h(g_gx.bodyWrap, body, innerW);
+    const float cardH = padY + 18.0f + 4.0f + bodyH + padY;
+    const float totW = cardW + padOut * 2.0f, totH = cardH + padOut * 2.0f;
+
+    const float k = (float)dpi / 96.0f;
+    const int pxW = (int)(totW * k + 0.5f), pxH = (int)(totH * k + 0.5f);
+    if (pxW <= 0 || pxH <= 0) return false;
+
+    HDC sdc = GetDC(nullptr);
+    HDC mdc = sdc ? CreateCompatibleDC(sdc) : nullptr;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = pxW; bi.bmiHeader.biHeight = -pxH;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = mdc ? CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    if (sdc) ReleaseDC(nullptr, sdc);
+    if (!mdc || !dib || !bits) {
+        if (dib) DeleteObject(dib);
+        if (mdc) DeleteDC(mdc);
+        return false;
+    }
+    ZeroMemory(bits, (size_t)pxW * (size_t)pxH * 4);
+    HGDIOBJ old = SelectObject(mdc, dib);
+
+    RECT sub = {0, 0, pxW, pxH};
+    if (FAILED(g_gx.toastRt->BindDC(mdc, &sub))) {
+        SelectObject(mdc, old); DeleteObject(dib); DeleteDC(mdc);
+        return false;
+    }
+    g_gx.toastRt->SetDpi((float)dpi, (float)dpi);
+    ID2D1DCRenderTarget* rt = g_gx.toastRt;
+    ID2D1SolidColorBrush* br = g_gx.toastBr;
+
+    rt->BeginDraw();
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+    const D2D1_COLOR_F ac = (tn == TOAST_ON) ? g_th.ok : (tn == TOAST_OFF) ? g_th.text3 : g_th.accent;
+    const RectF4 C = {padOut, padOut, padOut + cardW, padOut + cardH};
+    auto rr = [](const RectF4& r, float rad) {
+        return D2D1::RoundedRect(D2D1::RectF(r.l, r.t, r.r, r.b), rad, rad);
+    };
+
+    br->SetColor(D2D1::ColorF(0, 0, 0, 0.28f));
+    rt->FillRoundedRectangle(rr({C.l - 2.0f, C.t + 2.0f, C.r + 2.0f, C.b + 5.0f}, 10.0f), br);
+    br->SetColor(D2D1::ColorF(0, 0, 0, 0.18f));
+    rt->FillRoundedRectangle(rr({C.l - 1.0f, C.t + 1.0f, C.r + 1.0f, C.b + 2.5f}, 9.0f), br);
+
+    br->SetColor(D2D1::ColorF(g_th.bg.r, g_th.bg.g, g_th.bg.b, 0.96f));
+    rt->FillRoundedRectangle(rr(C, 8.0f), br);
+    br->SetColor(D2D1::ColorF(0.32f, 0.32f, 0.32f, 0.95f));
+    rt->DrawRoundedRectangle(rr({C.l + 0.5f, C.t + 0.5f, C.r - 0.5f, C.b - 0.5f}, 8.0f), br, 1.0f);
+
+    // left accent bar
+    br->SetColor(ac);
+    rt->FillRoundedRectangle(rr({C.l + 1.5f, C.t + 7.0f, C.l + 4.5f, C.b - 7.0f}, 1.5f), br);
+
+    // status dot + title
+    const float tx = C.l + padX + 2.0f;
+    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx + 3.5f, C.t + padY + 9.0f), 3.5f, 3.5f), br);
+    br->SetColor(g_th.text);
+    rt->DrawText(title, (UINT32)wcslen(title), g_gx.tileName,
+                 D2D1::RectF(tx + 12.0f, C.t + padY, C.r - padX, C.t + padY + 18.0f), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+    // wrapped body text
+    br->SetColor(rgb(0xD4D4D4));
+    rt->DrawText(body, (UINT32)wcslen(body), g_gx.bodyWrap,
+                 D2D1::RectF(tx, C.t + padY + 22.0f, C.r - padX, C.b - padY + 2.0f), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+    const HRESULT hr = rt->EndDraw();
+    if (FAILED(hr)) {
+        if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { rel(g_gx.toastBr); rel(g_gx.toastRt); }
+        SelectObject(mdc, old); DeleteObject(dib); DeleteDC(mdc);
+        return false;
+    }
+
+    *outDC = mdc; *outDib = dib; *outOld = old; *outBits = bits; *outW = pxW; *outH = pxH;
+    return true;
 }
 
 } // namespace ui

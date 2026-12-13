@@ -78,6 +78,8 @@ static bool toggle_master(const char* src, bool* newOn = nullptr)
     return true;
 }
 
+static void toast_show(const wchar_t* title, const wchar_t* body, ToastTone tn, ULONGLONG holdMs, bool forceInTest = false);
+
 static bool trigger_hotkey()
 {
     bool on = false;
@@ -85,7 +87,7 @@ static bool trigger_hotkey()
     wchar_t body[128];
     const wchar_t* hkLbl = g_hk.label[0] ? g_hk.label : L"Ctrl+Shift+F12";
     swprintf_s(body, on ? S().balloonHkOnFmt : S().balloonHkOffFmt, hkLbl);
-    icon_balloon(L"Swiftcast", body);   // suppressed in g_test
+    toast_show(L"Swiftcast", body, on ? TOAST_ON : TOAST_OFF, kToastHotkeyMs);   // suppressed in g_test
     return true;
 }
 
@@ -235,6 +237,86 @@ static UINT window_dpi(HWND h)
     UINT d = p_GetDpiForWindow && h ? p_GetDpiForWindow(h) : 0;
     if (!d) { HDC dc = GetDC(nullptr); d = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSY) : 96; if (dc) ReleaseDC(nullptr, dc); }
     return d < 96 ? 96 : d;
+}
+
+static LRESULT CALLBACK toast_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_NCHITTEST: return HTTRANSPARENT;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_TIMER:
+        if (w == TIMER_TOAST) {
+            const ULONGLONG now = GetTickCount64();
+            if (now < g_toastHideAt) return 0;
+            const ULONGLONG elapsed = now - g_toastHideAt;
+            if (elapsed >= kToastFadeMs) {
+                KillTimer(h, TIMER_TOAST);
+                ShowWindow(h, SW_HIDE);
+                return 0;
+            }
+            const BYTE alpha = (BYTE)(255 - (255 * elapsed) / kToastFadeMs);
+            BLENDFUNCTION bf = {AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+            UpdateLayeredWindow(h, nullptr, nullptr, nullptr, nullptr, nullptr, 0, &bf, ULW_ALPHA);
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        KillTimer(h, TIMER_TOAST);
+        g_toast = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static void toast_show(const wchar_t* title, const wchar_t* body, ToastTone tn, ULONGLONG holdMs, bool forceInTest)
+{
+    if ((g_test && !forceInTest) || !title || !body) return;
+    wcsncpy_s(g_toastTitle, title, _TRUNCATE);
+    wcsncpy_s(g_toastBody, body, _TRUNCATE);
+    g_toastTone = tn;
+    g_toastHideAt = GetTickCount64() + holdMs;
+
+    POINT refPt = {};
+    HMONITOR mon = nullptr;
+    UINT dpi = 0;
+    if (g_gameWnd && IsWindow(g_gameWnd)) {
+        mon = MonitorFromWindow(g_gameWnd, MONITOR_DEFAULTTONEAREST);
+        dpi = window_dpi(g_gameWnd);
+    } else {
+        GetCursorPos(&refPt);
+        mon = MonitorFromPoint(refPt, MONITOR_DEFAULTTONEAREST);
+        dpi = window_dpi(g_toast);
+    }
+    MONITORINFO mi = {sizeof(mi)};
+    if (!mon || !GetMonitorInfoW(mon, &mi)) SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+
+    HDC mdc = nullptr; HBITMAP dib = nullptr; HGDIOBJ old = nullptr; void* bits = nullptr;
+    int pxW = 0, pxH = 0;
+    if (!render_toast_dib(g_toastTitle, g_toastBody, tn, dpi, &mdc, &dib, &old, &bits, &pxW, &pxH)) return;
+
+    if (!g_toast) {
+        g_toast = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+            L"SwiftcastToast", L"", WS_POPUP,
+            0, 0, pxW, pxH, nullptr, nullptr, (HINSTANCE)g_self, nullptr);
+    }
+    if (g_toast) {
+        const int marginPx = (int)(16.0f * dpi / 96.0f + 0.5f);
+        POINT dstPt = {mi.rcWork.right - pxW - marginPx, mi.rcWork.bottom - pxH - marginPx};
+        if (dstPt.x < mi.rcWork.left) dstPt.x = mi.rcWork.left;
+        if (dstPt.y < mi.rcWork.top) dstPt.y = mi.rcWork.top;
+        SIZE sz = {pxW, pxH};
+        POINT srcPt = {0, 0};
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        if (UpdateLayeredWindow(g_toast, nullptr, &dstPt, &sz, mdc, &srcPt, 0, &bf, ULW_ALPHA)) {
+            SetWindowPos(g_toast, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetTimer(g_toast, TIMER_TOAST, 16, nullptr);
+            g_balloons.fetch_add(1);
+        }
+    }
+    SelectObject(mdc, old);
+    DeleteObject(dib);
+    DeleteDC(mdc);
 }
 
 static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -415,6 +497,7 @@ static BOOL CALLBACK find_game(HWND h, LPARAM)
 static void shutdown(HWND h)
 {
     icon_delete();
+    if (g_toast) { DestroyWindow(g_toast); g_toast = nullptr; }
     if (g_win) DestroyWindow(g_win);
     DestroyWindow(h);
 }
@@ -464,6 +547,9 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == HOTKEY_MASTER) { trigger_hotkey(); return 0; }
         return 0;
     case WM_UI_OPEN: open_window(); return 0;
+    case WM_UI_TOAST_TEST:
+        toast_show(L"Swiftcast", g_toastBody[0] ? g_toastBody : S().masterTitle, (ToastTone)w, (ULONGLONG)l, true);
+        return 0;
     case WM_UI_QUIT: case WM_CLOSE: shutdown(h); return 0;
     case WM_TIMER:
         if (w == TIMER_WATCH) {
@@ -547,6 +633,9 @@ static DWORD WINAPI thread_main(void*)
     wc2.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); wc2.hbrBackground = nullptr;
     wc2.hIcon = g_iconBig; wc2.hIconSm = g_iconSmall;
     RegisterClassExW(&wc2);
+    WNDCLASSEXW wc3 = {}; wc3.cbSize = sizeof(wc3);
+    wc3.lpfnWndProc = toast_proc; wc3.hInstance = (HINSTANCE)g_self; wc3.lpszClassName = L"SwiftcastToast";
+    RegisterClassExW(&wc3);
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, L"SwiftcastTray", L"Swiftcast", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, (HINSTANCE)g_self, nullptr);
     g_hidden.store(h);
@@ -561,7 +650,7 @@ static DWORD WINAPI thread_main(void*)
                 wchar_t body[256];
                 if (g_hk.valid && g_hk.label[0]) swprintf_s(body, S().balloonFirstRunHkFmt, g_hk.label);
                 else wcscpy_s(body, S().balloonFirstRunNoHk);
-                icon_balloon(L"Swiftcast", body);
+                toast_show(L"Swiftcast", body, TOAST_INFO, kToastFirstRunMs);
             }
         } else logf("ui: tray icon could not be added (shell32 %p)", (void*)g_shell32);
         SetTimer(h, TIMER_WATCH, 250, nullptr);
@@ -576,6 +665,7 @@ static DWORD WINAPI thread_main(void*)
     }
     g_hidden.store(nullptr);
     gfx_free();
+    UnregisterClassW(L"SwiftcastToast", (HINSTANCE)g_self);
     UnregisterClassW(L"SwiftcastStatus", (HINSTANCE)g_self);
     UnregisterClassW(L"SwiftcastTray", (HINSTANCE)g_self);
     if (g_iconSmall) { DestroyIcon(g_iconSmall); g_iconSmall = nullptr; }
