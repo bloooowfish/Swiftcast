@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef SWIFTCAST_VERSION
-#define SWIFTCAST_VERSION "1.0.1" // x-release-please-version
+#define SWIFTCAST_VERSION "1.0.2" // x-release-please-version
 #endif
 #ifdef SWIFTCAST_PROXY_VERSION
 #define PROXY_DLL_NAME "version"
