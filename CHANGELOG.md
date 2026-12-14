@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/bloooowfish/Swiftcast/compare/v1.0.0...v1.0.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ui:** show startup status toast on every launch and add ui_toast option ([4bc9462](https://github.com/bloooowfish/Swiftcast/commit/4bc946290ef659ae7f0c649cafc9cc7434a19e41))
+
 ## [1.0.0](https://github.com/bloooowfish/Swiftcast/compare/v0.8.0...v1.0.0) (2026-12-13)
 
 
