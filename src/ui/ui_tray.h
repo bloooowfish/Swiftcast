@@ -268,9 +268,37 @@ static LRESULT CALLBACK toast_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+static void format_startup_toast(wchar_t* title, size_t tn, wchar_t* body, size_t bn, ToastTone* tone, ULONGLONG* holdMs)
+{
+    swprintf_s(title, tn, L"Swiftcast v%hs", SWIFTCAST_VERSION);
+    if (g_cfg.firstRun) {
+        if (g_hk.valid && g_hk.label[0]) swprintf_s(body, bn, S().balloonFirstRunHkFmt, g_hk.label);
+        else wcscpy_s(body, bn, S().balloonFirstRunNoHk);
+        *tone = TOAST_INFO;
+        *holdMs = kToastFirstRunMs;
+        return;
+    }
+    const MasterState ms = master_state();
+    const int issues = ms.bad + ms.warn;
+    if (issues > 0) {
+        swprintf_s(body, bn, S().balloonStartupAttentionFmt, ms.instOn, ms.total, issues);
+        *tone = TOAST_WARN;
+        *holdMs = kToastFirstRunMs;
+    } else if (ms.instOn > 0) {
+        swprintf_s(body, bn, S().balloonStartupActiveFmt, ms.instOn, ms.instTotal);
+        *tone = TOAST_ON;
+        *holdMs = kToastStartupMs;
+    } else {
+        wcscpy_s(body, bn, S().balloonStartupOff);
+        *tone = TOAST_OFF;
+        *holdMs = kToastStartupMs;
+    }
+}
+
 static void toast_show(const wchar_t* title, const wchar_t* body, ToastTone tn, ULONGLONG holdMs, bool forceInTest)
 {
     if (((g_test || !g_cfg.uiToast) && !forceInTest) || !title || !body) return;
+    g_startupToastPending = false;
     wcsncpy_s(g_toastTitle, title, _TRUNCATE);
     wcsncpy_s(g_toastBody, body, _TRUNCATE);
     g_toastTone = tn;
@@ -292,7 +320,10 @@ static void toast_show(const wchar_t* title, const wchar_t* body, ToastTone tn, 
 
     HDC mdc = nullptr; HBITMAP dib = nullptr; HGDIOBJ old = nullptr; void* bits = nullptr;
     int pxW = 0, pxH = 0;
-    if (!render_toast_dib(g_toastTitle, g_toastBody, tn, dpi, &mdc, &dib, &old, &bits, &pxW, &pxH)) return;
+    if (!render_toast_dib(g_toastTitle, g_toastBody, tn, dpi, &mdc, &dib, &old, &bits, &pxW, &pxH)) {
+        logf("ui: toast render failed");
+        return;
+    }
 
     if (!g_toast) {
         g_toast = CreateWindowExW(
@@ -312,6 +343,8 @@ static void toast_show(const wchar_t* title, const wchar_t* body, ToastTone tn, 
             SetWindowPos(g_toast, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             SetTimer(g_toast, TIMER_TOAST, 16, nullptr);
             g_balloons.fetch_add(1);
+        } else {
+            logf("ui: toast UpdateLayeredWindow failed (%lu)", GetLastError());
         }
     }
     SelectObject(mdc, old);
@@ -503,6 +536,8 @@ static BOOL CALLBACK find_game(HWND h, LPARAM)
 
 static void shutdown(HWND h)
 {
+    g_startupToastPending = false;
+    g_gameVisibleAt = 0;
     icon_delete();
     if (g_toast) { DestroyWindow(g_toast); g_toast = nullptr; }
     if (g_win) DestroyWindow(g_win);
@@ -564,7 +599,24 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             else if (!IsWindow(g_gameWnd)) {
                 g_gameWnd = nullptr;
                 EnumWindows(find_game, 0);
-                if (!g_gameWnd) { logf("ui: game window closed - tray icon removed"); shutdown(h); }
+                if (!g_gameWnd) { logf("ui: game window closed - tray icon removed"); shutdown(h); return 0; }
+            }
+            if (g_startupToastPending) {
+                if (g_gameWnd && IsWindow(g_gameWnd) && IsWindowVisible(g_gameWnd)) {
+                    const ULONGLONG now = GetTickCount64();
+                    if (!g_gameVisibleAt) g_gameVisibleAt = now;
+                    else if (now - g_gameVisibleAt >= kStartupToastDelayMs) {
+                        g_startupToastPending = false;
+                        wchar_t title[64], body[256];
+                        ToastTone tone = TOAST_INFO;
+                        ULONGLONG holdMs = kToastStartupMs;
+                        format_startup_toast(title, ARRAYSIZE(title), body, ARRAYSIZE(body), &tone, &holdMs);
+                        toast_show(title, body, tone, holdMs);
+                        if (g_toast) logf("ui: startup toast shown after %.1fs", g_startTick ? (now - g_startTick) / 1000.0 : 0.0);
+                    }
+                } else {
+                    g_gameVisibleAt = 0;
+                }
             }
             return 0;
         }
@@ -579,39 +631,14 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
-static void format_startup_toast(wchar_t* title, size_t tn, wchar_t* body, size_t bn, ToastTone* tone, ULONGLONG* holdMs)
-{
-    swprintf_s(title, tn, L"Swiftcast v%hs", SWIFTCAST_VERSION);
-    if (g_cfg.firstRun) {
-        if (g_hk.valid && g_hk.label[0]) swprintf_s(body, bn, S().balloonFirstRunHkFmt, g_hk.label);
-        else wcscpy_s(body, bn, S().balloonFirstRunNoHk);
-        *tone = TOAST_INFO;
-        *holdMs = kToastFirstRunMs;
-        return;
-    }
-    const MasterState ms = master_state();
-    const int issues = ms.bad + ms.warn;
-    if (issues > 0) {
-        swprintf_s(body, bn, S().balloonStartupAttentionFmt, ms.instOn, ms.total, issues);
-        *tone = TOAST_WARN;
-        *holdMs = kToastFirstRunMs;
-    } else if (ms.instOn > 0) {
-        swprintf_s(body, bn, S().balloonStartupActiveFmt, ms.instOn, ms.instTotal);
-        *tone = TOAST_ON;
-        *holdMs = kToastStartupMs;
-    } else {
-        wcscpy_s(body, bn, S().balloonStartupOff);
-        *tone = TOAST_OFF;
-        *holdMs = kToastStartupMs;
-    }
-}
-
 static DWORD WINAPI thread_main(void*)
 {
 #ifndef SWIFTCAST_SELFTEST
     HMODULE selfRef = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void*)&thread_main, &selfRef);
 #endif
+    g_startupToastPending = false;
+    g_gameVisibleAt = 0;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
     if (u32) {
@@ -680,14 +707,8 @@ static DWORD WINAPI thread_main(void*)
             else logf("ui: hotkey %ls could not be registered (%lu)", g_hk.label, GetLastError());
         }
         if (icon_add(h)) {
-            if (g_cfg.uiToast && !g_test) {
-                if (!g_gameWnd) EnumWindows(find_game, 0);
-                wchar_t title[64], body[256];
-                ToastTone tone = TOAST_INFO;
-                ULONGLONG holdMs = kToastStartupMs;
-                format_startup_toast(title, ARRAYSIZE(title), body, ARRAYSIZE(body), &tone, &holdMs);
-                toast_show(title, body, tone, holdMs);
-            }
+            g_startupToastPending = (g_cfg.uiToast != 0 && !g_test);
+            g_gameVisibleAt = 0;
         } else logf("ui: tray icon could not be added (shell32 %p)", (void*)g_shell32);
         SetTimer(h, TIMER_WATCH, 250, nullptr);
         if (g_test) SetTimer(h, TIMER_TEST_TIMEOUT, g_testTimeoutMs, nullptr);

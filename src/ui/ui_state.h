@@ -40,6 +40,9 @@ static wchar_t g_toastTitle[64], g_toastBody[256];
 static ToastTone g_toastTone = TOAST_INFO;
 static ULONGLONG g_toastHideAt;
 static const ULONGLONG kToastHotkeyMs = 2000, kToastStartupMs = 3500, kToastFirstRunMs = 5000, kToastFadeMs = 240;
+static bool g_startupToastPending;
+static ULONGLONG g_gameVisibleAt;
+static const ULONGLONG kStartupToastDelayMs = 1000;
 static bool g_test;
 static UINT g_testTimeoutMs = 20000;      // test mode: the thread closes itself after this
 static HMODULE g_shell32, g_ole32;

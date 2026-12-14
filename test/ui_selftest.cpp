@@ -740,15 +740,25 @@ int wmain(int argc, wchar_t** argv)
         check(ui::g_want[F_Q40] == 0 && ui::g_wantLat == 3,
               "ui::load_want_from_ini() preserves pending next-launch edits from swiftcast.ini");
     }
-    // the game window goes away (non-test mode: watch for the FFXIVGAME window of this process)
+    // the game window goes away (non-test mode: watch for the FFXIVGAME window of this process, + deferred startup toast)
     WNDCLASSW wc = {}; wc.lpfnWndProc = fake_proc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"FFXIVGAME";
     RegisterClassW(&wc);
     g_fakeGame = CreateWindowExW(WS_EX_TOOLWINDOW, L"FFXIVGAME", L"fake game window", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
     reset_ui_counters();
+    g_cfg.uiToast = 1; g_cfg.firstRun = 0;
     ui_start(false); WaitForSingleObject(ui::g_ready, 5000);
-    check(wait_for([] { return ui::g_gameWnd == g_fakeGame; }, 3000), "watch: found this process's FFXIVGAME window");
+    const bool foundFakeGame = wait_for([] { return ui::g_gameWnd == g_fakeGame; }, 3000);
+    check(foundFakeGame, "watch: found this process's FFXIVGAME window");
+    const bool hiddenSuppressed = ui::g_balloons.load() == 0;
+    ShowWindow(g_fakeGame, SW_SHOWNOACTIVATE);
+    const bool deferredToastOk = !hasTray || wait_for([] {
+        return ui::g_balloons.load() == 1 && ui::g_toast != nullptr && IsWindowVisible(ui::g_toast) != FALSE;
+    }, 3000);
+    check(hiddenSuppressed && deferredToastOk && (!hasTray || !ui::g_startupToastPending),
+          "startup toast deferred until FFXIVGAME is visible (+1s delay), then shown");
     DestroyWindow(g_fakeGame);
-    check(WaitForSingleObject(ui::g_thread, 3000) == WAIT_OBJECT_0 && ui::g_iconDeleted.load() == ui::g_iconAdded.load() && (!hasTray || ui::g_iconDeleted.load() == 1),
+    check(WaitForSingleObject(ui::g_thread, 3000) == WAIT_OBJECT_0 && ui::g_toast == nullptr &&
+              ui::g_iconDeleted.load() == ui::g_iconAdded.load() && (!hasTray || ui::g_iconDeleted.load() == 1),
           "game window destroyed -> icon removed, thread ended");
     ui_stop(1000);
     ui::g_gameWnd = nullptr;
