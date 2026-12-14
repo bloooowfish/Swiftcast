@@ -14,6 +14,9 @@ static constexpr LangStrings kLangEn = {
     .balloonFirstRunNoHk    = L"Optimizations are running. Click the tray icon for settings.",
     .balloonHkOnFmt         = L"CPU Optimization on (%s)",
     .balloonHkOffFmt        = L"CPU Optimization off (%s)",
+    .balloonStartupActiveFmt    = L"Active (%d/%d on)",
+    .balloonStartupOff          = L"Loaded (CPU Optimization off)",
+    .balloonStartupAttentionFmt = L"Needs attention (%d/%d on, %d skipped)",
 
     // Tile labels & tags
     .tilePatternMismatch    = L"Pattern mismatch (skipped)",

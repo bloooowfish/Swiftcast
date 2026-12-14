@@ -49,6 +49,7 @@ struct Config {
     int occlAvx, ptDist, ptLines, pcbSkipZero;
     int flip, flipTearing, flipBuffers, flipRebind, maxLatency;
     int ui;                                                                  // ui_tray: tray icon + control window
+    int uiToast;                                                             // ui_toast: startup & hotkey toast popups (default 1)
     int statsSec;
     long long verifyMaxCalls;
     int verifyLogMax;
@@ -173,6 +174,7 @@ static bool write_default_ini(const wchar_t* path)
             "dxgi_rebind_rtv=1\r\n"
             "dxgi_max_latency=2\r\n"
             "ui_tray=1\r\n"
+            "ui_toast=1\r\n"
             "ui_lang=auto\r\n"
             "ui_hotkey=ctrl+shift+f12\r\n"
             "stats_sec=10\r\n"
@@ -218,6 +220,7 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* dllDir)
     g_cfg.flipRebind = ini_int(L"dxgi_rebind_rtv", 1);
     g_cfg.maxLatency = ini_int(L"dxgi_max_latency", iniMissing ? 2 : 0);
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
+    g_cfg.uiToast = ini_int(L"ui_toast", 1);
     g_cfg.statsSec = ini_int(L"stats_sec", 10);
     wchar_t vmcBuf[32] = {};
     GetPrivateProfileStringW(L"swiftcast", L"verify_max_calls", L"0", vmcBuf, _countof(vmcBuf), g_cfg.iniPath);

@@ -47,6 +47,9 @@ struct LangStrings {
     const wchar_t* balloonFirstRunNoHk;
     const wchar_t* balloonHkOnFmt;
     const wchar_t* balloonHkOffFmt;
+    const wchar_t* balloonStartupActiveFmt;
+    const wchar_t* balloonStartupOff;
+    const wchar_t* balloonStartupAttentionFmt;
 
     const wchar_t* tilePatternMismatch;
     const wchar_t* tileInstallFailed;
@@ -144,6 +147,7 @@ constexpr bool lang_complete(const LangStrings& l)
 {
     const bool uiOk = l.trayTipFmt && l.menuStatusFmt && l.menuOpen && l.menuLogs && l.menuHideSub && l.menuHideConfirm
         && l.balloonFirstRunHkFmt && l.balloonFirstRunNoHk && l.balloonHkOnFmt && l.balloonHkOffFmt
+        && l.balloonStartupActiveFmt && l.balloonStartupOff && l.balloonStartupAttentionFmt
         && l.tilePatternMismatch && l.tileInstallFailed && l.tileOverwritten && l.tileOverwrittenByFmt && l.tileDisabled
         && l.tileNextLaunchOn && l.tileOn && l.tileOff && l.tileNextLaunchOff && l.actSeen && l.actIdle
         && l.dxgiActiveFmt && l.dxgiPending && l.dxgiDefault

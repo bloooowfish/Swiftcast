@@ -440,20 +440,26 @@ int wmain(int argc, wchar_t** argv)
         swprintf_s(cfgIni, L"%s\\swiftcast_cfg_test.ini", tmpDir);
         DeleteFileW(cfgIni);
         load_config_from(cfgIni, tmpDir);
-        bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.firstRun == 1);
+        bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.uiToast == 1) && (g_cfg.firstRun == 1);
         for (int f = 0; f < F_COUNT && defOk; ++f) defOk = (g_cfg.feat[f] == kFeat[f].iniOnVal);
         wchar_t expLog[MAX_PATH]; swprintf_s(expLog, L"%s\\swiftcast_logs", tmpDir);
         wchar_t hkDef[64] = {}; GetPrivateProfileStringW(L"swiftcast", L"ui_hotkey", L"", hkDef, ARRAYSIZE(hkDef), cfgIni);
         defOk = defOk && (_wcsicmp(g_cfg.logDir, expLog) == 0) && (_wcsicmp(hkDef, L"ctrl+shift+f12") == 0);
-        check(defOk, "missing ini auto-creates defaults (%d features), firstRun=1, ui_hotkey=ctrl+shift+f12, portable log_dir", F_COUNT);
+        check(defOk, "missing ini auto-creates defaults (%d features), firstRun=1, ui_toast=1, ui_hotkey=ctrl+shift+f12, portable log_dir", F_COUNT);
 
-        // existing partial ini must NOT be overwritten, and omitted keys stay 0
+        // existing partial ini must NOT be overwritten, omitted features stay 0, and omitted ui_toast stays ON (1)
         HANDLE hf = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         const char partial[] = "[swiftcast]\r\nsst_prefilter=2\r\n";
         DWORD nw = 0; if (hf != INVALID_HANDLE_VALUE) { WriteFile(hf, partial, sizeof(partial) - 1, &nw, nullptr); CloseHandle(hf); }
         load_config_from(cfgIni, tmpDir);
-        check(g_cfg.sst == 2 && g_cfg.q40 == 0 && g_cfg.maxLatency == 0 && g_cfg.ui == 0 && g_cfg.firstRun == 0,
-              "existing partial ini preserves omitted features as OFF and sets firstRun=0");
+        check(g_cfg.sst == 2 && g_cfg.q40 == 0 && g_cfg.maxLatency == 0 && g_cfg.ui == 0 && g_cfg.uiToast == 1 && g_cfg.firstRun == 0,
+              "existing partial ini preserves omitted features as OFF, keeps ui_toast=1, sets firstRun=0");
+
+        // explicit ui_toast=0 disables startup/hotkey toast popups
+        WritePrivateProfileStringW(L"swiftcast", L"ui_toast", L"0", cfgIni);
+        load_config_from(cfgIni, tmpDir);
+        check(g_cfg.uiToast == 0, "explicit ui_toast=0 respected");
+        g_cfg.uiToast = 1;
         DeleteFileW(cfgIni);
     }
 
@@ -773,6 +779,42 @@ int wmain(int argc, wchar_t** argv)
         ui_stop(5000);
         check(firstOk && repeatOk && ui::g_toast == nullptr,
               "native Direct2D toast: topmost+click-through+no-activate, instant repeat updates, clean destroy");
+    }
+
+    // startup status toast formatting across all 4 states (firstRun, active, all-off, attention)
+    {
+        wchar_t t[64] = {}, b[256] = {}, verW[32] = {};
+        swprintf_s(verW, L"v%hs", SWIFTCAST_VERSION);
+        ui::ToastTone tone = ui::TOAST_INFO;
+        ULONGLONG hold = 0;
+        const int prevFirst = g_cfg.firstRun;
+        ui::g_langMode = ui::LANG_KO;
+
+        // 1) firstRun
+        sim_all_on();
+        g_cfg.firstRun = 1;
+        ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
+        const bool sFirst = wcsstr(t, verW) != nullptr && tone == ui::TOAST_INFO && hold == ui::kToastFirstRunMs && wcsstr(b, L"트레이") != nullptr;
+
+        // 2) subsequent launch: active (no issues)
+        g_cfg.firstRun = 0;
+        ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
+        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, L"20/20") != nullptr;
+
+        // 3) subsequent launch: all off (no issues)
+        for (int f = 0; f < F_COUNT; ++f) g_feat[f].on.store(0);
+        ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
+        const bool sOff = tone == ui::TOAST_OFF && hold == ui::kToastStartupMs && wcsstr(b, L"꺼짐") != nullptr;
+
+        // 4) subsequent launch: mismatch / overwritten -> TOAST_WARN
+        sim_mixed();
+        sim_overwrite_ff25(F_PCBWRAP, kernel32_code_addr());
+        ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
+        const bool sWarn = tone == ui::TOAST_WARN && hold == ui::kToastFirstRunMs && wcsstr(b, L"확인 필요") != nullptr;
+
+        g_cfg.firstRun = prevFirst;
+        check(sFirst && sActive && sOff && sWarn,
+              "startup status toast formatting: firstRun, active, all-off, and attention/warn states");
     }
 
     // screenshots: fixed dark theme — Korean 3 tabs + mixed states + English 3 tabs

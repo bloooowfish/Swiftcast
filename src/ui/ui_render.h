@@ -692,7 +692,10 @@ static bool render_toast_dib(const wchar_t* title, const wchar_t* body, ToastTon
     rt->SetTransform(D2D1::Matrix3x2F::Identity());
     rt->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    const D2D1_COLOR_F ac = (tn == TOAST_ON) ? g_th.ok : (tn == TOAST_OFF) ? g_th.text3 : g_th.accent;
+    const D2D1_COLOR_F ac = (tn == TOAST_ON) ? g_th.ok
+                          : (tn == TOAST_OFF) ? g_th.text3
+                          : (tn == TOAST_WARN) ? g_th.warn
+                          : g_th.accent;
     const RectF4 C = {padOut, padOut, padOut + cardW, padOut + cardH};
     auto rr = [](const RectF4& r, float rad) {
         return D2D1::RoundedRect(D2D1::RectF(r.l, r.t, r.r, r.b), rad, rad);

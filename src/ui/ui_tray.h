@@ -270,7 +270,7 @@ static LRESULT CALLBACK toast_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static void toast_show(const wchar_t* title, const wchar_t* body, ToastTone tn, ULONGLONG holdMs, bool forceInTest)
 {
-    if ((g_test && !forceInTest) || !title || !body) return;
+    if (((g_test || !g_cfg.uiToast) && !forceInTest) || !title || !body) return;
     wcsncpy_s(g_toastTitle, title, _TRUNCATE);
     wcsncpy_s(g_toastBody, body, _TRUNCATE);
     g_toastTone = tn;
@@ -579,6 +579,33 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+static void format_startup_toast(wchar_t* title, size_t tn, wchar_t* body, size_t bn, ToastTone* tone, ULONGLONG* holdMs)
+{
+    swprintf_s(title, tn, L"Swiftcast v%hs", SWIFTCAST_VERSION);
+    if (g_cfg.firstRun) {
+        if (g_hk.valid && g_hk.label[0]) swprintf_s(body, bn, S().balloonFirstRunHkFmt, g_hk.label);
+        else wcscpy_s(body, bn, S().balloonFirstRunNoHk);
+        *tone = TOAST_INFO;
+        *holdMs = kToastFirstRunMs;
+        return;
+    }
+    const MasterState ms = master_state();
+    const int issues = ms.bad + ms.warn;
+    if (issues > 0) {
+        swprintf_s(body, bn, S().balloonStartupAttentionFmt, ms.instOn, ms.total, issues);
+        *tone = TOAST_WARN;
+        *holdMs = kToastFirstRunMs;
+    } else if (ms.instOn > 0) {
+        swprintf_s(body, bn, S().balloonStartupActiveFmt, ms.instOn, ms.instTotal);
+        *tone = TOAST_ON;
+        *holdMs = kToastStartupMs;
+    } else {
+        wcscpy_s(body, bn, S().balloonStartupOff);
+        *tone = TOAST_OFF;
+        *holdMs = kToastStartupMs;
+    }
+}
+
 static DWORD WINAPI thread_main(void*)
 {
 #ifndef SWIFTCAST_SELFTEST
@@ -653,11 +680,13 @@ static DWORD WINAPI thread_main(void*)
             else logf("ui: hotkey %ls could not be registered (%lu)", g_hk.label, GetLastError());
         }
         if (icon_add(h)) {
-            if (g_cfg.firstRun && !g_test) {
-                wchar_t body[256];
-                if (g_hk.valid && g_hk.label[0]) swprintf_s(body, S().balloonFirstRunHkFmt, g_hk.label);
-                else wcscpy_s(body, S().balloonFirstRunNoHk);
-                toast_show(L"Swiftcast", body, TOAST_INFO, kToastFirstRunMs);
+            if (g_cfg.uiToast && !g_test) {
+                if (!g_gameWnd) EnumWindows(find_game, 0);
+                wchar_t title[64], body[256];
+                ToastTone tone = TOAST_INFO;
+                ULONGLONG holdMs = kToastStartupMs;
+                format_startup_toast(title, ARRAYSIZE(title), body, ARRAYSIZE(body), &tone, &holdMs);
+                toast_show(title, body, tone, holdMs);
             }
         } else logf("ui: tray icon could not be added (shell32 %p)", (void*)g_shell32);
         SetTimer(h, TIMER_WATCH, 250, nullptr);

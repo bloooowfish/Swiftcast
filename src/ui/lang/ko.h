@@ -14,6 +14,9 @@ static constexpr LangStrings kLangKo = {
     .balloonFirstRunNoHk    = L"최적화가 실행 중입니다. 트레이 아이콘을 클릭해 설정을 열 수 있습니다.",
     .balloonHkOnFmt         = L"CPU 최적화 켜짐 (%s)",
     .balloonHkOffFmt        = L"CPU 최적화 꺼짐 (%s)",
+    .balloonStartupActiveFmt    = L"실행 중 (%d/%d 켜짐)",
+    .balloonStartupOff          = L"실행됨 (CPU 최적화 꺼짐)",
+    .balloonStartupAttentionFmt = L"확인 필요 (%d/%d 켜짐, %d개 건너뜀)",
 
     // 타일 상태 라벨 및 태그
     .tilePatternMismatch    = L"패턴 불일치 (건너뜀)",
