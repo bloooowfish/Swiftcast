@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/bloooowfish/Swiftcast/compare/v1.0.1...v1.0.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ui:** defer startup toast until game window is visible ([09a37db](https://github.com/bloooowfish/Swiftcast/commit/09a37dbb74d510d5e2fce2180270ef350728e4d6))
+
 ## [1.0.1](https://github.com/bloooowfish/Swiftcast/compare/v1.0.0...v1.0.1) (2026-12-14)
 
 
