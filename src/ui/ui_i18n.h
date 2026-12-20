@@ -5,7 +5,7 @@ namespace ui {
 enum LangMode : int { LANG_AUTO = 0, LANG_EN = 1, LANG_KO = 2, LANG_COUNT = 3 };
 
 static int g_langMode = LANG_AUTO;        // ui_lang=auto|en|ko
-static wchar_t g_iniPath[MAX_PATH];       // where auto-save writes (swiftcast.ini next to DLL; tests: temp file)
+static wchar_t g_iniPath[MAX_PATH];       // where auto-save writes (%LOCALAPPDATA%\Swiftcast\swiftcast.ini; tests: temp file)
 
 // ---------------------------------------------------------------- language helpers
 static inline bool is_ko()

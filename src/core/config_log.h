@@ -37,6 +37,7 @@ struct CpuCaps { bool ssse3, sse41, avx, avx2; };
 // ------------------------------------------------------------------------------------------------
 struct Config {
     wchar_t iniPath[MAX_PATH];
+    wchar_t dataDir[MAX_PATH];
     wchar_t logDir[MAX_PATH];
     union {
         int feat[F_COUNT];
@@ -54,6 +55,7 @@ struct Config {
     long long verifyMaxCalls;
     int verifyLogMax;
     int firstRun;                                                            // swiftcast.ini was missing at startup (defaults written)
+    int migratedLegacyIni;                                                   // 1 if legacy <dllDir>\swiftcast.ini was migrated on this startup
 };
 struct ConfigFeatMirror {
 #define SWIFTCAST_CFG_FIELD(E, fld, ...) int fld;
@@ -148,10 +150,135 @@ static bool is_abs_path(const wchar_t* p)
     return p && ((p[0] && p[1] == L':') || (p[0] == L'\\' && p[1] == L'\\'));
 }
 
-static bool write_default_ini(const wchar_t* path)
+static void strip_trailing_slashes(wchar_t* path)
 {
+    if (!path) return;
+    size_t len = wcslen(path);
+    while (len > 0 && (path[len - 1] == L'\\' || path[len - 1] == L'/')) {
+        if (len == 3 && path[1] == L':') break;   // preserve drive root "X:\"
+        path[--len] = 0;
+    }
+}
+
+static bool path_is_file(const wchar_t* path)
+{
+    if (!path || !path[0]) return false;
+    const DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static bool path_is_dir(const wchar_t* path)
+{
+    if (!path || !path[0]) return false;
+    const DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static bool ensure_dir_recursive(const wchar_t* dir)
+{
+    if (!dir || !dir[0]) return false;
+    wchar_t buf[MAX_PATH];
+    if (wcsncpy_s(buf, _countof(buf), dir, _TRUNCATE) != 0) return false;
+    strip_trailing_slashes(buf);
+    if (!buf[0]) return false;
+    if (path_is_dir(buf)) return true;
+    if (path_is_file(buf)) return false;
+
+    size_t start = 0;
+    if (wcsncmp(buf, L"\\\\?\\", 4) == 0) start = 4;
+    if (buf[start] && buf[start + 1] == L':' && (buf[start + 2] == L'\\' || buf[start + 2] == L'/')) {
+        start += 3;
+    } else if (start == 0 && buf[0] == L'\\' && buf[1] == L'\\') {
+        // UNC path: skip \\server\share\ prefix
+        size_t i = 2;
+        while (buf[i] && buf[i] != L'\\' && buf[i] != L'/') ++i;
+        if (buf[i]) ++i;
+        while (buf[i] && buf[i] != L'\\' && buf[i] != L'/') ++i;
+        if (buf[i]) ++i;
+        start = i;
+    }
+
+    for (wchar_t* p = buf + start; ; ++p) {
+        if (*p == L'\\' || *p == L'/' || *p == 0) {
+            const wchar_t saved = *p;
+            if (p != buf + start) {
+                *p = 0;
+                const DWORD attr = GetFileAttributesW(buf);
+                if (attr == INVALID_FILE_ATTRIBUTES) {
+                    if (!CreateDirectoryW(buf, nullptr)) {
+                        const DWORD err = GetLastError();
+                        if (err != ERROR_ALREADY_EXISTS || !path_is_dir(buf)) {
+                            *p = saved;
+                            return false;
+                        }
+                    }
+                } else if ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    *p = saved;
+                    return false;
+                }
+                *p = saved;
+            }
+            if (saved == 0) break;
+        }
+    }
+    return path_is_dir(buf);
+}
+
+static bool ensure_parent_dir(const wchar_t* filePath)
+{
+    if (!filePath || !filePath[0]) return false;
+    wchar_t buf[MAX_PATH];
+    if (wcsncpy_s(buf, _countof(buf), filePath, _TRUNCATE) != 0) return false;
+    wchar_t* slash = wcsrchr(buf, L'\\');
+    wchar_t* fslash = wcsrchr(buf, L'/');
+    if (fslash && (!slash || fslash > slash)) slash = fslash;
+    if (!slash) return true;
+    if (slash == buf + 2 && buf[1] == L':') return true;
+    *slash = 0;
+    if (!buf[0]) return true;
+    return ensure_dir_recursive(buf);
+}
+
+static void clear_readonly_attr(const wchar_t* path)
+{
+    if (!path || !path[0]) return;
+    const DWORD attr = GetFileAttributesW(path);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+        SetFileAttributesW(path, attr & ~FILE_ATTRIBUTE_READONLY);
+}
+
+static bool resolve_data_dir(wchar_t* out, size_t cap)
+{
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    wchar_t base[MAX_PATH];
+    auto try_base = [&](const wchar_t* suffix) -> bool {
+        strip_trailing_slashes(base);
+        if (!base[0]) return false;
+        const int n = _snwprintf_s(out, cap, _TRUNCATE, L"%s%s", base, suffix);
+        if (n <= 0) { out[0] = 0; return false; }
+        return true;
+    };
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && try_base(L"\\Swiftcast")) return true;
+    n = GetEnvironmentVariableW(L"APPDATA", base, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && try_base(L"\\Swiftcast")) return true;
+    n = GetEnvironmentVariableW(L"USERPROFILE", base, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && try_base(L"\\AppData\\Local\\Swiftcast")) return true;
+    n = GetTempPathW(MAX_PATH, base);
+    if (n > 0 && n < MAX_PATH && try_base(L"\\Swiftcast")) return true;
+    return false;
+}
+
+static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
+{
+    if (outErr) *outErr = 0;
+    ensure_parent_dir(path);
     HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h == INVALID_HANDLE_VALUE) {
+        if (outErr) *outErr = GetLastError();
+        return false;
+    }
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
         "; Swiftcast settings (auto-generated on first run)\r\n"
@@ -183,22 +310,54 @@ static bool write_default_ini(const wchar_t* path)
     }
     DWORD w = 0;
     const bool ok = o > 0 && o < (int)sizeof(buf) && WriteFile(h, buf, (DWORD)o, &w, nullptr) && w == (DWORD)o;
+    const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
+    if (!ok) {
+        if (outErr) *outErr = err;
+        DeleteFileW(path);
+    }
     return ok;
 }
 
-static void load_config_from(const wchar_t* iniPath, const wchar_t* dllDir)
+static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, const wchar_t* legacyIniPath = nullptr)
 {
     wcsncpy_s(g_cfg.iniPath, _countof(g_cfg.iniPath), iniPath ? iniPath : L"", _TRUNCATE);
-    const bool iniMissing = (GetFileAttributesW(g_cfg.iniPath) == INVALID_FILE_ATTRIBUTES);
-    g_cfg.firstRun = iniMissing;
-    if (iniMissing) write_default_ini(g_cfg.iniPath);
+    wcsncpy_s(g_cfg.dataDir, _countof(g_cfg.dataDir), baseDir ? baseDir : L"", _TRUNCATE);
+    strip_trailing_slashes(g_cfg.dataDir);
+    g_cfg.migratedLegacyIni = 0;
+    ensure_parent_dir(g_cfg.iniPath);
+
+    bool iniMissing = false;
+    if (path_is_file(g_cfg.iniPath)) {
+        iniMissing = false;
+    } else {
+        if (legacyIniPath && legacyIniPath[0] && _wcsicmp(legacyIniPath, g_cfg.iniPath) != 0 && path_is_file(legacyIniPath)) {
+            if (CopyFileW(legacyIniPath, g_cfg.iniPath, TRUE)) {
+                clear_readonly_attr(g_cfg.iniPath);
+                g_cfg.migratedLegacyIni = 1;
+                iniMissing = false;
+            } else if (GetLastError() == ERROR_FILE_EXISTS && path_is_file(g_cfg.iniPath)) {
+                iniMissing = false;
+            }
+        }
+        if (!g_cfg.migratedLegacyIni && !path_is_file(g_cfg.iniPath)) {
+            DWORD err = 0;
+            if (write_default_ini(g_cfg.iniPath, &err)) {
+                iniMissing = true;
+            } else if (err == ERROR_FILE_EXISTS && path_is_file(g_cfg.iniPath)) {
+                iniMissing = false;
+            } else {
+                iniMissing = true;
+            }
+        }
+    }
+    g_cfg.firstRun = iniMissing ? 1 : 0;
 
     wchar_t rawLogDir[MAX_PATH] = {};
     GetPrivateProfileStringW(L"swiftcast", L"log_dir", L"swiftcast_logs", rawLogDir, MAX_PATH, g_cfg.iniPath);
     if (!rawLogDir[0]) wcsncpy_s(rawLogDir, _countof(rawLogDir), L"swiftcast_logs", _TRUNCATE);
-    if (!is_abs_path(rawLogDir) && dllDir && dllDir[0]) {
-        if (_snwprintf_s(g_cfg.logDir, _countof(g_cfg.logDir), _TRUNCATE, L"%s\\%s", dllDir, rawLogDir) < 0)
+    if (!is_abs_path(rawLogDir) && g_cfg.dataDir[0]) {
+        if (_snwprintf_s(g_cfg.logDir, _countof(g_cfg.logDir), _TRUNCATE, L"%s\\%s", g_cfg.dataDir, rawLogDir) < 0)
             wcsncpy_s(g_cfg.logDir, _countof(g_cfg.logDir), rawLogDir, _TRUNCATE);
     } else {
         wcsncpy_s(g_cfg.logDir, _countof(g_cfg.logDir), rawLogDir, _TRUNCATE);
@@ -230,34 +389,100 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* dllDir)
 
 static void load_config()
 {
-    wchar_t dllDir[MAX_PATH] = {}, iniPath[MAX_PATH] = {};
+    wchar_t dllDir[MAX_PATH] = {}, legacyIni[MAX_PATH] = {};
     const DWORD mlen = GetModuleFileNameW(g_self, dllDir, MAX_PATH);
     if (mlen == 0 || mlen >= MAX_PATH) dllDir[0] = 0;
     wchar_t* slash = wcsrchr(dllDir, L'\\');
     if (slash) *slash = 0;
     else dllDir[0] = 0;
     if (dllDir[0]) {
-        if (_snwprintf_s(iniPath, _countof(iniPath), _TRUNCATE, L"%s\\swiftcast.ini", dllDir) < 0)
-            wcsncpy_s(iniPath, _countof(iniPath), L"swiftcast.ini", _TRUNCATE);
-    } else {
-        wcsncpy_s(iniPath, _countof(iniPath), L"swiftcast.ini", _TRUNCATE);
+        if (_snwprintf_s(legacyIni, _countof(legacyIni), _TRUNCATE, L"%s\\swiftcast.ini", dllDir) <= 0)
+            legacyIni[0] = 0;
     }
-    load_config_from(iniPath, dllDir);
-}
 
-static void open_log()
-{
-    CreateDirectoryW(g_cfg.logDir, nullptr);
-    SYSTEMTIME st; GetLocalTime(&st);
-    if (_snwprintf_s(g_logPath, _countof(g_logPath), _TRUNCATE, L"%s\\swiftcast_%04u%02u%02u_%02u%02u%02u_%u_%hs.log",
-                     g_cfg.logDir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId(),
-                     BUILD_KIND) < 0) {
-        g_logPath[0] = 0;
-        g_log = INVALID_HANDLE_VALUE;
+    wchar_t envIni[MAX_PATH] = {};
+    const DWORD envLen = GetEnvironmentVariableW(L"SWIFTCAST_INI", envIni, MAX_PATH);
+    if (envLen > 0 && envLen < MAX_PATH && envIni[0]) {
+        wchar_t fullEnvIni[MAX_PATH] = {};
+        const DWORD fullLen = GetFullPathNameW(envIni, MAX_PATH, fullEnvIni, nullptr);
+        const wchar_t* useIni = (fullLen > 0 && fullLen < MAX_PATH) ? fullEnvIni : envIni;
+        wchar_t envBaseDir[MAX_PATH] = {};
+        wcsncpy_s(envBaseDir, _countof(envBaseDir), useIni, _TRUNCATE);
+        wchar_t* s = wcsrchr(envBaseDir, L'\\');
+        wchar_t* fs = wcsrchr(envBaseDir, L'/');
+        if (fs && (!s || fs > s)) s = fs;
+        if (s) {
+            if (s == envBaseDir + 2 && envBaseDir[1] == L':') s[1] = 0;
+            else *s = 0;
+        } else {
+            wcsncpy_s(envBaseDir, _countof(envBaseDir), dllDir, _TRUNCATE);
+        }
+        load_config_from(useIni, envBaseDir, nullptr);
         return;
     }
-    g_log = CreateFileW(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS,
-                        FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    wchar_t dataDir[MAX_PATH] = {}, iniPath[MAX_PATH] = {};
+    if (resolve_data_dir(dataDir, _countof(dataDir)) &&
+        _snwprintf_s(iniPath, _countof(iniPath), _TRUNCATE, L"%s\\swiftcast.ini", dataDir) > 0) {
+        load_config_from(iniPath, dataDir, legacyIni[0] ? legacyIni : nullptr);
+    } else {
+        load_config_from(legacyIni[0] ? legacyIni : L"swiftcast.ini", dllDir, nullptr);
+    }
+}
+
+static HANDLE try_open_log_in(const wchar_t* dir)
+{
+    if (!dir || !dir[0] || !ensure_dir_recursive(dir)) return INVALID_HANDLE_VALUE;
+    wchar_t cleanDir[MAX_PATH];
+    if (wcsncpy_s(cleanDir, _countof(cleanDir), dir, _TRUNCATE) != 0) return INVALID_HANDLE_VALUE;
+    strip_trailing_slashes(cleanDir);
+    SYSTEMTIME st; GetLocalTime(&st);
+    wchar_t candidate[MAX_PATH];
+    if (_snwprintf_s(candidate, _countof(candidate), _TRUNCATE, L"%s\\swiftcast_%04u%02u%02u_%02u%02u%02u_%u_%hs.log",
+                     cleanDir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId(),
+                     BUILD_KIND) < 0) {
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = CreateFileW(candidate, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE)
+        wcsncpy_s(g_logPath, _countof(g_logPath), candidate, _TRUNCATE);
+    return h;
+}
+
+static void open_log(const wchar_t* fallbackDirOverride = nullptr)
+{
+    g_logPath[0] = 0;
+    HANDLE h = try_open_log_in(g_cfg.logDir);
+    if (h != INVALID_HANDLE_VALUE) {
+        g_log = h;
+        return;
+    }
+    wchar_t fbDir[MAX_PATH] = {}, fbLogDir[MAX_PATH] = {};
+    bool hasFb = false;
+    if (fallbackDirOverride && fallbackDirOverride[0]) {
+        wcsncpy_s(fbDir, _countof(fbDir), fallbackDirOverride, _TRUNCATE);
+        strip_trailing_slashes(fbDir);
+        hasFb = fbDir[0] != 0;
+    } else if (g_cfg.dataDir[0]) {
+        wcsncpy_s(fbDir, _countof(fbDir), g_cfg.dataDir, _TRUNCATE);
+        strip_trailing_slashes(fbDir);
+        hasFb = fbDir[0] != 0;
+    } else {
+        hasFb = resolve_data_dir(fbDir, _countof(fbDir));
+        if (hasFb) strip_trailing_slashes(fbDir);
+    }
+    if (hasFb && _snwprintf_s(fbLogDir, _countof(fbLogDir), _TRUNCATE, L"%s\\swiftcast_logs", fbDir) > 0 &&
+        _wcsicmp(fbLogDir, g_cfg.logDir) != 0) {
+        h = try_open_log_in(fbLogDir);
+        if (h != INVALID_HANDLE_VALUE) {
+            wcsncpy_s(g_cfg.logDir, _countof(g_cfg.logDir), fbLogDir, _TRUNCATE);
+            g_log = h;
+            return;
+        }
+    }
+    g_logPath[0] = 0;
+    g_log = INVALID_HANDLE_VALUE;
 }
 
 KERN_TARGET("xsave") static bool os_avx()

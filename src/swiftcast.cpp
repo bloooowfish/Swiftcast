@@ -30,7 +30,7 @@
 //  * VERIFY_EQUIVALENCE build: every hooked call also runs the original through the trampoline, returns the
 //    ORIGINAL result to the game and compares; mismatches are logged with their inputs and mark the run FAIL.
 //
-// Nothing on disk is modified. Configuration: swiftcast.ini next to this DLL. Logs: [swiftcast] log_dir.
+// Nothing in the game folder is modified. Configuration & logs: %LOCALAPPDATA%\Swiftcast (override via SWIFTCAST_INI).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -72,6 +72,7 @@ static void appendf(char* dst, size_t cap, int& o, const char* fmt, ...)
 
 static void write_result_json(bool final)
 {
+    if (!g_cfg.logDir[0]) return;
     wchar_t path[MAX_PATH];
     if (_snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\swiftcast_last_result_%hs.json", g_cfg.logDir, BUILD_KIND) < 0) return;
     char buf[32768];
@@ -278,11 +279,13 @@ static void startup()
     logf("swiftcast %s build=%s source=%s proxy=%s pid=%lu exe=%s base=%p", SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, PROXY_DLL_NAME,
          GetCurrentProcessId(), exeUtf8, base);
     {
-        char iniUtf8[MAX_PATH * 4];
+        char iniUtf8[MAX_PATH * 4], logDirUtf8[MAX_PATH * 4];
         utf8_from_wide(g_cfg.iniPath, iniUtf8, sizeof(iniUtf8));
-        char cfgLine[2048];
+        utf8_from_wide(g_cfg.logDir, logDirUtf8, sizeof(logDirUtf8));
+        char cfgLine[3072];
         int co = 0; cfgLine[0] = 0;
-        appendf(cfgLine, sizeof(cfgLine), co, "config: ini=%s", iniUtf8);
+        appendf(cfgLine, sizeof(cfgLine), co, "config: ini=%s log_dir=%s%s", iniUtf8, logDirUtf8,
+                g_cfg.migratedLegacyIni ? " (migrated)" : "");
         for (int f = 0; f < F_COUNT && co < (int)sizeof(cfgLine) - 48; ++f)
             appendf(cfgLine, sizeof(cfgLine), co, " %s=%d", kFeat[f].key, g_cfg.feat[f]);
         appendf(cfgLine, sizeof(cfgLine), co,

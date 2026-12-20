@@ -463,6 +463,114 @@ int wmain(int argc, wchar_t** argv)
         DeleteFileW(cfgIni);
     }
 
+    // unified data dir migration, SWIFTCAST_INI override, and open_log() fallback checks (isolated under tmpDir)
+    {
+        auto clean_tree = [](auto&& self, const wchar_t* dir) -> void {
+            wchar_t pat[MAX_PATH];
+            if (_snwprintf_s(pat, _countof(pat), _TRUNCATE, L"%s\\*", dir) <= 0) return;
+            WIN32_FIND_DATAW fd = {};
+            HANDLE hf = FindFirstFileW(pat, &fd);
+            if (hf != INVALID_HANDLE_VALUE) {
+                do {
+                    if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+                    wchar_t child[MAX_PATH];
+                    if (_snwprintf_s(child, _countof(child), _TRUNCATE, L"%s\\%s", dir, fd.cFileName) <= 0) continue;
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+                        SetFileAttributesW(child, fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) self(self, child);
+                    else DeleteFileW(child);
+                } while (FindNextFileW(hf, &fd));
+                FindClose(hf);
+            }
+            SetFileAttributesW(dir, FILE_ATTRIBUTE_NORMAL);
+            RemoveDirectoryW(dir);
+        };
+
+        // 1) one-time legacy migration (including read-only legacy file)
+        wchar_t legacyIni[MAX_PATH], dataDir[MAX_PATH], dataIni[MAX_PATH], dataLog[MAX_PATH];
+        swprintf_s(legacyIni, L"%s\\swiftcast_legacy_test.ini", tmpDir);
+        swprintf_s(dataDir, L"%s\\swiftcast_data_test", tmpDir);
+        swprintf_s(dataIni, L"%s\\swiftcast.ini", dataDir);
+        swprintf_s(dataLog, L"%s\\swiftcast_logs", dataDir);
+        clean_tree(clean_tree, dataDir);
+        SetFileAttributesW(legacyIni, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(legacyIni);
+        HANDLE hl = CreateFileW(legacyIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const char legContent[] = "[swiftcast]\r\nsst_prefilter=2\r\ndxgi_max_latency=1\r\n";
+        DWORD nlw = 0;
+        if (hl != INVALID_HANDLE_VALUE) { WriteFile(hl, legContent, sizeof(legContent) - 1, &nlw, nullptr); CloseHandle(hl); }
+        SetFileAttributesW(legacyIni, FILE_ATTRIBUTE_READONLY);
+
+        load_config_from(dataIni, dataDir, legacyIni);
+        const DWORD dataAttr = GetFileAttributesW(dataIni);
+        const bool migRun1 = g_cfg.migratedLegacyIni == 1 && g_cfg.firstRun == 0 &&
+                             _wcsicmp(g_cfg.iniPath, dataIni) == 0 && path_is_file(dataIni) &&
+                             dataAttr != INVALID_FILE_ATTRIBUTES && (dataAttr & FILE_ATTRIBUTE_READONLY) == 0 &&
+                             g_cfg.sst == 2 && g_cfg.maxLatency == 1 && g_cfg.q40 == 0 &&
+                             _wcsicmp(g_cfg.logDir, dataLog) == 0;
+        check(migRun1, "legacy migration run 1: copies read-only legacy INI, clears read-only, preserves settings");
+
+        WritePrivateProfileStringW(L"swiftcast", L"dxgi_max_latency", L"3", dataIni);
+        load_config_from(dataIni, dataDir, legacyIni);
+        check(g_cfg.migratedLegacyIni == 0 && g_cfg.firstRun == 0 && g_cfg.maxLatency == 3,
+              "legacy migration run 2: existing target INI is never overwritten by legacy file");
+
+        // 2) SWIFTCAST_INI environment override
+        wchar_t envDir[MAX_PATH], envIni[MAX_PATH], envLog[MAX_PATH];
+        swprintf_s(envDir, L"%s\\swiftcast_env_test", tmpDir);
+        swprintf_s(envIni, L"%s\\custom.ini", envDir);
+        swprintf_s(envLog, L"%s\\swiftcast_logs", envDir);
+        clean_tree(clean_tree, envDir);
+        ensure_dir_recursive(envDir);
+        HANDLE he = CreateFileW(envIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const char envContent[] = "[swiftcast]\r\ndxgi_max_latency=1\r\n";
+        DWORD new_ = 0;
+        if (he != INVALID_HANDLE_VALUE) { WriteFile(he, envContent, sizeof(envContent) - 1, &new_, nullptr); CloseHandle(he); }
+
+        wchar_t savedEnv[MAX_PATH] = {};
+        const DWORD savedEnvLen = GetEnvironmentVariableW(L"SWIFTCAST_INI", savedEnv, MAX_PATH);
+        SetEnvironmentVariableW(L"SWIFTCAST_INI", envIni);
+        load_config();
+        SetEnvironmentVariableW(L"SWIFTCAST_INI", (savedEnvLen > 0 && savedEnvLen < MAX_PATH) ? savedEnv : nullptr);
+        check(_wcsicmp(g_cfg.iniPath, envIni) == 0 && _wcsicmp(g_cfg.logDir, envLog) == 0 &&
+              g_cfg.maxLatency == 1 && g_cfg.migratedLegacyIni == 0 && g_cfg.firstRun == 0,
+              "SWIFTCAST_INI override: loads custom INI path and resolves relative log_dir beside it");
+
+        // 3) open_log() fallback when custom log_dir is unwritable
+        wchar_t blocker[MAX_PATH];
+        swprintf_s(blocker, L"%s\\swiftcast_ro_blocker", tmpDir);
+        DeleteFileW(blocker);
+        HANDLE hb = CreateFileW(blocker, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+        const HANDLE savedLog = g_log;
+        wchar_t savedLogPath[MAX_PATH] = {};
+        wcscpy_s(savedLogPath, g_logPath);
+        swprintf_s(g_cfg.logDir, L"%s\\swiftcast_logs", blocker);
+        open_log(dataDir);
+        const bool logOpened = g_log != INVALID_HANDLE_VALUE &&
+                               _wcsicmp(g_cfg.logDir, dataLog) == 0 && path_is_file(g_logPath);
+        DWORD logSize = 0;
+        if (g_log != INVALID_HANDLE_VALUE) {
+            logf("fallback log selftest ok");
+            LARGE_INTEGER sz = {};
+            if (GetFileSizeEx(g_log, &sz)) logSize = (DWORD)sz.LowPart;
+            CloseHandle(g_log);
+        }
+        g_log = savedLog;
+        wcscpy_s(g_logPath, savedLogPath);
+        check(logOpened && logSize > 0, "open_log fallback: redirects unwritable logDir to dataDir\\swiftcast_logs (%lu bytes written)", logSize);
+
+        // 4) clean up all temporary test artifacts
+        SetFileAttributesW(legacyIni, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(legacyIni);
+        DeleteFileW(blocker);
+        clean_tree(clean_tree, dataDir);
+        clean_tree(clean_tree, envDir);
+        g_cfg.migratedLegacyIni = 0;
+        g_cfg.firstRun = 0;
+        g_cfg.uiToast = 1;
+    }
+
     swprintf_s(g_cfg.iniPath, L"%sswiftcast_ui_selftest.ini", tmp);
     wcscpy_s(g_cfg.logDir, tmp);
     DeleteFileW(g_cfg.iniPath);

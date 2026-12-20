@@ -656,6 +656,7 @@ static bool save_win_pos(HWND h)
     if (!h || !g_iniPath[0] || IsIconic(h)) return false;
     RECT wr;
     if (!GetWindowRect(h, &wr)) return false;
+    ensure_parent_dir(g_iniPath);
     wchar_t vx[24], vy[24];
     swprintf_s(vx, L"%ld", wr.left);
     swprintf_s(vy, L"%ld", wr.top);
@@ -688,6 +689,7 @@ static bool load_win_pos(int* outX, int* outY)
 
 static bool save_ini()
 {
+    ensure_parent_dir(g_iniPath);
     wchar_t v[32];
     for (int f = 0; f < F_COUNT; ++f) {
         int val = 0;
@@ -703,7 +705,9 @@ static bool save_ini()
     if (!WritePrivateProfileStringW(L"swiftcast", L"ui_lang", lang_ini_val(g_langMode), g_iniPath)) return false;
     if (g_win) save_win_pos(g_win);
     g_saves.fetch_add(1);
-    logf("ui: settings saved to %ls", g_iniPath);
+    char iniUtf8[MAX_PATH * 4];
+    utf8_from_wide(g_iniPath, iniUtf8, sizeof(iniUtf8));
+    logf("ui: settings saved to %s", iniUtf8);
     return true;
 }
 
@@ -728,6 +732,7 @@ static void open_logs()
         if ((INT_PTR)p_ShellExecuteW(nullptr, L"open", L"explorer.exe", arg, nullptr, SW_SHOWNORMAL) > 32)
             return;
     }
+    ensure_dir_recursive(g_cfg.logDir);
     p_ShellExecuteW(nullptr, L"open", g_cfg.logDir, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
