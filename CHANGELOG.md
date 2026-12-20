@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/bloooowfish/Swiftcast/compare/v1.0.2...v1.1.0) (2026-12-20)
+
+
+### Features
+
+* **config:** store settings and logs under %LOCALAPPDATA%\Swiftcast ([9199ae0](https://github.com/bloooowfish/Swiftcast/commit/9199ae00cda2daa87c48b920a08287717e7164b8))
+
 ## [1.0.2](https://github.com/bloooowfish/Swiftcast/compare/v1.0.1...v1.0.2) (2026-12-14)
 
 
