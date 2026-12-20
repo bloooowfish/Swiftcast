@@ -11,6 +11,12 @@
 
 파이널 판타지 XIV가 더 효율적으로 돌아가게 해 주는 경량 최적화 도구입니다.
 
+<br>
+
+<a href="https://github.com/bloooowfish/Swiftcast/releases/latest">
+  <img src="docs/download-ko.svg" alt="Swiftcast 최신 릴리즈 다운로드 (Windows x64)" width="420">
+</a>
+
 </div>
 
 ---
@@ -30,14 +36,14 @@
 
 > 게임을 종료한 상태에서 진행하세요. 게임 폴더에 이미 다른 모드의 `version.dll`이 있다면 덮어쓰지 마세요.
 
-1. 릴리즈 압축 파일에서 `version.dll`을 꺼내 파이널 판타지 XIV의 `game` 폴더에 복사합니다.
-2. 게임을 실행하면 첫 실행 시 권장 설정이 담긴 `swiftcast.ini`가 같은 폴더에 자동 생성되고 로그는 `swiftcast_logs` 폴더에 기록되며, 매 실행 시 우측 하단 알림으로 동작 상태를 안내합니다(`ui_toast=0`으로 끌 수 있습니다).
+1. [Releases](https://github.com/bloooowfish/Swiftcast/releases/latest)(또는 상단 다운로드 버튼)에서 최신 압축 파일을 받아 `version.dll`을 파이널 판타지 XIV의 `game` 폴더에 복사합니다.
+2. 게임을 실행하면 첫 실행 시 권장 설정이 담긴 `swiftcast.ini`와 `swiftcast_logs` 폴더가 `%LocalAppData%\Swiftcast` 아래에 자동 생성됩니다(이전 버전에서 `game` 폴더에 있던 `swiftcast.ini`는 첫 실행 시 자동으로 옮겨지며, 게임 폴더에는 `version.dll`만 남습니다). 매 실행 시 우측 하단 알림으로 동작 상태를 안내합니다(`ui_toast=0`으로 끌 수 있습니다).
 3. 시스템 트레이의 **Swiftcast** 아이콘을 열어 실행 중에 기능을 켜고 끄거나 언어 및 입력 지연 설정을 바꿀 수 있습니다.
 4. 게임 중 언제든 `Ctrl+Shift+F12` 단축키로 **CPU 최적화** 전체를 바로 켜고 끌 수 있습니다(`swiftcast.ini`의 `ui_hotkey`로 변경 가능하며, `ui_hotkey=none`으로 비활성화할 수 있습니다).
 
 ### 제거
 
-게임을 종료한 뒤 `game` 폴더에서 `version.dll`과 `swiftcast.ini`(필요 시 `swiftcast_logs`)를 삭제하면 즉시 원래 상태로 돌아갑니다.
+게임을 종료한 뒤 `game` 폴더에서 `version.dll`을 삭제하면 즉시 원래 상태로 돌아갑니다. 저장된 설정과 로그까지 삭제하려면 `%LocalAppData%\Swiftcast` 폴더도 삭제하세요.
 
 ## 호환성 및 주의사항
 

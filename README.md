@@ -11,6 +11,12 @@
 
 A lightweight performance tool that helps FINAL FANTASY XIV run more efficiently on Windows.
 
+<br>
+
+<a href="https://github.com/bloooowfish/Swiftcast/releases/latest">
+  <img src="docs/download-en.svg" alt="Download Swiftcast - Latest Release (Windows x64)" width="420">
+</a>
+
 </div>
 
 ---
@@ -30,14 +36,14 @@ A lightweight performance tool that helps FINAL FANTASY XIV run more efficiently
 
 > Make sure the game is closed before installing, and do not overwrite an existing `version.dll` from another mod.
 
-1. Extract `version.dll` from the release archive into your FINAL FANTASY XIV `game` folder.
-2. Launch the game. On first run, `swiftcast.ini` is created automatically with recommended settings and logs are saved under `swiftcast_logs`; on every launch, a brief status toast confirms that Swiftcast is running (set `ui_toast=0` in `swiftcast.ini` to disable).
+1. Download the latest archive from [Releases](https://github.com/bloooowfish/Swiftcast/releases/latest) (or click the download button above) and extract `version.dll` into your FINAL FANTASY XIV `game` folder.
+2. Launch the game. On first run, `swiftcast.ini` and `swiftcast_logs` are created automatically under `%LocalAppData%\Swiftcast` with recommended settings (if an earlier version's `swiftcast.ini` is present in the `game` folder, it is migrated once automatically); on every launch, a brief status toast confirms that Swiftcast is running (set `ui_toast=0` in `swiftcast.ini` to disable).
 3. Open **Swiftcast** from the system tray to toggle features on the fly or adjust language and frame latency settings.
 4. Press `Ctrl+Shift+F12` at any time to toggle **CPU Optimization** on or off from in-game (configurable via `ui_hotkey` in `swiftcast.ini`; set `ui_hotkey=none` to disable).
 
 ### Uninstall
 
-Close the game and delete `version.dll` and `swiftcast.ini` (and optionally `swiftcast_logs`) from your `game` folder.
+Close the game and delete `version.dll` from your `game` folder (and optionally delete `%LocalAppData%\Swiftcast` to remove saved settings and logs).
 
 ## Compatibility & Notice
 
