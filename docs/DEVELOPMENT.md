@@ -618,7 +618,7 @@ Stock FFXIV ships `nvngx_dlss.dll 3.5.10.0`, locked to Preset C with no DLAA, Ul
 | `+0x3C / +0x40` | `InMVScaleX / Y` | Motion vector scaling factors |
 
 Hooks 4 functions (`NGX_Init`, `Dlss.UpdateSettings`, `Dlss.CreateFeatureCallback`, `NGX_EvalExt`) and calls 2 helpers (`Dlss.QueryOptimalSettings`, `Dlss.ReleaseFeature`).
-- **OptiScaler Auto-Yield (`detect_optiscaler`)**: If a non-System32/SysWOW64 `winmm.dll` is loaded, or `OptiScaler.ini` coexists with `{winmm,dxgi,dbghelp,nvngx}.dll` in the game directory, Swiftcast yields cleanly without installing any DLSS hooks.
+- **OptiScaler Auto-Yield (`detect_optiscaler`)**: Scans candidate proxy DLLs (`winmm.dll`, `dxgi.dll`, `dbghelp.dll`, `nvngx.dll`, `d3d12.dll`, `OptiScaler.dll`, `OptiScaler.asi`) across loaded non-System32/SysWOW64 modules and the game directory, **verifying the PE Export DLL name and `RT_VERSION` resource for `OptiScaler` rather than trusting filenames or a leftover `OptiScaler.ini`**. This prevents false positives with ReShade (`dxgi.dll` exporting `ReShade64.dll`) and yields cleanly only when OptiScaler is actually present.
 
 ### 5.2 Driver OTA Discovery, Cache Staging & Preloaded-Module Bug Fix
 1. **Pure `KERNEL32` Discovery & Staging**: `find_best_ota()` scans `C:\ProgramData\NVIDIA\NGX\models\dlss\versions\*\files\160_E658700.bin` (with dynamic `advapi32.dll` fallback reading `HKLM\SYSTEM\CurrentControlSet\Services\nvlddmkm\NGXCore\NGXPath`), verifies PE32+ and `RT_VERSION` (`0xFEEF04BD`), stages the newest DLL to `%LOCALAPPDATA%\Swiftcast\dlss_cache\nvngx_dlss.dll`, and redirects `NgxFeatureCommonInfo::PathListInfo` inside `hk_NgxInit`.

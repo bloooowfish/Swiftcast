@@ -342,7 +342,152 @@ static bool stage_dll(const wchar_t* srcPath, const wchar_t* cacheDir, wchar_t* 
     return true;
 }
 
-// ---------------------------------------------------------------- OptiScaler conflict detection
+// ---------------------------------------------------------------- OptiScaler conflict detection (PE-verified)
+static inline char ascii_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static inline wchar_t wch_lower(wchar_t c)
+{
+    return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + (L'a' - L'A')) : c;
+}
+
+static bool contains_ascii_ci(const char* hay, size_t hayLen, const char* needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = 0;
+    while (needle[nlen]) ++nlen;
+    if (hayLen < nlen) return false;
+    for (size_t i = 0; i + nlen <= hayLen; ++i) {
+        size_t j = 0;
+        while (j < nlen && ascii_lower(hay[i + j]) == ascii_lower(needle[j])) ++j;
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+static bool contains_utf16_ci(const wchar_t* hay, size_t hayLen, const wchar_t* needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = 0;
+    while (needle[nlen]) ++nlen;
+    if (hayLen < nlen) return false;
+    for (size_t i = 0; i + nlen <= hayLen; ++i) {
+        size_t j = 0;
+        while (j < nlen && wch_lower(hay[i + j]) == wch_lower(needle[j])) ++j;
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+static bool pe_read_at(HANDLE h, uint64_t offset, uint64_t fileSize, void* out, DWORD len)
+{
+    if (!out || offset > fileSize || len > fileSize - offset) return false;
+    LARGE_INTEGER pos = {};
+    pos.QuadPart = (LONGLONG)offset;
+    if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN)) return false;
+    DWORD rd = 0;
+    return ReadFile(h, out, len, &rd, nullptr) && rd == len;
+}
+
+static bool pe_rva_to_off(const IMAGE_SECTION_HEADER* secs, uint16_t nsec, uint32_t rva, uint32_t* outOff)
+{
+    if (!outOff) return false;
+    for (uint16_t i = 0; i < nsec; ++i) {
+        const uint32_t va = secs[i].VirtualAddress;
+        const uint32_t span = secs[i].Misc.VirtualSize > secs[i].SizeOfRawData
+                            ? secs[i].Misc.VirtualSize : secs[i].SizeOfRawData;
+        if (rva >= va && rva - va < span) {
+            const uint32_t delta = rva - va;
+            if (delta >= secs[i].SizeOfRawData) return false;
+            *outOff = secs[i].PointerToRawData + delta;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool pe_export_name_is_optiscaler(const wchar_t* path)
+{
+    if (!path || !path[0]) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool hit = false;
+    LARGE_INTEGER fszLi = {};
+    if (GetFileSizeEx(h, &fszLi) && fszLi.QuadPart >= 0x100) {
+        const uint64_t fsz = (uint64_t)fszLi.QuadPart;
+        IMAGE_DOS_HEADER dos = {};
+        IMAGE_NT_HEADERS64 nt = {};
+        if (pe_read_at(h, 0, fsz, &dos, sizeof(dos)) &&
+            dos.e_magic == IMAGE_DOS_SIGNATURE &&
+            dos.e_lfanew >= (LONG)sizeof(IMAGE_DOS_HEADER) &&
+            pe_read_at(h, (uint64_t)dos.e_lfanew, fsz, &nt, sizeof(nt)) &&
+            nt.Signature == IMAGE_NT_SIGNATURE &&
+            nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+            nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+            nt.OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT) {
+            const uint32_t expRva = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+            const uint16_t nsec = nt.FileHeader.NumberOfSections <= 64 ? nt.FileHeader.NumberOfSections : 64;
+            if (expRva != 0 && nsec > 0) {
+                IMAGE_SECTION_HEADER secs[64] = {};
+                const uint64_t secOff = (uint64_t)dos.e_lfanew + 4u + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader;
+                uint32_t expOff = 0;
+                IMAGE_EXPORT_DIRECTORY expDir = {};
+                uint32_t nameOff = 0;
+                if (pe_read_at(h, secOff, fsz, secs, (DWORD)(nsec * sizeof(IMAGE_SECTION_HEADER))) &&
+                    pe_rva_to_off(secs, nsec, expRva, &expOff) &&
+                    pe_read_at(h, expOff, fsz, &expDir, sizeof(expDir)) &&
+                    expDir.Name != 0 &&
+                    pe_rva_to_off(secs, nsec, expDir.Name, &nameOff) &&
+                    (uint64_t)nameOff < fsz) {
+                    const uint64_t avail = fsz - (uint64_t)nameOff;
+                    const DWORD toRead = avail < 64u ? (DWORD)avail : 64u;
+                    char dllName[64] = {};
+                    if (toRead > 0 && pe_read_at(h, nameOff, fsz, dllName, toRead)) {
+                        size_t len = 0;
+                        while (len < toRead && dllName[len] != '\0') ++len;
+                        hit = contains_ascii_ci(dllName, len, "optiscaler");
+                    }
+                }
+            }
+        }
+    }
+    CloseHandle(h);
+    return hit;
+}
+
+static bool pe_version_res_is_optiscaler(const wchar_t* path)
+{
+    if (!is_valid_x64_pe_file(path)) return false;
+    HMODULE hm = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!hm) hm = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE);
+    if (!hm) return false;
+    bool hit = false;
+    HRSRC hr = FindResourceW(hm, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16)); // RT_VERSION
+    if (hr) {
+        DWORD sz = SizeofResource(hm, hr);
+        if (sz > 65536u) sz = 65536u;
+        HGLOBAL hg = LoadResource(hm, hr);
+        const uint8_t* p = hg ? (const uint8_t*)LockResource(hg) : nullptr;
+        if (p && sz >= 20u)
+            hit = contains_utf16_ci((const wchar_t*)p, (size_t)(sz / 2u), L"optiscaler");
+    }
+    FreeLibrary(hm);
+    return hit;
+}
+
+static bool pe_is_optiscaler_file(const wchar_t* path)
+{
+    return pe_export_name_is_optiscaler(path) || pe_version_res_is_optiscaler(path);
+}
+
+static const wchar_t* const kOptiProxyNames[] = {
+    L"winmm.dll", L"dxgi.dll", L"dbghelp.dll", L"nvngx.dll",
+    L"d3d12.dll", L"OptiScaler.dll", L"OptiScaler.asi"
+};
+
 static bool is_system_dll_module(HMODULE hm)
 {
     if (!hm) return true;
@@ -356,23 +501,16 @@ static bool is_system_dll_module(HMODULE hm)
     return false;
 }
 
-static bool detect_optiscaler_in_dir(const wchar_t* gameDir, bool nonSystemWinmm, wchar_t* reason, size_t cap)
+static bool detect_optiscaler_in_dir(const wchar_t* gameDir, wchar_t* reason, size_t cap)
 {
     if (reason && cap > 0) reason[0] = 0;
-    if (nonSystemWinmm) {
-        if (reason && cap > 0) wcsncpy_s(reason, cap, L"winmm.dll (non-System32)", _TRUNCATE);
-        return true;
-    }
     if (!gameDir || !gameDir[0]) return false;
-    wchar_t ini[MAX_PATH];
-    if (_snwprintf_s(ini, _countof(ini), _TRUNCATE, L"%s\\OptiScaler.ini", gameDir) > 0 && path_is_file(ini)) {
-        static const wchar_t* const kProxies[] = {L"winmm.dll", L"dxgi.dll", L"dbghelp.dll", L"nvngx.dll"};
-        for (const wchar_t* prx : kProxies) {
-            wchar_t p[MAX_PATH];
-            if (_snwprintf_s(p, _countof(p), _TRUNCATE, L"%s\\%s", gameDir, prx) > 0 && path_is_file(p)) {
-                if (reason && cap > 0) _snwprintf_s(reason, cap, _TRUNCATE, L"OptiScaler.ini + %s", prx);
-                return true;
-            }
+    for (const wchar_t* prx : kOptiProxyNames) {
+        wchar_t p[MAX_PATH];
+        if (_snwprintf_s(p, _countof(p), _TRUNCATE, L"%s\\%s", gameDir, prx) > 0 &&
+            path_is_file(p) && pe_is_optiscaler_file(p)) {
+            if (reason && cap > 0) _snwprintf_s(reason, cap, _TRUNCATE, L"%s (OptiScaler)", prx);
+            return true;
         }
     }
     return false;
@@ -380,8 +518,18 @@ static bool detect_optiscaler_in_dir(const wchar_t* gameDir, bool nonSystemWinmm
 
 static bool detect_optiscaler(wchar_t* reason, size_t cap)
 {
-    HMODULE hWinmm = GetModuleHandleW(L"winmm.dll");
-    const bool nonSysWinmm = hWinmm && !is_system_dll_module(hWinmm);
+    if (reason && cap > 0) reason[0] = 0;
+    for (const wchar_t* prx : kOptiProxyNames) {
+        HMODULE hm = GetModuleHandleW(prx);
+        if (hm && !is_system_dll_module(hm)) {
+            wchar_t modPath[MAX_PATH] = {};
+            const DWORD ml = GetModuleFileNameW(hm, modPath, MAX_PATH);
+            if (ml > 0 && ml < MAX_PATH && pe_is_optiscaler_file(modPath)) {
+                if (reason && cap > 0) _snwprintf_s(reason, cap, _TRUNCATE, L"%s (loaded OptiScaler)", prx);
+                return true;
+            }
+        }
+    }
     wchar_t exeDir[MAX_PATH] = {};
     const DWORD n = GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
     if (n > 0 && n < MAX_PATH) {
@@ -390,7 +538,7 @@ static bool detect_optiscaler(wchar_t* reason, size_t cap)
     } else {
         exeDir[0] = 0;
     }
-    return detect_optiscaler_in_dir(exeDir, nonSysWinmm, reason, cap);
+    return detect_optiscaler_in_dir(exeDir, reason, cap);
 }
 
 // ---------------------------------------------------------------- Version-safe preset clamp

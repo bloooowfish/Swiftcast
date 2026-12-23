@@ -550,24 +550,70 @@ int wmain(int argc, wchar_t** argv)
     dlss_bridge::g_rmPtrGlobal = nullptr;
     dlss_bridge::g_rmMinHOff = 0;
 
-    // 5) OptiScaler conflict detection
+    // 5) OptiScaler conflict detection (PE-verified, immune to ReShade / leftover OptiScaler.ini)
     printf("\n[OptiScaler conflict detector]\n");
-    wchar_t tmp[MAX_PATH], fakeDir[MAX_PATH], fakeIni[MAX_PATH], fakePrx[MAX_PATH], reason[96];
+    auto write_fake_pe64_dll = [](const wchar_t* path, const char* exportDllName) -> bool {
+        uint8_t buf[0x400] = {};
+        auto* dos = (IMAGE_DOS_HEADER*)buf;
+        dos->e_magic = IMAGE_DOS_SIGNATURE;
+        dos->e_lfanew = 0x80;
+        auto* nt = (IMAGE_NT_HEADERS64*)(buf + dos->e_lfanew);
+        nt->Signature = IMAGE_NT_SIGNATURE;
+        nt->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+        nt->FileHeader.NumberOfSections = 1;
+        nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+        nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+        nt->OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress = 0x1000;
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].Size = 0x80;
+        auto* sec = (IMAGE_SECTION_HEADER*)(buf + dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + sizeof(IMAGE_OPTIONAL_HEADER64));
+        memcpy(sec->Name, ".rdata", 6);
+        sec->Misc.VirtualSize = 0x200;
+        sec->VirtualAddress = 0x1000;
+        sec->SizeOfRawData = 0x200;
+        sec->PointerToRawData = 0x200;
+        auto* exp = (IMAGE_EXPORT_DIRECTORY*)(buf + 0x200);
+        exp->Name = 0x1040;
+        const size_t nlen = strlen(exportDllName);
+        if (nlen >= 64) return false;
+        memcpy(buf + 0x240, exportDllName, nlen + 1);
+        HANDLE hf = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) return false;
+        DWORD wr = 0;
+        const BOOL ok = WriteFile(hf, buf, sizeof(buf), &wr, nullptr) && wr == sizeof(buf);
+        CloseHandle(hf);
+        return ok != 0;
+    };
+    wchar_t tmp[MAX_PATH], fakeDir[MAX_PATH], fakeIni[MAX_PATH], fakeDxgi[MAX_PATH], fakeWinmm[MAX_PATH], reason[96];
     GetTempPathW(MAX_PATH, tmp);
     _snwprintf_s(fakeDir, _countof(fakeDir), _TRUNCATE, L"%sswiftcast_opti_test_%lu", tmp, GetCurrentProcessId());
     clean_dir_tree(fakeDir);
     ensure_dir_recursive(fakeDir);
-    const bool neg = !dlss_bridge::detect_optiscaler_in_dir(fakeDir, false, reason, _countof(reason));
-    const bool posWinmm = dlss_bridge::detect_optiscaler_in_dir(fakeDir, true, reason, _countof(reason));
+    const bool negClean = !dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+
     _snwprintf_s(fakeIni, _countof(fakeIni), _TRUNCATE, L"%s\\OptiScaler.ini", fakeDir);
-    _snwprintf_s(fakePrx, _countof(fakePrx), _TRUNCATE, L"%s\\dxgi.dll", fakeDir);
-    HANDLE h1 = CreateFileW(fakeIni, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h1 != INVALID_HANDLE_VALUE) CloseHandle(h1);
-    HANDLE h2 = CreateFileW(fakePrx, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h2 != INVALID_HANDLE_VALUE) CloseHandle(h2);
-    const bool posFile = dlss_bridge::detect_optiscaler_in_dir(fakeDir, false, reason, _countof(reason));
+    _snwprintf_s(fakeDxgi, _countof(fakeDxgi), _TRUNCATE, L"%s\\dxgi.dll", fakeDir);
+    _snwprintf_s(fakeWinmm, _countof(fakeWinmm), _TRUNCATE, L"%s\\winmm.dll", fakeDir);
+    HANDLE hIni = CreateFileW(fakeIni, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hIni != INVALID_HANDLE_VALUE) CloseHandle(hIni);
+    const bool wroteReshade = write_fake_pe64_dll(fakeDxgi, "ReShade64.dll");
+    const bool negReshade = wroteReshade && !dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+
+    const bool wrotePlainWinmm = write_fake_pe64_dll(fakeWinmm, "WINMM.dll");
+    const bool negPlainWinmm = wrotePlainWinmm && !dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+
+    DeleteFileW(fakeIni);
+    DeleteFileW(fakeWinmm);
+    const bool wroteOptiDxgi = write_fake_pe64_dll(fakeDxgi, "OptiScaler.dll");
+    const bool posOptiDxgi = wroteOptiDxgi && dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+
+    DeleteFileW(fakeDxgi);
+    const bool wroteOptiWinmm = write_fake_pe64_dll(fakeWinmm, "OptiScaler.dll");
+    const bool posOptiWinmm = wroteOptiWinmm && dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
     clean_dir_tree(fakeDir);
-    check(neg && posWinmm && posFile, "OptiScaler detector: clean=false, nonSysWinmm=true, OptiScaler.ini+dxgi.dll=true");
+    check(negClean && negReshade && negPlainWinmm && posOptiDxgi && posOptiWinmm,
+          "OptiScaler PE detector: clean=%d ini+ReShade=%d plainWinmm=%d optiDxgi=%d optiWinmm=%d",
+          negClean, negReshade, negPlainWinmm, posOptiDxgi, posOptiWinmm);
 
     // 6) Live D3D11 hardware tests (RCAS + real NGX DLSS; WARP fallback in --no-game mode)
     ID3D11Device* dev = nullptr;

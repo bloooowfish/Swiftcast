@@ -627,7 +627,7 @@ while (pending) {
 | `+0x3C / +0x40` | `InMVScaleX / Y` | 모션 벡터 스케일 계수 |
 
 후킹 대상은 4개(`NGX_Init`, `Dlss.UpdateSettings`, `Dlss.CreateFeatureCallback`, `NGX_EvalExt`), 직접 호출 헬퍼는 2개(`Dlss.QueryOptimalSettings`, `Dlss.ReleaseFeature`)입니다.
-- **OptiScaler 자동 감지 및 양보**: 프로세스에 `System32`/`SysWOW64`가 아닌 `winmm.dll`이 로드되어 있거나 게임 폴더에 `OptiScaler.ini`와 `{winmm,dxgi,dbghelp,nvngx}.dll` 중 하나가 함께 있으면, 충돌 방지를 위해 DLSS 훅을 전혀 설치하지 않고 깔끔하게 양보하며 UI에 안내 문구를 표시합니다.
+- **OptiScaler 자동 감지 및 양보 (`detect_optiscaler`)**: 후보 프록시 파일(`winmm.dll`, `dxgi.dll`, `dbghelp.dll`, `nvngx.dll`, `d3d12.dll`, `OptiScaler.dll`, `OptiScaler.asi`)의 로드 모듈(비-System32/SysWOW64)과 게임 폴더 파일을 검사하되, **파일명이나 남은 `OptiScaler.ini`만 믿지 않고 PE Export DLL 이름과 `RT_VERSION` 리소스에 `OptiScaler`가 들어 있는지 검증**합니다. 따라서 ReShade(`dxgi.dll`, export `ReShade64.dll`)나 과거 `OptiScaler.ini` 잔여 파일에 오탐하지 않으며, 실제 OptiScaler가 있을 때만 충돌 방지를 위해 DLSS 훅을 설치하지 않고 양보합니다.
 
 ### 5.2 Driver OTA 탐색, 캐시 스테이징, 이중 모듈 로드 버그 수정
 1. **순수 `KERNEL32` 탐색 및 스테이징**: `find_best_ota()`는 `C:\ProgramData\NVIDIA\NGX\models\dlss\versions\*\files\160_E658700.bin`을 스캔하고, 없으면 `advapi32.dll`을 동적 로드해 `HKLM\SYSTEM\CurrentControlSet\Services\nvlddmkm\NGXCore\NGXPath`의 `nvngx_dlss.dll`을 탐색합니다. PE32+ 시그니처(`is_valid_x64_pe_file`)와 `RT_VERSION`(`0xFEEF04BD`) 버전을 읽어 최상위 버전을 `%LOCALAPPDATA%\Swiftcast\dlss_cache\nvngx_dlss.dll`에 복사한 뒤 `hk_NgxInit`에서 `NgxFeatureCommonInfo::PathListInfo`를 캐시 디렉터리로 리다이렉트합니다.
