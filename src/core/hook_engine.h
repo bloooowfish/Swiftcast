@@ -424,5 +424,6 @@ static inline void nt_add(std::atomic<long long>& a, long long v) { a.store(a.lo
 static void (*g_pcbTestVisit)(const uint8_t* node, const void* buf);   // leaf visit recorder
 static unsigned g_finTestCorrupt;   // negative tests of the VERIFY paths: 1 wrap, 2 decode, 4 q32, 8 raysphere, 16 pose,
                                     // 32 cmd_sort, 64 raytri, 128 alloc_lock, 256 pt_skip, 512 chainwake, 1024 staging, 2048 frustum,
-                                    // 4096 cull_opt, 8192 skinning, 16384 sst, 32768 q40, 65536 occl, 131072 cull_trim
+                                    // 4096 cull_opt, 8192 skinning, 16384 sst, 32768 q40, 65536 occl, 131072 cull_trim,
+                                    // 262144 gpu_query, 524288 gpu_batch, 1048576 gpu_copy, 2097152 gpu_shadow
 #endif

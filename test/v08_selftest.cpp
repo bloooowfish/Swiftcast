@@ -793,9 +793,9 @@ int main(int argc, char** argv)
     }
 #endif
 
-    char js[8192]; status_json(js, sizeof(js));
-    check(strstr(js, "\"resolved\": 21") && strstr(js, "cull_opt") && strstr(js, "skinning_avx2"),
-          "status_json reports resolved=21, cull_opt, skinning_avx2");
+    char js[12288]; status_json(js, sizeof(js));
+    check(strstr(js, "\"resolved\": 25") && strstr(js, "cull_opt") && strstr(js, "skinning_avx2"),
+          "status_json reports resolved=25, cull_opt, skinning_avx2");
 
     printf("\nv08_selftest (%s %s): %s (%d failed checks)\n",
            argc > 1 && _stricmp(argv[1], "retail") == 0 ? "retail" : "bench", BUILD_KIND, g_fail ? "FAIL" : "PASS", g_fail);

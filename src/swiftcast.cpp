@@ -118,11 +118,14 @@ static void write_result_json(bool final)
         appendf(ff, sizeof(ff), o,
                 "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
                 "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
-                "  \"occl_prepare_calls\": %lld,\n  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n",
+                "  \"occl_prepare_calls\": %lld,\n  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n"
+                "  \"dlss\": {\"override\": %d, \"eval_frames\": %lld, \"recreates\": %lld, \"rcas_dispatches\": %lld},\n",
                 g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
                 g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
                 g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
-                g_occlPrepCalls.load(), g_latBefore.load(), g_latApplied.load());
+                g_occlPrepCalls.load(), g_latBefore.load(), g_latApplied.load(),
+                dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.evalFrames.load(),
+                dlss_bridge::g_dlss.recreates.load(), dlss_bridge::g_dlss.rcasDispatches.load());
     }
 #else
     {
@@ -145,11 +148,14 @@ static void write_result_json(bool final)
                 "},\n"
                 "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
                 "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
-                "  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n",
+                "  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n"
+                "  \"dlss\": {\"override\": %d, \"eval_frames\": %lld, \"recreates\": %lld, \"rcas_dispatches\": %lld},\n",
                 g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
                 g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
                 g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
-                g_latBefore.load(), g_latApplied.load());
+                g_latBefore.load(), g_latApplied.load(),
+                dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.evalFrames.load(),
+                dlss_bridge::g_dlss.recreates.load(), dlss_bridge::g_dlss.rcasDispatches.load());
     }
 #endif
     char logUtf8[MAX_PATH * 4], logEsc[MAX_PATH * 8];
@@ -224,6 +230,14 @@ static void log_stats()
                           g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
                           g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load());
     if (g_occlSnapOn) logf("stats occl snapshot: PrepareOcclusion calls=%lld", g_occlPrepCalls.load());
+    if (g_gpuExecHooksInstalled || o_QueryRingPoll || g_gpuBatchInstalled) {
+        logf("stats gpu   copy=%lld (elided=%lld) shadowHits=%lld (zeroCopy=%lld restores=%lld allocs=%lld tiny=%lld) queryReady=%lld (deferred=%lld flushes=%lld) batchRt=%lld srvUnbinds=%lld uavCalls=%lld (saved=%lld)",
+             g_gpuCopyCalls.load(), g_gpuCopyElided.load(),
+             g_gpuShadowHits.load(), g_gpuShadowZeroCopy.load(), g_gpuShadowRestores.load(),
+             g_gpuShadowAllocs.load(), g_gpuShadowSkippedTiny.load(),
+             g_gpuQueryReady.load(), g_gpuQueryDeferred.load(), g_gpuQueryFlushes.load(),
+             g_gpuBatchRtCalls.load(), g_gpuBatchSrvUnbinds.load(), g_gpuBatchUavCalls.load(), g_gpuBatchUavSaved.load());
+    }
     if (g_cfg.posttick) {
         const long long w = g_nt.walks.load(), nn = g_nt.nodes.load(), sw = g_nt.skipWalks.load(), sa = g_nt.skipActiveNodes.load();
         logf("stats posttick walks=%lld nodes/walk=%.1f maxNodes=%lld hintHit=%.1f%% orderMismatch=%lld | skipWalks=%lld active/walk=%.1f audits=%lld auditFails=%lld",
@@ -233,6 +247,20 @@ static void log_stats()
     if (g_swap.sc)
         logf("stats dxgi frames=%lld tearingFlagFrames=%lld failedPresents=%lld", g_swap.frames.load(), g_swap.tearingFrames.load(),
              g_swap.failed.load());
+    if (dlss_bridge::g_dlss.installed.load() || dlss_bridge::g_dlss.conflictOptiScaler.load()) {
+        uint16_t dv[4] = {};
+        AcquireSRWLockShared(&dlss_bridge::g_dlss.statusLock);
+        memcpy(dv, dlss_bridge::g_dlss.loadedVer, sizeof(dv));
+        ReleaseSRWLockShared(&dlss_bridge::g_dlss.statusLock);
+        logf("stats dlss override=%d conflict=%d ver=%u.%u.%u.%u eval=%lld recreates=%lld rcas=%lld in=%ux%u cfg=%ux%u->%ux%u preset=%s",
+             dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.conflictOptiScaler.load() ? 1 : 0,
+             dv[0], dv[1], dv[2], dv[3], dlss_bridge::g_dlss.evalFrames.load(), dlss_bridge::g_dlss.recreates.load(),
+             dlss_bridge::g_dlss.rcasDispatches.load(),
+             dlss_bridge::g_dlss.evalInW.load(), dlss_bridge::g_dlss.evalInH.load(),
+             dlss_bridge::g_dlss.renderW.load(), dlss_bridge::g_dlss.renderH.load(),
+             dlss_bridge::g_dlss.outW.load(), dlss_bridge::g_dlss.outH.load(),
+             dlss_bridge::preset_label_a(dlss_bridge::g_dlss.activePreset.load()));
+    }
 }
 
 static DWORD WINAPI stats_thread(void*)
@@ -315,6 +343,7 @@ static void startup()
         if (req && op && op->setup) op->setup(base, cpu);
     }
     dxgi_install(base);
+    gpu_dlss_install(base);
     for (int f = 0; f < F_COUNT; ++f) logf("feature %-18s %s%s", kFeat[f].key, feat_state(f), g_feat[f].installed && !g_feat[f].runtime ? " (fixed at startup)" : "");
     write_result_json(false);
     if (g_cfg.statsSec > 0) {
@@ -348,6 +377,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
                 log_stats();
                 write_result_json(true);
                 logf("process detach after %.1f s", (GetTickCount64() - g_startTick) / 1000.0);
+                gpu_exec_shutdown();
+                gpu_dlss_shutdown();
                 staging_pool_drain();
             }
             ui_detach(false);

@@ -4,8 +4,9 @@
 //   Present / ResizeBuffers / WndProc hook, no overlay.
 // * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
 //   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed-size
-//   dark Windows 11 settings style with 3 tabs ("기본 / General", "세부 항목 / Details", "정보 / Info"), Korean/English
-//   language selection (auto = Korean on Korean Windows, English otherwise), and immediate auto-save to swiftcast.ini.
+//   dark Windows 11 settings style with 4 tabs ("기본 / General", "세부 항목 / Details", "DLSS", "정보 / Info"), Korean/English
+//   language selection (auto = Korean on Korean Windows, English otherwise), fixed 680 x 628 DIP layout, and immediate
+//   auto-save to swiftcast.ini.
 // * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the
 //   DLL's own import table stays KERNEL32 / USER32 / GDI32.
 // * The thread is created from DllMain but only starts running once the loader lock is released; DllMain never waits
@@ -39,6 +40,54 @@ static BOOL adjust_rect(RECT* rc, DWORD style, UINT dpi)
     return AdjustWindowRectEx(rc, style, FALSE, 0);
 }
 
+static bool browse_custom_dlss(HWND owner)
+{
+    if (g_test) return false;
+    wchar_t sysDir[MAX_PATH] = {};
+    const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (!n || n > MAX_PATH - 16) return false;
+    wcscat_s(sysDir, L"\\comdlg32.dll");
+    HMODULE cd = LoadLibraryW(sysDir);
+    if (!cd) return false;
+    struct OpenFileNameW {
+        DWORD lStructSize; HWND hwndOwner; HINSTANCE hInstance;
+        LPCWSTR lpstrFilter; LPWSTR lpstrCustomFilter; DWORD nMaxCustFilter; DWORD nFilterIndex;
+        LPWSTR lpstrFile; DWORD nMaxFile; LPWSTR lpstrFileTitle; DWORD nMaxFileTitle;
+        LPCWSTR lpstrInitialDir; LPCWSTR lpstrTitle; DWORD Flags;
+        WORD nFileOffset; WORD nFileExtension; LPCWSTR lpstrDefExt;
+        LPARAM lCustData; void* lpfnHook; LPCWSTR lpTemplateName;
+        void* pvReserved; DWORD dwReserved; DWORD FlagsEx;
+    };
+    typedef BOOL(WINAPI* PFN_GetOpenFileNameW)(OpenFileNameW*);
+    auto pOpen = (PFN_GetOpenFileNameW)GetProcAddress(cd, "GetOpenFileNameW");
+    wchar_t fileBuf[MAX_PATH] = {};
+    bool picked = false;
+    if (pOpen) {
+        OpenFileNameW ofn = {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = L"DLSS DLL (nvngx_dlss.dll)\0*.dll\0All Files\0*.*\0";
+        ofn.lpstrFile = fileBuf;
+        ofn.nMaxFile = _countof(fileBuf);
+        ofn.Flags = 0x00001000 | 0x00000800 | 0x00000008; // FILEMUSTEXIST | PATHMUSTEXIST | NOCHANGEDIR
+        picked = pOpen(&ofn) != FALSE && fileBuf[0] != 0;
+    }
+    FreeLibrary(cd);
+    if (!picked) return false;
+    uint16_t ver[4] = {};
+    if (!dlss_bridge::is_valid_x64_pe_file(fileBuf) || !dlss_bridge::read_pe_version(fileBuf, ver)) {
+        set_msg(S().msgDlssBadDll);
+        return false;
+    }
+    dlss_bridge::set_custom_dll(fileBuf);
+    const wchar_t* bn = wcsrchr(fileBuf, L'\\');
+    bn = bn ? bn + 1 : fileBuf;
+    wchar_t msg[160];
+    swprintf_s(msg, S().msgDlssCustomFmt, bn);
+    auto_save(dlss_bridge::needs_dll_restart() ? S().msgDlssRestart : msg);
+    return true;
+}
+
 static void switch_tab(HWND h, int t)
 {
     if (t < 0 || t >= TAB_COUNT || g_tab == t) return;
@@ -48,6 +97,8 @@ static void switch_tab(HWND h, int t)
     g_press = -1;
     const int k = g_focus >= 0 ? g_focus / 100 : -1;
     if (k == H_MASTER || k == H_SEG || k == H_TILE || k == H_LANG ||
+        k == H_GRP || k == H_BASIC_GRP || k == H_BASIC_DLSS || k == H_BASIC_GO ||
+        (k >= H_DLSS_MASTER && k <= H_DLSS_MOTION) ||
         (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET ||
                         g_focus % 100 == B_WEB || g_focus % 100 == B_RELEASE)))
         g_focus = H_TAB * 100 + t;
@@ -59,22 +110,69 @@ static void switch_tab(HWND h, int t)
 static bool toggle_master(const char* src, bool* newOn = nullptr)
 {
     const MasterState ms = master_state();
-    if (ms.enabledCount == 0) return false;
-    const bool target = !ms.toggleOn;
-    int changed = 0;
-    for (int f = 0; f < F_COUNT; ++f) {
-        if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+    if (ms.enabledCount > 0) {
+        const bool target = !ms.toggleOn;
+        int changed = 0;
+        for (int f = 0; f < F_COUNT; ++f) {
+            if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+                g_want[f] = target ? 1 : 0;
+                feature_set(f, target);
+                ++changed;
+            }
+        }
+        if (g_win) anim_start(g_win);
+        logf("ui: %s -> %s (%d features)", src, target ? "ON" : "OFF", changed);
+        auto_save(target ? S().msgMasterOn : S().msgMasterOff);
+        icon_tip_update();
+        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+        if (newOn) *newOn = target;
+        return true;
+    }
+    if (ms.wishEnabled > 0) {
+        const bool target = !ms.toggleOn;
+        int changed = 0;
+        for (int f = 0; f < F_COUNT; ++f) {
+            if (!tile_state(f).enabled) continue;
             g_want[f] = target ? 1 : 0;
-            feature_set(f, target);
             ++changed;
         }
+        if (g_win) anim_start(g_win);
+        logf("ui: %s (next-launch) -> %s (%d features)", src, target ? "ON" : "OFF", changed);
+        auto_save(target ? S().msgAllNextOn : S().msgAllNextOff);
+        icon_tip_update();
+        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+        if (newOn) *newOn = target;
+        return true;
     }
-    if (g_win) anim_start(g_win);
-    logf("ui: %s -> %s (%d features)", src, target ? "ON" : "OFF", changed);
-    auto_save(target ? S().msgMasterOn : S().msgMasterOff);
+    return false;
+}
+
+static bool toggle_group(HWND h, int g)
+{
+    const GroupStats gs = group_stats(g);
+    if (gs.enabled == 0) return false;
+    const bool target = (gs.wantOn < gs.enabled);
+    bool anyLive = false;
+    int changed = 0;
+    for (int r = 0; r < g_grpCount[g]; ++r) {
+        const int f = g_grpFeat[g][r];
+        if (!tile_state(f).enabled) continue;
+        g_want[f] = target ? 1 : 0;
+        if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+            feature_set(f, target);
+            anyLive = true;
+        }
+        ++changed;
+    }
+    wchar_t mbuf[160];
+    swprintf_s(mbuf, anyLive ? (target ? S().msgGrpOnFmt : S().msgGrpOffFmt)
+                             : (target ? S().msgGrpNextOnFmt : S().msgGrpNextOffFmt),
+               grp_name(g));
+    anim_start(h);
+    logf("ui: group %d -> %s (%d features, live=%d)", g, target ? "ON" : "OFF", changed, anyLive ? 1 : 0);
+    auto_save(mbuf);
     icon_tip_update();
-    if (g_win) InvalidateRect(g_win, nullptr, FALSE);
-    if (newOn) *newOn = target;
+    if (h) InvalidateRect(h, nullptr, FALSE);
     return true;
 }
 
@@ -112,6 +210,19 @@ static void activate(HWND h, int id)
     } else if (kind == H_MASTER) {
         toggle_master("master toggle");
         return;
+    } else if (kind == H_GRP || kind == H_BASIC_GRP) {
+        toggle_group(h, idx);
+        return;
+    } else if (kind == H_BASIC_GO) {
+        switch_tab(h, idx == 0 ? TAB_DETAIL : TAB_DLSS);
+        return;
+    } else if (kind == H_BASIC_DLSS || kind == H_DLSS_MASTER) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load()) {
+            const int nv = dlss_bridge::g_dlss.overrideOn.load() ? 0 : 1;
+            dlss_bridge::g_dlss.overrideOn.store(nv);
+            anim_start(h);
+            auto_save(dlss_bridge::needs_dll_restart() ? S().msgDlssRestart : S().msgDlssSaved);
+        }
     } else if (kind == H_TILE) {
         const int f = idx;
         if (!tile_state(f).enabled) return;
@@ -130,6 +241,67 @@ static void activate(HWND h, int id)
             g_wantLat = val;
             layout();
             auto_save(S().msgLatencySaved);
+        }
+    } else if (kind == H_DLSS_SRC) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && idx >= 0 && idx < 3) {
+            dlss_bridge::g_dlss.dllSource.store(idx);
+            auto_save(dlss_bridge::needs_dll_restart() ? S().msgDlssRestart : S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_BROWSE) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && dlss_bridge::g_dlss.dllSource.load() == dlss_bridge::SRC_CUSTOM) {
+            browse_custom_dlss(h);
+        }
+    } else if (kind == H_DLSS_DRS) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && (idx == 0 || idx == 1)) {
+            dlss_bridge::g_dlss.drsLock.store(idx == 0 ? 1 : 0);
+            auto_save(S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_MODE) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && idx >= 0 && idx < 8) {
+            dlss_bridge::g_dlss.mode.store(idx);
+            auto_save(S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_SCALE) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && dlss_bridge::g_dlss.mode.load() == dlss_bridge::MODE_CUSTOM) {
+            static const int kDelta[4] = {-5, -1, 1, 5};
+            int v = dlss_bridge::g_dlss.customScale.load() + kDelta[idx & 3];
+            if (v < 33) v = 33; if (v > 100) v = 100;
+            dlss_bridge::g_dlss.customScale.store(v);
+            auto_save(S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_PRESET) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && idx >= 0 && idx < 7) {
+            dlss_bridge::g_dlss.preset.store(dlss_bridge::kPresetVals[idx]);
+            auto_save(S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_RCAS) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load()) {
+            dlss_bridge::g_dlss.rcasOn.store(dlss_bridge::g_dlss.rcasOn.load() ? 0 : 1);
+            anim_start(h);
+            auto_save(S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_SHARP) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && dlss_bridge::g_dlss.rcasOn.load()) {
+            int v = dlss_bridge::g_dlss.rcasSharpPct.load() + (idx == 0 ? -5 : 5);
+            if (v < 0) v = 0; if (v > 100) v = 100;
+            dlss_bridge::g_dlss.rcasSharpPct.store(v);
+            auto_save(S().msgDlssSaved);
+        }
+    } else if (kind == H_DLSS_MOTION) {
+        if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
+            dlss_bridge::g_dlss.overrideOn.load() && dlss_bridge::g_dlss.rcasOn.load()) {
+            int v = dlss_bridge::g_dlss.rcasMotionPct.load() + (idx == 0 ? -5 : 5);
+            if (v < 0) v = 0; if (v > 100) v = 100;
+            dlss_bridge::g_dlss.rcasMotionPct.store(v);
+            auto_save(S().msgDlssSaved);
         }
     } else if (kind == H_LANG) {
         if (idx >= 0 && idx < LANG_COUNT && g_langMode != idx) {
@@ -158,6 +330,15 @@ static void activate(HWND h, int id)
                     feature_set(f, true);
             }
             g_wantLat = 2;
+            dlss_bridge::g_dlss.overrideOn.store(0);
+            dlss_bridge::g_dlss.dllSource.store(dlss_bridge::SRC_OTA);
+            dlss_bridge::g_dlss.mode.store(dlss_bridge::MODE_GAME);
+            dlss_bridge::g_dlss.customScale.store(75);
+            dlss_bridge::g_dlss.preset.store(11);
+            dlss_bridge::g_dlss.drsLock.store(1);
+            dlss_bridge::g_dlss.rcasOn.store(0);
+            dlss_bridge::g_dlss.rcasSharpPct.store(20);
+            dlss_bridge::g_dlss.rcasMotionPct.store(0);
             layout();
             anim_start(h);
             logf("ui: reset to defaults");
@@ -167,20 +348,24 @@ static void activate(HWND h, int id)
         } else if (idx == B_RELEASE) {
             if (p_ShellExecuteW && !g_test) p_ShellExecuteW(nullptr, L"open", kReleasesUrl, nullptr, nullptr, SW_SHOWNORMAL);
         } else if (idx == B_ALL) {
-            int lt = 0, lo = 0; batch_counts(&lt, &lo);
-            if (lt == 0) return;
-            const bool target = (lo == 0);
+            int enTot = 0, wantOn = 0; batch_counts(&enTot, &wantOn);
+            if (enTot == 0) return;
+            const bool target = (wantOn < enTot);
+            bool anyLive = false;
             int changed = 0;
             for (int f = 0; f < F_COUNT; ++f) {
+                if (!tile_state(f).enabled) continue;
+                g_want[f] = target ? 1 : 0;
                 if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
-                    g_want[f] = target ? 1 : 0;
                     feature_set(f, target);
-                    ++changed;
+                    anyLive = true;
                 }
+                ++changed;
             }
             anim_start(h);
-            logf("ui: batch toggle -> %s (%d features)", target ? "ON" : "OFF", changed);
-            auto_save(target ? S().msgAllOn : S().msgAllOff);
+            logf("ui: batch toggle -> %s (%d features, live=%d)", target ? "ON" : "OFF", changed, anyLive ? 1 : 0);
+            auto_save(anyLive ? (target ? S().msgAllOn : S().msgAllOff)
+                              : (target ? S().msgAllNextOn : S().msgAllNextOff));
         }
     }
     icon_tip_update();
@@ -200,9 +385,37 @@ static int focus_list(int* out)
     if (g_tab == TAB_BASIC) {
         out[n++] = H_MASTER * 100;
         for (int k = 0; k < g_segN; ++k) out[n++] = H_SEG * 100 + k;
+        out[n++] = H_BASIC_GO * 100 + 0;
+        for (int g = 0; g < GRP_COUNT; ++g) if (g_grpCount[g]) out[n++] = H_BASIC_GRP * 100 + g;
+        out[n++] = H_BASIC_GO * 100 + 1;
+        out[n++] = H_BASIC_DLSS * 100;
     } else if (g_tab == TAB_DETAIL) {
-        for (int c = 0; c < 2; ++c)
-            for (int r = 0; r < g_colCount[c]; ++r) out[n++] = H_TILE * 100 + g_colFeat[c][r];
+        for (int c = 0; c < 2; ++c) {
+            for (int g = kColGroupStart[c]; g < kColGroupEnd[c]; ++g) {
+                if (!g_grpCount[g]) continue;
+                out[n++] = H_GRP * 100 + g;
+                for (int r = 0; r < g_grpCount[g]; ++r) out[n++] = H_TILE * 100 + g_grpFeat[g][r];
+            }
+        }
+    } else if (g_tab == TAB_DLSS) {
+        const bool ctrlOn = !dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load();
+        if (ctrlOn) {
+            out[n++] = H_DLSS_MASTER * 100;
+            if (dlss_bridge::g_dlss.overrideOn.load()) {
+                for (int i = 0; i < 3; ++i) out[n++] = H_DLSS_SRC * 100 + i;
+                if (dlss_bridge::g_dlss.dllSource.load() == dlss_bridge::SRC_CUSTOM) out[n++] = H_DLSS_BROWSE * 100;
+                for (int i = 0; i < 2; ++i) out[n++] = H_DLSS_DRS * 100 + i;
+                for (int i = 0; i < 8; ++i) out[n++] = H_DLSS_MODE * 100 + i;
+                if (dlss_bridge::g_dlss.mode.load() == dlss_bridge::MODE_CUSTOM)
+                    for (int i = 0; i < 4; ++i) out[n++] = H_DLSS_SCALE * 100 + i;
+                for (int i = 0; i < 7; ++i) out[n++] = H_DLSS_PRESET * 100 + i;
+                out[n++] = H_DLSS_RCAS * 100;
+                if (dlss_bridge::g_dlss.rcasOn.load()) {
+                    out[n++] = H_DLSS_SHARP * 100 + 0; out[n++] = H_DLSS_SHARP * 100 + 1;
+                    out[n++] = H_DLSS_MOTION * 100 + 0; out[n++] = H_DLSS_MOTION * 100 + 1;
+                }
+            }
+        }
     } else {
         for (int i = 0; i < LANG_COUNT; ++i) out[n++] = H_LANG * 100 + i;
         out[n++] = H_BTN * 100 + B_LOG;
@@ -214,7 +427,7 @@ static int focus_list(int* out)
 }
 static void focus_move(HWND h, int d)
 {
-    int L[F_COUNT + 16]; const int n = focus_list(L);
+    int L[F_COUNT + 48]; const int n = focus_list(L);
     if (!n) return;
     int i = 0; while (i < n && L[i] != g_focus) ++i;
     i = i >= n ? (d > 0 ? 0 : n - 1) : (i + d + n) % n;
@@ -415,23 +628,26 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (id >= 0 && id == p) activate(h, id); else InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
-    case WM_KEYDOWN:
-        if (w == VK_TAB) { focus_move(h, GetKeyState(VK_SHIFT) < 0 ? -1 : 1); return 0; }
+    case WM_KEYDOWN: {
+        const bool shiftDown = !g_test && (GetKeyState(VK_SHIFT) < 0);
+        const bool ctrlDown = !g_test && (GetKeyState(VK_CONTROL) < 0);
+        if (w == VK_TAB) { focus_move(h, shiftDown ? -1 : 1); return 0; }
         if (w == VK_DOWN || w == VK_RIGHT) { focus_move(h, 1); return 0; }
         if (w == VK_UP || w == VK_LEFT) { focus_move(h, -1); return 0; }
         if (w == VK_SPACE || w == VK_RETURN) { g_focusVisible = true; activate(h, g_focus); return 0; }
         if (w == VK_ESCAPE) { DestroyWindow(h); return 0; }
-        if (w == 'S' && GetKeyState(VK_CONTROL) < 0) {
+        if (w == 'S' && ctrlDown) {
             auto_save(S().msgSaved);
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
-        if (w == 'T' && GetKeyState(VK_CONTROL) < 0) { activate(h, H_BTN * 100 + B_ALL); return 0; }
-        if ((w == '1' || w == '2' || w == '3') && GetKeyState(VK_CONTROL) < 0) {
+        if (w == 'T' && ctrlDown) { activate(h, H_BTN * 100 + B_ALL); return 0; }
+        if ((w == '1' || w == '2' || w == '3' || w == '4') && ctrlDown) {
             activate(h, H_TAB * 100 + (int)(w - '1'));
             return 0;
         }
         break;
+    }
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_TIMER:
         if (w == TIMER_REFRESH) {
@@ -481,7 +697,13 @@ static void open_window()
     activity_poll();
     layout();
     for (int f = 0; f < F_COUNT; ++f) g_knob[f] = tile_state(f).on ? 1.0f : 0.0f;
+    for (int g = 0; g < GRP_COUNT; ++g) {
+        const GroupStats gs = group_stats(g);
+        g_grpKnob[g] = (gs.enabled > 0 && gs.wantOn == gs.enabled) ? 1.0f : 0.0f;
+    }
     g_masterKnob = master_state().toggleOn ? 1.0f : 0.0f;
+    g_dlssKnob = dlss_bridge::g_dlss.overrideOn.load() != 0 ? 1.0f : 0.0f;
+    g_rcasKnob = dlss_bridge::g_dlss.rcasOn.load() != 0 ? 1.0f : 0.0f;
 
     int posX = CW_USEDEFAULT, posY = CW_USEDEFAULT;
     const bool hasPos = load_win_pos(&posX, &posY);
@@ -553,7 +775,7 @@ static void menu(HWND h)
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     const MasterState ms = master_state();
     UINT mFlags = MF_STRING | (ms.toggleOn ? MF_CHECKED : MF_UNCHECKED);
-    if (ms.enabledCount == 0) mFlags |= MF_GRAYED | MF_DISABLED;
+    if (ms.enabledCount == 0 && ms.wishEnabled == 0) mFlags |= MF_GRAYED | MF_DISABLED;
     AppendMenuW(m, mFlags, IDM_MASTER, S().masterTitle);
     AppendMenuW(m, MF_STRING, IDM_OPEN, S().menuOpen);
     AppendMenuW(m, MF_STRING, IDM_LOGDIR, S().menuLogs);

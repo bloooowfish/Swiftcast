@@ -45,13 +45,18 @@ struct Expect {
     uint64_t cullTrim, cullTrimExit, cullScan, cullScanFn, cullScanExit;
     uint64_t qsToMat4, skinPatch, skinLoopHead, skinOffCont, skinExit;
     uint8_t skinRegLayout, skinTranspose4x3;
+    uint64_t gpuRtFrame, gpuExecCmd, gpuDevicePtr, gpuQueryRing, gpuSetRt, gpuSetScissor;
+    uint64_t dlssUpdate, dlssInit, dlssOptSet, dlssQueueCrt, dlssCrtCb, dlssReleaseFeat, ngxInit, ngxEvalExt;
+    uint64_t dlssRmPtr;
+    uint32_t dlssRmMinHOff;
 };
 
-// target order: sst2 icm posttick q40 q32k q32c occl prep pcbwrap pcbdec raysphere pose cmd_sort raytri alloc pt_skip chainwake staging frustum cull_opt skinning
+// target order: sst2 icm posttick q40 q32k q32c occl prep pcbwrap pcbdec raysphere pose cmd_sort raytri alloc pt_skip chainwake staging frustum cull_opt skinning gpu_exec gpu_query gpu_batch gpu_dlss
 static const Expect kBench = {
     "Bench", kBenchExe, 0x6B06A7AFu, 0x3946000u,
     {0x141DCA8D0, 0x14213AA80, 0x1402280E8, 0x141FF5B80, 0x141FF5840, 0x141FE4760, 0x140258BF0, 0x14025BA30, 0x14213A3E0, 0x14213920B,
-     0x14213859E, 0x141FC0320, 0x140216DF0, 0x14213AC20, 0x14034FF50, 0x140216FF0, 0x14005F980, 0x14021E610, 0x140257D90, 0x140254230, 0x142004930},
+     0x14213859E, 0x141FC0320, 0x140216DF0, 0x14213AC20, 0x14034FF50, 0x140216FF0, 0x14005F980, 0x14021E610, 0x140257D90, 0x140254230, 0x142004930,
+     0x140235B10, 0x14023B5D0, 0x14022C660, 0x14038E610},
     {0x1402280E8, 0x14022816C, 0x140228502}, 0x142A26F98, 0x140227A40,
     0x14213BB90, {0x14213BE80, 0x14213BEB0, 0x14213BD30, 0x14213BDA0},
     0x1421390F0, 0x14213920B, 0x142139220, 0x1421392AE, 0x14221735C,
@@ -70,11 +75,15 @@ static const Expect kBench = {
     0x141FC0390, 0x141FC1780, 0x140257CE0, 0x140257EB0, 0x140256C20,
     0x140254230, 0x14025423E, 0x140254BD0, 0x140254B70, 0x140254F9B,
     0x142004930, 0x14027174E, 0x140271753, 0x140271753, 0x140271948, 0, 0,
+    0x1402358A0, 0x140235B10, 0x142A1EDC0, 0x14023B5D0, 0x14022C660, 0x14022CD20,
+    0x14038E610, 0x14038EA90, 0x14038F360, 0x14038ED30, 0x14038F530, 0x14038EF40, 0x142128440, 0x140392850,
+    0x142A25550, 0x716,
 };
 static const Expect kRetail = {
     "Retail", kRetailExe, 0x6B05C702u, 0x3822000u,
     {0x141D15380, 0x1420805A0, 0x140227108, 0x141F43D70, 0x141F43A30, 0x141F30D80, 0x140250240, 0x140253080, 0x14207FF00, 0x14207ED2B,
-     0x14207E0BE, 0x141F0C940, 0x140216690, 0x142080740, 0x140337230, 0x140216890, 0x140060B70, 0x14021DCB0, 0x14024F3E0, 0x14024B8E0, 0x141F50F50},
+     0x14207E0BE, 0x141F0C940, 0x140216690, 0x142080740, 0x140337230, 0x140216890, 0x140060B70, 0x14021DCB0, 0x14024F3E0, 0x14024B8E0, 0x141F50F50,
+     0x140234B10, 0x14023A5A0, 0x14022B680, 0x1403758A0},
     {0x140227108, 0x14022718C, 0x140227522}, 0x14290FF28, 0x140226A60,
     0x1420816B0, {0x1420819A0, 0x1420819D0, 0x142081850, 0x1420818C0},
     0x14207EC10, 0x14207ED2B, 0x14207ED40, 0x14207EDCE, 0x14215ACB8,
@@ -93,6 +102,9 @@ static const Expect kRetail = {
     0x141F0C9B0, 0x141F0DDA0, 0x14024F330, 0x14024F500, 0x14024E290,
     0x14024B8E0, 0x14024B8EE, 0x14024C270, 0x14024C210, 0x14024C60B,
     0x141F50F50, 0x140268E21, 0x140268E30, 0x140268E26, 0x14026909A, 1, 1,
+    0x1402348A0, 0x140234B10, 0x142906D00, 0x14023A5A0, 0x14022B680, 0x14022BD40,
+    0x1403758A0, 0x140375D20, 0x1403765F0, 0x140375FC0, 0x1403767C0, 0x1403761D0, 0x14206DFD0, 0x140379AE0,
+    0x14290D490, 0x706,
 };
 
 struct Row { uint32_t rva[aob::T_COUNT]; bool ok[aob::T_COUNT]; uint32_t hits[aob::P_COUNT]; double ms; };
@@ -204,6 +216,17 @@ static bool run_exe(const Expect& e, Row* row)
               r.skinRegLayout == e.skinRegLayout && r.skinTranspose4x3 == e.skinTranspose4x3,
           "skinning subtargets: QsToMat4 0x%X, Patch 0x%X Loop 0x%X OffCont 0x%X Exit 0x%X (L%u/T%u)",
           r.qsToMat4, r.skinPatch, r.skinLoopHead, r.skinOffCont, r.skinExit, r.skinRegLayout, r.skinTranspose4x3);
+    check(r.gpuRtFrame == R(e.gpuRtFrame) && r.gpuExecCmd == R(e.gpuExecCmd) && r.gpuDevicePtr == R(e.gpuDevicePtr) &&
+              r.gpuQueryRing == R(e.gpuQueryRing) && r.gpuSetRt == R(e.gpuSetRt) && r.gpuSetScissor == R(e.gpuSetScissor),
+          "gpu_opt subtargets: RtFrame 0x%X ExecCmd 0x%X Dev 0x%X Query 0x%X SetRt 0x%X Scissor 0x%X",
+          r.gpuRtFrame, r.gpuExecCmd, r.gpuDevicePtr, r.gpuQueryRing, r.gpuSetRt, r.gpuSetScissor);
+    check(r.dlssUpdate == R(e.dlssUpdate) && r.dlssInit == R(e.dlssInit) && r.dlssOptSet == R(e.dlssOptSet) &&
+              r.dlssQueueCrt == R(e.dlssQueueCrt) && r.dlssCrtCb == R(e.dlssCrtCb) &&
+              r.dlssReleaseFeat == R(e.dlssReleaseFeat) && r.ngxInit == R(e.ngxInit) && r.ngxEvalExt == R(e.ngxEvalExt) &&
+              r.dlssRmPtr == R(e.dlssRmPtr) && r.dlssRmMinHOff == e.dlssRmMinHOff,
+          "gpu_dlss subtargets: Upd 0x%X Init 0x%X Opt 0x%X QCrt 0x%X CrtCb 0x%X Rel 0x%X NgxInit 0x%X EvalExt 0x%X Rm 0x%X/+0x%X",
+          r.dlssUpdate, r.dlssInit, r.dlssOptSet, r.dlssQueueCrt, r.dlssCrtCb, r.dlssReleaseFeat, r.ngxInit, r.ngxEvalExt,
+          r.dlssRmPtr, r.dlssRmMinHOff);
     int qok = 0;
     for (int i = 0; i < aob::kQ32KFields; ++i) qok += r.q32kRef[i] == R(e.q32[i]);
     check(qok == aob::kQ32KFields, "q32k_init constants: %d/%d decoded operands equal the capstone decode", qok, aob::kQ32KFields);
@@ -393,6 +416,11 @@ static void failsafe(const Expect& e)
     const int32_t skRelBad = skRel + 16; memcpy(c + skCall, &skRelBad, 4);
     expect_only("SKIN_LOOP call rel32 no longer reaches CalcBone", {aob::T_SKINNING});
     memcpy(c + skCall, &skRel, 4);
+    // 21) DLSS_UPDATE fixed byte changed -> gpu_dlss only
+    const uint32_t dlAt = R(e.dlssUpdate) + 4;
+    const uint8_t savedDl = c[dlAt]; c[dlAt] ^= 0x5A;
+    expect_only("DLSS_UPDATE fixed byte changed (0 hits)", {aob::T_GPU_DLSS});
+    c[dlAt] = savedDl;
     expect_only("copy restored", {});
     VirtualFree(c, 0, MEM_RELEASE);
 }
@@ -453,7 +481,8 @@ int wmain(int argc, wchar_t** argv)
         printf("\n== bit-exact equivalence on both mappings (detour / patched entry vs the original code of the same mapping; default MXCSR + FTZ|DAZ)\n");
         static const wchar_t* const kTests[] = {L"hook_selftest.exe", L"icm_hook_selftest.exe", L"final_selftest_perf.exe", L"final_selftest_verify.exe",
                                                 L"o4_selftest_perf.exe", L"o4_selftest_verify.exe", L"v04_selftest_perf.exe", L"v04_selftest_verify.exe",
-                                                L"v05_selftest_perf.exe", L"v05_selftest_verify.exe", L"v08_selftest_perf.exe", L"v08_selftest_verify.exe"};
+                                                L"v05_selftest_perf.exe", L"v05_selftest_verify.exe", L"v08_selftest_perf.exe", L"v08_selftest_verify.exe",
+                                                L"gpu_opt_selftest_perf.exe", L"gpu_opt_selftest_verify.exe"};
         static const wchar_t* const kWhich[] = {L"bench", L"retail"};
         for (const wchar_t* w : kWhich)
             for (const wchar_t* t : kTests) {

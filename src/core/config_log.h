@@ -49,6 +49,9 @@ struct Config {
     };
     int occlAvx, ptDist, ptLines, pcbSkipZero;
     int flip, flipTearing, flipBuffers, flipRebind, maxLatency;
+    int dlssOverride, dlssDllSource, dlssMode, dlssCustomScale, dlssPreset, dlssDrsLock;
+    int dlssRcas, dlssRcasSharpness, dlssRcasMotion;
+    wchar_t dlssCustomDll[MAX_PATH];
     int ui;                                                                  // ui_tray: tray icon + control window
     int uiToast;                                                             // ui_toast: startup & hotkey toast popups (default 1)
     int statsSec;
@@ -122,7 +125,7 @@ static void json_escape_utf8(const char* src, char* dst, size_t cap)
 static void logf(const char* fmt, ...)
 {
     if (g_log == INVALID_HANDLE_VALUE) return;
-    char buf[4096];
+    char buf[6144];
     SYSTEMTIME st; GetLocalTime(&st);
     int n = snprintf(buf, sizeof(buf), "%02u:%02u:%02u.%03u [%5lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
                      GetCurrentThreadId());
@@ -279,7 +282,7 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
         if (outErr) *outErr = GetLastError();
         return false;
     }
-    char buf[4096];
+    char buf[6144];
     int o = snprintf(buf, sizeof(buf),
         "; Swiftcast settings (auto-generated on first run)\r\n"
         "; Every installed feature can be switched at run time in the tray window.\r\n"
@@ -300,6 +303,16 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
             "dxgi_buffers=2\r\n"
             "dxgi_rebind_rtv=1\r\n"
             "dxgi_max_latency=2\r\n"
+            "dlss_override=0\r\n"
+            "dlss_dll_source=0\r\n"
+            "dlss_custom_dll=\r\n"
+            "dlss_mode=0\r\n"
+            "dlss_custom_scale=75\r\n"
+            "dlss_preset=11\r\n"
+            "dlss_drs_lock=1\r\n"
+            "dlss_rcas=0\r\n"
+            "dlss_rcas_sharpness=20\r\n"
+            "dlss_rcas_motion=0\r\n"
             "ui_tray=1\r\n"
             "ui_toast=1\r\n"
             "ui_lang=auto\r\n"
@@ -378,6 +391,28 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.flipBuffers = ini_int(L"dxgi_buffers", 2);
     g_cfg.flipRebind = ini_int(L"dxgi_rebind_rtv", 1);
     g_cfg.maxLatency = ini_int(L"dxgi_max_latency", iniMissing ? 2 : 0);
+    g_cfg.dlssOverride = ini_int(L"dlss_override", 0) != 0 ? 1 : 0;
+    g_cfg.dlssDllSource = ini_int(L"dlss_dll_source", 0);
+    if (g_cfg.dlssDllSource < 0 || g_cfg.dlssDllSource > 2) g_cfg.dlssDllSource = 0;
+    GetPrivateProfileStringW(L"swiftcast", L"dlss_custom_dll", L"", g_cfg.dlssCustomDll, _countof(g_cfg.dlssCustomDll), g_cfg.iniPath);
+    g_cfg.dlssMode = ini_int(L"dlss_mode", 0);
+    if (g_cfg.dlssMode < 0 || g_cfg.dlssMode > 7) g_cfg.dlssMode = 0;
+    g_cfg.dlssCustomScale = ini_int(L"dlss_custom_scale", 75);
+    if (g_cfg.dlssCustomScale < 33) g_cfg.dlssCustomScale = 33;
+    if (g_cfg.dlssCustomScale > 100) g_cfg.dlssCustomScale = 100;
+    g_cfg.dlssPreset = ini_int(L"dlss_preset", 11);
+    switch (g_cfg.dlssPreset) {
+    case 0: case 3: case 5: case 10: case 11: case 12: case 13: break;
+    default: g_cfg.dlssPreset = 11; break;
+    }
+    g_cfg.dlssDrsLock = ini_int(L"dlss_drs_lock", 1) != 0 ? 1 : 0;
+    g_cfg.dlssRcas = ini_int(L"dlss_rcas", 0) != 0 ? 1 : 0;
+    g_cfg.dlssRcasSharpness = ini_int(L"dlss_rcas_sharpness", 20);
+    if (g_cfg.dlssRcasSharpness < 0) g_cfg.dlssRcasSharpness = 0;
+    if (g_cfg.dlssRcasSharpness > 100) g_cfg.dlssRcasSharpness = 100;
+    g_cfg.dlssRcasMotion = ini_int(L"dlss_rcas_motion", 0);
+    if (g_cfg.dlssRcasMotion < 0) g_cfg.dlssRcasMotion = 0;
+    if (g_cfg.dlssRcasMotion > 100) g_cfg.dlssRcasMotion = 100;
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
     g_cfg.uiToast = ini_int(L"ui_toast", 1);
     g_cfg.statsSec = ini_int(L"stats_sec", 10);

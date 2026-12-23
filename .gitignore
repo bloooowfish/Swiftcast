@@ -4,6 +4,7 @@ out/
 # Local profiling and research scratch
 analysis/
 proto/
+research/
 
 # Python caches
 __pycache__/

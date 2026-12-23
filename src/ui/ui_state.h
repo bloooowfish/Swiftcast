@@ -15,10 +15,15 @@ enum : UINT_PTR { TIMER_WATCH = 1, TIMER_REFRESH = 2, TIMER_TEST_TIMEOUT = 3, TI
 enum ToastTone : int { TOAST_INFO = 0, TOAST_ON = 1, TOAST_OFF = 2, TOAST_WARN = 3 };
 enum : int { IDM_STATUS = 1000, IDM_OPEN = 1001, IDM_LOGDIR = 1002, IDM_HIDE = 1003, IDM_MASTER = 1004 };
 enum : int { HOTKEY_MASTER = 1 };
-enum Tab : int { TAB_BASIC = 0, TAB_DETAIL = 1, TAB_INFO = 2, TAB_COUNT = 3 };
-enum HitKind : int { H_NONE, H_TAB, H_MASTER, H_TILE, H_SEG, H_LANG, H_BTN, H_PILL };
+enum Tab : int { TAB_BASIC = 0, TAB_DETAIL = 1, TAB_DLSS = 2, TAB_INFO = 3, TAB_COUNT = 4 };
+enum HitKind : int {
+    H_NONE, H_TAB, H_MASTER, H_TILE, H_SEG, H_LANG, H_BTN, H_PILL,
+    H_GRP, H_BASIC_GRP, H_BASIC_DLSS, H_BASIC_GO,
+    H_DLSS_MASTER, H_DLSS_SRC, H_DLSS_BROWSE, H_DLSS_DRS, H_DLSS_MODE,
+    H_DLSS_SCALE, H_DLSS_PRESET, H_DLSS_RCAS, H_DLSS_SHARP, H_DLSS_MOTION
+};
 enum : int { B_ALL, B_LOG, B_COPY, B_RESET, B_WEB, B_RELEASE, B_COUNT };
-enum : int { GRP_RENDER = 0, GRP_MEM = 1, GRP_ANIM = 2, GRP_TERRAIN = 3, GRP_COUNT = 4 };
+enum : int { GRP_RENDER = 0, GRP_GPU = 1, GRP_MEM = 2, GRP_ANIM = 3, GRP_TERRAIN = 4, GRP_COUNT = 5 };
 static const wchar_t* const kProjectUrl  = L"https://github.com/bloooowfish/Swiftcast";
 static const wchar_t* const kReleasesUrl = L"https://github.com/bloooowfish/Swiftcast/releases";
 
@@ -177,7 +182,9 @@ static void load_hotkey()
     }
 }
 
-// 4 groups across 2 columns in TAB_DETAIL (col0 = groups 0,1; col1 = groups 2,3; built from kFeat[].uiGroup / uiOrder)
+// 5 groups across 2 columns in TAB_DETAIL (col0 = groups 0,1; col1 = groups 2,3,4; built from kFeat[].uiGroup / uiOrder)
+static const int kColGroupStart[2] = {0, 2};
+static const int kColGroupEnd[2]   = {2, 5};
 static int g_grpFeat[GRP_COUNT][F_COUNT];
 static int g_grpCount[GRP_COUNT];
 static int g_colFeat[2][F_COUNT];
@@ -204,8 +211,7 @@ static void detail_layout_init()
     }
     g_colCount[0] = g_colCount[1] = 0;
     for (int c = 0; c < 2; ++c) {
-        for (int gi = 0; gi < 2; ++gi) {
-            const int g = c * 2 + gi;
+        for (int g = kColGroupStart[c]; g < kColGroupEnd[c]; ++g) {
             for (int r = 0; r < g_grpCount[g]; ++r)
                 g_colFeat[c][g_colCount[c]++] = g_grpFeat[g][r];
         }
@@ -342,7 +348,7 @@ static void icon_delete()
 }
 
 // ---------------------------------------------------------------- feature / master state
-enum Tone { T_OK, T_NEUTRAL, T_WARN, T_BAD };
+enum Tone { T_OK, T_NEUTRAL, T_WARN, T_BAD, T_PENDING };
 struct TileState { const wchar_t* label; const wchar_t* tag; Tone tone; bool enabled; bool on; };
 static TileState tile_state(int f)
 {
@@ -379,36 +385,81 @@ static void describe_tile(int f, wchar_t* d, size_t n)
 }
 static void dxgi_status(wchar_t* d, size_t n, Tone* tone)
 {
-    const int b = g_latBefore.load(), a = g_latApplied.load();
-    if (a >= 0) { swprintf_s(d, n, S().dxgiActiveFmt, b, a); *tone = T_OK; }
-    else if (g_cfg.maxLatency > 0) { swprintf_s(d, n, S().dxgiPending); *tone = T_WARN; }
-    else { swprintf_s(d, n, S().dxgiDefault); *tone = T_NEUTRAL; }
+    if (g_wantLat != g_cfg.maxLatency) {
+        wcscpy_s(d, n, S().masterPillRestart);
+        *tone = T_PENDING;
+    } else if (g_latApplied.load() > 0) {
+        wcscpy_s(d, n, S().dxgiActive);
+        *tone = T_OK;
+    } else if (g_cfg.maxLatency > 0) {
+        wcscpy_s(d, n, S().dxgiPending);
+        *tone = T_WARN;
+    } else {
+        wcscpy_s(d, n, S().dxgiDefault);
+        *tone = T_NEUTRAL;
+    }
 }
-static void batch_counts(int* liveTotal, int* liveOn)
+static const wchar_t* grp_name(int g)
+{
+    switch (g) {
+    case GRP_RENDER:  return S().grpRender;
+    case GRP_GPU:     return S().grpGpu;
+    case GRP_MEM:     return S().grpMem;
+    case GRP_ANIM:    return S().grpAnim;
+    case GRP_TERRAIN: return S().grpTerrain;
+    default:          return S().grpRender;
+    }
+}
+
+struct GroupStats { int total, enabled, wantOn, liveOn, pending; };
+static GroupStats group_stats(int g)
+{
+    detail_layout_init();
+    GroupStats gs = {};
+    if (g < 0 || g >= GRP_COUNT) return gs;
+    for (int r = 0; r < g_grpCount[g]; ++r) {
+        const int f = g_grpFeat[g][r];
+        ++gs.total;
+        const TileState ts = tile_state(f);
+        if (ts.enabled) {
+            ++gs.enabled;
+            if (g_want[f]) ++gs.wantOn;
+        }
+        if (g_feat[f].installed && g_feat[f].on.load()) ++gs.liveOn;
+        if (*ts.tag) ++gs.pending;
+    }
+    return gs;
+}
+
+static void batch_counts(int* enabledTotal, int* wantOnTotal)
 {
     int tot = 0, on = 0;
     for (int f = 0; f < F_COUNT; ++f) {
-        if (g_feat[f].installed && g_feat[f].runtime && feat_intact(f)) {
+        if (tile_state(f).enabled) {
             ++tot;
-            if (g_feat[f].on.load()) ++on;
+            if (g_want[f]) ++on;
         }
     }
-    *liveTotal = tot;
-    *liveOn = on;
+    *enabledTotal = tot;
+    *wantOnTotal = on;
 }
 
 struct MasterState {
-    int total, instTotal, instOn, enabledCount, onCount, bad, warn, pending;
+    int total, instTotal, instOn, enabledCount, onCount, wishEnabled, wishOn, bad, warn, pending;
     bool toggleOn;
 };
 static MasterState master_state()
 {
-    MasterState r = {F_COUNT, 0, 0, 0, 0, 0, 0, 0, false};
+    MasterState r = {F_COUNT, 0, 0, 0, 0, 0, 0, 0, 0, 0, false};
     for (int f = 0; f < F_COUNT; ++f) {
         const TileState s = tile_state(f);
         if (s.tone == T_BAD) ++r.bad;
         else if (s.tone == T_WARN) ++r.warn;
         if (*s.tag) ++r.pending;
+        if (s.enabled) {
+            ++r.wishEnabled;
+            if (g_want[f]) ++r.wishOn;
+        }
         if (g_feat[f].installed) {
             ++r.instTotal;
             if (g_feat[f].on.load()) ++r.instOn;
@@ -418,7 +469,7 @@ static MasterState master_state()
             }
         }
     }
-    r.toggleOn = r.onCount > 0;
+    r.toggleOn = (r.enabledCount > 0) ? (r.onCount > 0) : (r.wishOn > 0);
     return r;
 }
 
@@ -472,8 +523,22 @@ static size_t format_diag(wchar_t* out, size_t cap)
     app(L"Swiftcast %hs (%hs) source=%hs lang=%ls\r\n", SWIFTCAST_VERSION, BUILD_KIND, SOURCE_HASH, lang_ini_val(g_langMode));
     app(L"Client: %s (%hs, TimeDateStamp=%08X) Proxy=%hs.dll\r\n",
         en, exe_kind(r.im.timeDateStamp, r.im.sizeOfImage), r.im.timeDateStamp, PROXY_DLL_NAME);
-    app(L"AOB: %d/%d resolved (%.1f ms) | DXGI: %s (flip=%d, wantLat=%d)\r\n",
-        r.resolved(), (int)aob::T_COUNT, r.scanMs, ds, g_cfg.flip, g_wantLat);
+    app(L"AOB: %d/%d resolved (%.1f ms) | DXGI: before=%d applied=%d flip=%d wantLat=%d\r\n",
+        r.resolved(), (int)aob::T_COUNT, r.scanMs, g_latBefore.load(), g_latApplied.load(), g_cfg.flip, g_wantLat);
+    {
+        uint16_t dv[4] = {};
+        AcquireSRWLockShared(&dlss_bridge::g_dlss.statusLock);
+        memcpy(dv, dlss_bridge::g_dlss.loadedVer, sizeof(dv));
+        ReleaseSRWLockShared(&dlss_bridge::g_dlss.statusLock);
+        app(L"DLSS: override=%d conflict=%d src=%hs ver=%u.%u.%u.%u mode=%d scale=%d%% preset=%hs drsLock=%d rcas=%d(%d/%d)\r\n",
+            dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.conflictOptiScaler.load() ? 1 : 0,
+            dlss_bridge::src_name_a(dlss_bridge::g_dlss.dllSource.load()),
+            dv[0], dv[1], dv[2], dv[3],
+            dlss_bridge::g_dlss.mode.load(), dlss_bridge::g_dlss.customScale.load(),
+            dlss_bridge::preset_label_a(dlss_bridge::g_dlss.preset.load()),
+            dlss_bridge::g_dlss.drsLock.load(), dlss_bridge::g_dlss.rcasOn.load(),
+            dlss_bridge::g_dlss.rcasSharpPct.load(), dlss_bridge::g_dlss.rcasMotionPct.load());
+    }
     for (int f = 0; f < F_COUNT; ++f) {
         const TileState ts = tile_state(f);
         const int tgt = kFeat[f].target;
@@ -498,12 +563,16 @@ static size_t format_diag(wchar_t* out, size_t cap)
 
 // ---------------------------------------------------------------- layout & shared interaction state
 static const float kPad = 24.0f;
-static const float kWinW = 680.0f, kWinH = 628.0f;   // fixed size for all three tabs (<= 640 DIP tall)
+static const float kWinW = 680.0f, kWinH = 628.0f;   // fixed size for all four tabs (<= 640 DIP tall)
 static float g_curW = kWinW, g_curH = kWinH;
 struct RectF4 { float l, t, r, b; };
 static RectF4 g_tabR[TAB_COUNT], g_masterR, g_tileR[F_COUNT], g_segR[5], g_langR[LANG_COUNT], g_btnR[B_COUNT];
 static RectF4 g_grpHdrR[GRP_COUNT];
+static RectF4 g_basicSecCard, g_basicGrpR[GRP_COUNT], g_basicGoDetailR;
+static RectF4 g_basicDlssCard, g_basicDlssTogR, g_basicGoDlssR;
 static RectF4 g_dxCard, g_tabBar, g_langCard, g_actionCard, g_aboutCard, g_bannerR, g_pillR, g_tooltipR;
+static RectF4 g_dlssCard[4], g_dlssSrcR[3], g_dlssBrowseR, g_dlssDrsR[2], g_dlssModeR[8], g_dlssScaleR[4], g_dlssPresetR[7];
+static RectF4 g_dlssRcasR, g_dlssSharpR[2], g_dlssMotionR[2];
 static bool g_pillClickable;
 static int g_warnCount;
 static float g_detailHintY = 526.0f;
@@ -515,7 +584,9 @@ static float g_scale = 1.0f;              // fit-to-work-area scale of the whole
 static int g_hot = -1, g_press = -1, g_focus = -1;   // packed hit ids: kind * 100 + index
 static bool g_focusVisible;
 static float g_knob[F_COUNT];             // animated toggle knob position 0..1
+static float g_grpKnob[GRP_COUNT];        // animated group header toggle knob 0..1
 static float g_masterKnob;                // animated master toggle knob position 0..1
+static float g_dlssKnob, g_rcasKnob;      // animated DLSS tab toggles
 
 static void tab_size(int, float* w, float* h)
 {
@@ -543,41 +614,70 @@ static void layout()
     for (int i = 0; i < TAB_COUNT; ++i)
         g_tabR[i] = {g_tabBar.l + 3.0f + i * tw, g_tabBar.t + 3.0f, g_tabBar.l + 3.0f + (i + 1) * tw, g_tabBar.b - 3.0f};
 
-    // patch-mismatch banner (General: 52 DIP card; Details: 34 DIP compact bar)
+    // patch-mismatch banner (General: 42 DIP compact bar; Details: 34 DIP compact bar)
     g_bannerR = {};
     g_btnR[B_RELEASE] = {};
     if (g_warnCount > 0) {
         if (g_tab == TAB_BASIC) {
-            g_bannerR = {kPad, 106.0f, g_curW - kPad, 158.0f};
-            g_btnR[B_RELEASE] = {g_bannerR.r - 14.0f - 120.0f, g_bannerR.t + 11.0f, g_bannerR.r - 14.0f, g_bannerR.t + 41.0f};
+            g_bannerR = {kPad, 102.0f, g_curW - kPad, 144.0f};
+            g_btnR[B_RELEASE] = {g_bannerR.r - 12.0f - 116.0f, g_bannerR.t + 7.0f, g_bannerR.r - 12.0f, g_bannerR.t + 35.0f};
         } else if (g_tab == TAB_DETAIL) {
             g_bannerR = {kPad, 102.0f, g_curW - kPad, 136.0f};
             g_btnR[B_RELEASE] = {g_bannerR.r - 10.0f - 116.0f, g_bannerR.t + 4.0f, g_bannerR.r - 10.0f, g_bannerR.t + 30.0f};
         }
     }
 
-    // TAB_BASIC (680x628): optional mismatch banner + master card + latency card
-    const float basicTop = (g_tab == TAB_BASIC && g_warnCount > 0) ? 170.0f : 106.0f;
-    g_masterR = {kPad, basicTop, g_curW - kPad, basicTop + 92.0f};
-    g_dxCard  = {kPad, g_masterR.b + 12.0f, g_curW - kPad, g_masterR.b + 106.0f};
+    // TAB_BASIC (680x628): optional mismatch banner + master + latency + 5 group toggles + DLSS card
+    const bool bWarn = (g_tab == TAB_BASIC && g_warnCount > 0);
+    const float bGap = bWarn ? 9.0f : 12.0f;
+    const float bTop = bWarn ? 154.0f : 106.0f;
+    const float mH = bWarn ? 80.0f : 88.0f;
+    const float dH = bWarn ? 80.0f : 88.0f;
+    g_masterR = {kPad, bTop, g_curW - kPad, bTop + mH};
+    g_dxCard  = {kPad, g_masterR.b + bGap, g_curW - kPad, g_masterR.b + bGap + dH};
     g_segN = g_wantLat > 3 ? 5 : 4;
-    const float sy = g_dxCard.t + 13.0f, sw = g_segN > 4 ? 42.0f : 48.0f, sw0 = g_segN > 4 ? 72.0f : 80.0f;
+    const float sy = g_dxCard.t + (bWarn ? 9.0f : 10.0f), sw = g_segN > 4 ? 42.0f : 48.0f, sw0 = g_segN > 4 ? 72.0f : 80.0f;
     const float sx = g_dxCard.r - 16.0f - sw0 - (g_segN - 1) * sw;
-    g_segR[0] = {sx, sy, sx + sw0, sy + 30.0f};
-    for (int k = 1; k < g_segN; ++k) g_segR[k] = {sx + sw0 + (k - 1) * sw, sy, sx + sw0 + k * sw, sy + 30.0f};
+    g_segR[0] = {sx, sy, sx + sw0, sy + 28.0f};
+    for (int k = 1; k < g_segN; ++k) g_segR[k] = {sx + sw0 + (k - 1) * sw, sy, sx + sw0 + k * sw, sy + 28.0f};
 
-    // TAB_DETAIL (680x628): optional compact banner + 4 group headers across 2 columns + 20 tiles + single hint line
-    const float cgap = 12.0f, cw = (g_curW - 2 * kPad - cgap) / 2.0f, th = 32.0f, tgap = 4.0f;
-    const float hdrH = 20.0f, hdrGap = 2.0f;
+    const float secTop = g_dxCard.b + bGap;
+    const float secHdrH = bWarn ? 36.0f : 42.0f;
+    const float secRowH = bWarn ? 29.0f : 31.0f;
+    const float secRowG = bWarn ? 5.0f : 6.0f;
+    const float secH = secHdrH + 3.0f * secRowH + 2.0f * secRowG + (bWarn ? 12.0f : 14.0f);
+    g_basicSecCard = {kPad, secTop, g_curW - kPad, secTop + secH};
+    g_basicGoDetailR = {g_basicSecCard.r - 14.0f - 92.0f, g_basicSecCard.t + (bWarn ? 6.0f : 9.0f),
+                        g_basicSecCard.r - 14.0f, g_basicSecCard.t + (bWarn ? 30.0f : 33.0f)};
+    const float bgGap = 10.0f, bgPad = 14.0f;
+    const float bgW = (g_basicSecCard.r - g_basicSecCard.l - 2.0f * bgPad - bgGap) / 2.0f;
+    for (int g = 0; g < GRP_COUNT; ++g) {
+        const int col = (g < 3) ? 0 : 1;
+        const int row = (g < 3) ? g : (g - 3);
+        const float gl = g_basicSecCard.l + bgPad + col * (bgW + bgGap);
+        const float gt = g_basicSecCard.t + secHdrH + row * (secRowH + secRowG);
+        g_basicGrpR[g] = {gl, gt, gl + bgW, gt + secRowH};
+    }
+
+    const float dlTop = g_basicSecCard.b + bGap;
+    const float dlH = bWarn ? 80.0f : 88.0f;
+    g_basicDlssCard = {kPad, dlTop, g_curW - kPad, dlTop + dlH};
+    g_basicDlssTogR = {g_basicDlssCard.r - 16.0f - 44.0f, g_basicDlssCard.t + 6.0f,
+                       g_basicDlssCard.r - 12.0f, g_basicDlssCard.t + 36.0f};
+    g_basicGoDlssR  = {g_basicDlssTogR.l - 10.0f - 92.0f, g_basicDlssCard.t + 9.0f,
+                       g_basicDlssTogR.l - 10.0f, g_basicDlssCard.t + 33.0f};
+
+    // TAB_DETAIL (680x628): optional compact banner + 5 clickable group headers across 2 columns + 24 tiles + hint line
+    const float cgap = 12.0f, cw = (g_curW - 2 * kPad - cgap) / 2.0f, th = 26.0f, tgap = 3.0f;
     const bool detWarn = (g_warnCount > 0);
+    const float hdrH = detWarn ? 20.0f : 22.0f, hdrGap = 2.0f;
     const float detTop = detWarn ? 144.0f : 106.0f;
-    const float grpGap = detWarn ? 10.0f : 12.0f;
+    const float grpGap = detWarn ? 7.0f : 9.0f;
     float maxBottom = detTop;
     for (int c = 0; c < 2; ++c) {
         const float cx = kPad + c * (cw + cgap);
         float y = detTop;
-        for (int gi = 0; gi < 2; ++gi) {
-            const int g = c * 2 + gi;
+        for (int g = kColGroupStart[c]; g < kColGroupEnd[c]; ++g) {
             if (!g_grpCount[g]) { g_grpHdrR[g] = {}; continue; }
             g_grpHdrR[g] = {cx, y, cx + cw, y + hdrH};
             y += hdrH + hdrGap;
@@ -592,6 +692,43 @@ static void layout()
         }
     }
     g_detailHintY = maxBottom + 10.0f;
+
+    // TAB_DLSS (680x628): 4 clean stacked cards (master/status, DLL+DRS, mode/scale/preset, RCAS)
+    const float dl = kPad, dr = g_curW - kPad, rx = dr - 16.0f;
+    g_dlssCard[0] = {dl, 104.0f, dr, 196.0f};
+    g_dlssCard[1] = {dl, 206.0f, dr, 298.0f};
+    g_dlssCard[2] = {dl, 308.0f, dr, 470.0f};
+    g_dlssCard[3] = {dl, 480.0f, dr, 582.0f};
+    {
+        const float y1 = g_dlssCard[1].t + 12.0f;
+        g_dlssBrowseR = {rx - 76.0f, y1, rx, y1 + 28.0f};
+        const float sx0 = g_dlssBrowseR.l - 8.0f - 3.0f * 94.0f;
+        for (int i = 0; i < 3; ++i) g_dlssSrcR[i] = {sx0 + i * 94.0f, y1, sx0 + (i + 1) * 94.0f, y1 + 28.0f};
+        const float y2 = g_dlssCard[1].t + 54.0f;
+        const float dx0 = rx - 2.0f * 124.0f;
+        for (int i = 0; i < 2; ++i) g_dlssDrsR[i] = {dx0 + i * 124.0f, y2, dx0 + (i + 1) * 124.0f, y2 + 28.0f};
+    }
+    {
+        const float mw = (dr - dl - 32.0f) / 8.0f;
+        const float my = g_dlssCard[2].t + 32.0f;
+        for (int i = 0; i < 8; ++i) g_dlssModeR[i] = {dl + 16.0f + i * mw, my, dl + 16.0f + (i + 1) * mw, my + 28.0f};
+        const float sy2 = g_dlssCard[2].t + 68.0f;
+        g_dlssScaleR[0] = {rx - 220.0f, sy2, rx - 182.0f, sy2 + 26.0f};
+        g_dlssScaleR[1] = {rx - 178.0f, sy2, rx - 144.0f, sy2 + 26.0f};
+        g_dlssScaleR[2] = {rx - 76.0f,  sy2, rx - 42.0f,  sy2 + 26.0f};
+        g_dlssScaleR[3] = {rx - 38.0f,  sy2, rx,          sy2 + 26.0f};
+        const float py = g_dlssCard[2].t + 104.0f;
+        const float pw = 60.0f, px0 = rx - 7.0f * pw;
+        for (int i = 0; i < 7; ++i) g_dlssPresetR[i] = {px0 + i * pw, py, px0 + (i + 1) * pw, py + 28.0f};
+    }
+    {
+        g_dlssRcasR = g_dlssCard[3];
+        const float rcy = g_dlssCard[3].t + 44.0f;
+        g_dlssSharpR[0]  = {dl + 116.0f, rcy, dl + 146.0f, rcy + 26.0f};
+        g_dlssSharpR[1]  = {dl + 208.0f, rcy, dl + 238.0f, rcy + 26.0f};
+        g_dlssMotionR[0] = {rx - 122.0f, rcy, rx - 92.0f,  rcy + 26.0f};
+        g_dlssMotionR[1] = {rx - 30.0f,  rcy, rx,          rcy + 26.0f};
+    }
 
     // TAB_INFO (680x628): language card + troubleshooting card (3 buttons) + about card (with version & hash)
     g_langCard   = {kPad, 106.0f, g_curW - kPad, 162.0f};
@@ -618,8 +755,24 @@ static int hit(float x, float y)   // DIP
     if (g_tab == TAB_BASIC) {
         if (in(g_masterR)) return H_MASTER * 100;
         for (int k = 0; k < g_segN; ++k) if (in(g_segR[k])) return H_SEG * 100 + k;
+        if (in(g_basicGoDetailR)) return H_BASIC_GO * 100 + 0;
+        for (int g = 0; g < GRP_COUNT; ++g) if (in(g_basicGrpR[g])) return H_BASIC_GRP * 100 + g;
+        if (in(g_basicGoDlssR)) return H_BASIC_GO * 100 + 1;
+        if (in(g_basicDlssTogR)) return H_BASIC_DLSS * 100;
     } else if (g_tab == TAB_DETAIL) {
+        for (int g = 0; g < GRP_COUNT; ++g) if (in(g_grpHdrR[g])) return H_GRP * 100 + g;
         for (int f = 0; f < F_COUNT; ++f) if (in(g_tileR[f])) return H_TILE * 100 + f;
+    } else if (g_tab == TAB_DLSS) {
+        if (in(g_dlssCard[0])) return H_DLSS_MASTER * 100;
+        for (int i = 0; i < 3; ++i) if (in(g_dlssSrcR[i])) return H_DLSS_SRC * 100 + i;
+        if (in(g_dlssBrowseR)) return H_DLSS_BROWSE * 100;
+        for (int i = 0; i < 2; ++i) if (in(g_dlssDrsR[i])) return H_DLSS_DRS * 100 + i;
+        for (int i = 0; i < 8; ++i) if (in(g_dlssModeR[i])) return H_DLSS_MODE * 100 + i;
+        for (int i = 0; i < 4; ++i) if (in(g_dlssScaleR[i])) return H_DLSS_SCALE * 100 + i;
+        for (int i = 0; i < 7; ++i) if (in(g_dlssPresetR[i])) return H_DLSS_PRESET * 100 + i;
+        for (int i = 0; i < 2; ++i) if (in(g_dlssSharpR[i])) return H_DLSS_SHARP * 100 + i;
+        for (int i = 0; i < 2; ++i) if (in(g_dlssMotionR[i])) return H_DLSS_MOTION * 100 + i;
+        if (in(g_dlssRcasR)) return H_DLSS_RCAS * 100;
     } else {
         for (int i = 0; i < LANG_COUNT; ++i) if (in(g_langR[i])) return H_LANG * 100 + i;
         if (in(g_btnR[B_LOG])) return H_BTN * 100 + B_LOG;
@@ -637,7 +790,21 @@ static bool hit_point(int kind, int idx, POINT* pt)
     else if (kind == H_PILL && idx == 0 && g_pillClickable) r = &g_pillR;
     else if (kind == H_MASTER && g_tab == TAB_BASIC && idx == 0) r = &g_masterR;
     else if (kind == H_SEG && g_tab == TAB_BASIC && idx >= 0 && idx < g_segN) r = &g_segR[idx];
+    else if (kind == H_BASIC_GRP && g_tab == TAB_BASIC && idx >= 0 && idx < GRP_COUNT) r = &g_basicGrpR[idx];
+    else if (kind == H_BASIC_DLSS && g_tab == TAB_BASIC && idx == 0) r = &g_basicDlssTogR;
+    else if (kind == H_BASIC_GO && g_tab == TAB_BASIC && (idx == 0 || idx == 1)) r = (idx == 0) ? &g_basicGoDetailR : &g_basicGoDlssR;
+    else if (kind == H_GRP && g_tab == TAB_DETAIL && idx >= 0 && idx < GRP_COUNT) r = &g_grpHdrR[idx];
     else if (kind == H_TILE && g_tab == TAB_DETAIL && idx >= 0 && idx < F_COUNT) r = &g_tileR[idx];
+    else if (kind == H_DLSS_MASTER && g_tab == TAB_DLSS && idx == 0) r = &g_dlssCard[0];
+    else if (kind == H_DLSS_SRC && g_tab == TAB_DLSS && idx >= 0 && idx < 3) r = &g_dlssSrcR[idx];
+    else if (kind == H_DLSS_BROWSE && g_tab == TAB_DLSS && idx == 0) r = &g_dlssBrowseR;
+    else if (kind == H_DLSS_DRS && g_tab == TAB_DLSS && idx >= 0 && idx < 2) r = &g_dlssDrsR[idx];
+    else if (kind == H_DLSS_MODE && g_tab == TAB_DLSS && idx >= 0 && idx < 8) r = &g_dlssModeR[idx];
+    else if (kind == H_DLSS_SCALE && g_tab == TAB_DLSS && idx >= 0 && idx < 4) r = &g_dlssScaleR[idx];
+    else if (kind == H_DLSS_PRESET && g_tab == TAB_DLSS && idx >= 0 && idx < 7) r = &g_dlssPresetR[idx];
+    else if (kind == H_DLSS_RCAS && g_tab == TAB_DLSS && idx == 0) r = &g_dlssRcasR;
+    else if (kind == H_DLSS_SHARP && g_tab == TAB_DLSS && idx >= 0 && idx < 2) r = &g_dlssSharpR[idx];
+    else if (kind == H_DLSS_MOTION && g_tab == TAB_DLSS && idx >= 0 && idx < 2) r = &g_dlssMotionR[idx];
     else if (kind == H_LANG && g_tab == TAB_INFO && idx >= 0 && idx < LANG_COUNT) r = &g_langR[idx];
     else if (kind == H_BTN && idx >= 0 && idx < B_COUNT) {
         if ((idx == B_ALL && g_tab == TAB_DETAIL) ||
@@ -701,6 +868,24 @@ static bool save_ini()
     const int l = g_wantLat < 0 ? 0 : g_wantLat > 16 ? 16 : g_wantLat;
     swprintf_s(v, L"%d", l);
     if (!WritePrivateProfileStringW(L"swiftcast", L"dxgi_max_latency", v, g_iniPath)) return false;
+    auto put_i = [&](const wchar_t* k, int val) -> bool {
+        swprintf_s(v, L"%d", val);
+        return WritePrivateProfileStringW(L"swiftcast", k, v, g_iniPath) != FALSE;
+    };
+    if (!put_i(L"dlss_override", dlss_bridge::g_dlss.overrideOn.load())) return false;
+    if (!put_i(L"dlss_dll_source", dlss_bridge::g_dlss.dllSource.load())) return false;
+    {
+        wchar_t cpath[MAX_PATH] = {};
+        dlss_bridge::get_custom_dll(cpath, _countof(cpath));
+        if (!WritePrivateProfileStringW(L"swiftcast", L"dlss_custom_dll", cpath, g_iniPath)) return false;
+    }
+    if (!put_i(L"dlss_mode", dlss_bridge::g_dlss.mode.load())) return false;
+    if (!put_i(L"dlss_custom_scale", dlss_bridge::g_dlss.customScale.load())) return false;
+    if (!put_i(L"dlss_preset", dlss_bridge::g_dlss.preset.load())) return false;
+    if (!put_i(L"dlss_drs_lock", dlss_bridge::g_dlss.drsLock.load())) return false;
+    if (!put_i(L"dlss_rcas", dlss_bridge::g_dlss.rcasOn.load())) return false;
+    if (!put_i(L"dlss_rcas_sharpness", dlss_bridge::g_dlss.rcasSharpPct.load())) return false;
+    if (!put_i(L"dlss_rcas_motion", dlss_bridge::g_dlss.rcasMotionPct.load())) return false;
     if (!WritePrivateProfileStringW(L"swiftcast", L"ui_tray", L"1", g_iniPath)) return false;
     if (!WritePrivateProfileStringW(L"swiftcast", L"ui_lang", lang_ini_val(g_langMode), g_iniPath)) return false;
     if (g_win) save_win_pos(g_win);
@@ -721,6 +906,30 @@ static void load_want_from_ini()
     g_wantLat = (int)GetPrivateProfileIntW(L"swiftcast", L"dxgi_max_latency", g_cfg.maxLatency, g_iniPath);
     if (g_wantLat < 0) g_wantLat = 0;
     if (g_wantLat > 16) g_wantLat = 16;
+    dlss_bridge::g_dlss.overrideOn.store(GetPrivateProfileIntW(L"swiftcast", L"dlss_override", g_cfg.dlssOverride, g_iniPath) != 0 ? 1 : 0);
+    int dsrc = (int)GetPrivateProfileIntW(L"swiftcast", L"dlss_dll_source", g_cfg.dlssDllSource, g_iniPath);
+    if (dsrc < 0 || dsrc > 2) dsrc = 0;
+    dlss_bridge::g_dlss.dllSource.store(dsrc);
+    wchar_t cpath[MAX_PATH] = {};
+    GetPrivateProfileStringW(L"swiftcast", L"dlss_custom_dll", g_cfg.dlssCustomDll, cpath, _countof(cpath), g_iniPath);
+    dlss_bridge::set_custom_dll(cpath);
+    int dmode = (int)GetPrivateProfileIntW(L"swiftcast", L"dlss_mode", g_cfg.dlssMode, g_iniPath);
+    if (dmode < 0 || dmode > 7) dmode = 0;
+    dlss_bridge::g_dlss.mode.store(dmode);
+    int dsc = (int)GetPrivateProfileIntW(L"swiftcast", L"dlss_custom_scale", g_cfg.dlssCustomScale, g_iniPath);
+    if (dsc < 33) dsc = 33; if (dsc > 100) dsc = 100;
+    dlss_bridge::g_dlss.customScale.store(dsc);
+    int dpre = (int)GetPrivateProfileIntW(L"swiftcast", L"dlss_preset", g_cfg.dlssPreset, g_iniPath);
+    switch (dpre) { case 0: case 3: case 5: case 10: case 11: case 12: case 13: break; default: dpre = 11; break; }
+    dlss_bridge::g_dlss.preset.store(dpre);
+    dlss_bridge::g_dlss.drsLock.store(GetPrivateProfileIntW(L"swiftcast", L"dlss_drs_lock", g_cfg.dlssDrsLock, g_iniPath) != 0 ? 1 : 0);
+    dlss_bridge::g_dlss.rcasOn.store(GetPrivateProfileIntW(L"swiftcast", L"dlss_rcas", g_cfg.dlssRcas, g_iniPath) != 0 ? 1 : 0);
+    int dsh = (int)GetPrivateProfileIntW(L"swiftcast", L"dlss_rcas_sharpness", g_cfg.dlssRcasSharpness, g_iniPath);
+    if (dsh < 0) dsh = 0; if (dsh > 100) dsh = 100;
+    dlss_bridge::g_dlss.rcasSharpPct.store(dsh);
+    int dmb = (int)GetPrivateProfileIntW(L"swiftcast", L"dlss_rcas_motion", g_cfg.dlssRcasMotion, g_iniPath);
+    if (dmb < 0) dmb = 0; if (dmb > 100) dmb = 100;
+    dlss_bridge::g_dlss.rcasMotionPct.store(dmb);
 }
 
 static void open_logs()
@@ -789,7 +998,13 @@ static bool anim_step()
         moving = true;
     };
     for (int f = 0; f < F_COUNT; ++f) step(g_knob[f], tile_state(f).on ? 1.0f : 0.0f);
+    for (int g = 0; g < GRP_COUNT; ++g) {
+        const GroupStats gs = group_stats(g);
+        step(g_grpKnob[g], (gs.enabled > 0 && gs.wantOn == gs.enabled) ? 1.0f : 0.0f);
+    }
     step(g_masterKnob, master_state().toggleOn ? 1.0f : 0.0f);
+    step(g_dlssKnob, dlss_bridge::g_dlss.overrideOn.load() != 0 ? 1.0f : 0.0f);
+    step(g_rcasKnob, dlss_bridge::g_dlss.rcasOn.load() != 0 ? 1.0f : 0.0f);
     if (g_flashTile >= 0) {
         if (GetTickCount64() < g_flashUntil) moving = true;
         else { g_flashTile = -1; g_flashUntil = 0; }
