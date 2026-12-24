@@ -190,12 +190,12 @@ static void cycle(int n, bool verbose)
     if (ui::g_win) { GetWindowRect(ui::g_win, &wr1); GetClientRect(ui::g_win, &rc1); }
     check(wr1.left == wr0.left && wr1.top == wr0.top && rc1.right == rc0.right && rc1.bottom == rc0.bottom,
           "cycle %d: TAB_BASIC -> TAB_DETAIL keeps exact window position and size", n);
-    bool grpOk = (ui::GRP_COUNT == 4) &&
-                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 2 && ui::g_grpCount[2] == 4 && ui::g_grpCount[3] == 6) &&
+    bool grpOk = (ui::GRP_COUNT == 5) &&
+                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 4 && ui::g_grpCount[2] == 2 && ui::g_grpCount[3] == 4 && ui::g_grpCount[4] == 6) &&
                  (ui::g_grpHdrR[2].l > ui::g_grpHdrR[0].r);
     for (int g = 0; g < ui::GRP_COUNT && grpOk; ++g)
         grpOk = ui::g_grpHdrR[g].r > ui::g_grpHdrR[g].l && ui::g_grpHdrR[g].b > ui::g_grpHdrR[g].t;
-    check(grpOk, "cycle %d: TAB_DETAIL has 4 group headers (8/2/4/6 features across 2 columns)", n);
+    check(grpOk, "cycle %d: TAB_DETAIL has 5 group headers (8/4/2/4/6 features across 2 columns)", n);
     // hover tooltip popover on a tile, then clear via WM_MOUSELEAVE (avoid TrackMouseEvent racing physical cursor)
     POINT sstPt = {};
     const bool hasSstPt = ui::hit_point(ui::H_TILE, F_SST, &sstPt);
@@ -216,8 +216,8 @@ static void cycle(int n, bool verbose)
           "cycle %d: tile hover shows clamped tooltip popover and clears on mouse leave (hot=%d tip=%d vis=%d)",
           n, hoverHot, hoverTip, hoverVis);
     // mouse: sst_prefilter (runtime relay)
-    check(click(ui::H_TILE, F_SST) && g_slot[F_SST] == (void*)&g_trampMark[F_SST] && g_feat[F_SST].on.load() == 0 && tile_has(F_SST, L"꺼짐 (원본 코드)"),
-          "cycle %d: click sst_prefilter -> OFF: relay slot = trampoline, tile '꺼짐 (원본 코드)'", n);
+    check(click(ui::H_TILE, F_SST) && g_slot[F_SST] == (void*)&g_trampMark[F_SST] && g_feat[F_SST].on.load() == 0 && tile_has(F_SST, L"꺼짐 (게임 원본)"),
+          "cycle %d: click sst_prefilter -> OFF: relay slot = trampoline, tile '꺼짐 (게임 원본)'", n);
     check(click(ui::H_TILE, F_SST) && g_slot[F_SST] == (void*)&g_detourMark[F_SST] && g_feat[F_SST].on.load() == 1 && tile_has(F_SST, L"켜짐"),
           "cycle %d: click sst_prefilter -> ON: relay slot = detour, tile '켜짐'", n);
     // keyboard: the click focused the tile (no ring for mouse focus); Space switches it; Tab / arrows move the focus
@@ -254,7 +254,7 @@ static void cycle(int n, bool verbose)
           "cycle %d: patch bytes changed under us -> tile '다른 모드가 덮어씀', state OVERWRITTEN", n);
     const void* before = g_slot[F_PCBWRAP];
     check(click(ui::H_TILE, F_PCBWRAP) && g_slot[F_PCBWRAP] == before && g_feat[F_PCBWRAP].on.load() == 1, "cycle %d: overwritten tile ignores clicks", n);
-    check(!tile_has(F_Q32, L"패턴 불일치"), "cycle %d: q32_batch resolved (no '패턴 불일치')", n);
+    check(!tile_has(F_Q32, L"버전 불일치"), "cycle %d: q32_batch resolved (no '버전 불일치')", n);
     // switch to TAB_INFO: fixed 680x628 (Status card removed), diagnostic format with overwriter, copy, language switch, auto-saved ini, reset
     check(click(ui::H_TAB, ui::TAB_INFO) && ui::g_tab == ui::TAB_INFO && size_matches(ui::kWinW, ui::kWinH),
           "cycle %d: switch to TAB_INFO (fixed %.0fx%.0f scaled)", n, ui::kWinW, ui::kWinH);
@@ -460,6 +460,38 @@ int wmain(int argc, wchar_t** argv)
         load_config_from(cfgIni, tmpDir);
         check(g_cfg.uiToast == 0, "explicit ui_toast=0 respected");
         g_cfg.uiToast = 1;
+
+        // Q-1: full v1.1.0 INI (all 20 CPU keys present, no cfg_ver, no gpu_* keys) auto-enables GPU 4 features
+        // while preserving explicit CPU overrides (occl=0)
+        {
+            HANDLE hv = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            char v11[2048];
+            int vo = snprintf(v11, sizeof(v11), "[swiftcast]\r\n");
+            for (int f = 0; f < F_GPU_COPY; ++f)
+                vo += snprintf(v11 + vo, sizeof(v11) - vo, "%s=%u\r\n", kFeat[f].key, f == F_OCCL ? 0u : (unsigned)kFeat[f].iniOnVal);
+            DWORD vw = 0;
+            if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v11, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
+            load_config_from(cfgIni, tmpDir);
+            check(g_cfg.occl == 0 && g_cfg.gpuCopy == 1 && g_cfg.gpuShadow == 1 && g_cfg.gpuQuery == 1 && g_cfg.gpuBatch == 1,
+                  "Q-1: full v1.1.0 INI upgrade enables 4 new GPU features while keeping occl=0");
+        }
+
+        // L-1: save_ini() upgrades ANSI INI to UTF-16LE BOM so mixed Unicode paths round-trip losslessly
+        {
+            HANDLE ha = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            const char ansiIni[] = "[swiftcast]\r\ncfg_ver=1\r\n";
+            DWORD aw = 0;
+            if (ha != INVALID_HANDLE_VALUE) { WriteFile(ha, ansiIni, sizeof(ansiIni) - 1, &aw, nullptr); CloseHandle(ha); }
+            load_config_from(cfgIni, tmpDir);
+            wcscpy_s(ui::g_iniPath, cfgIni);
+            const wchar_t* uniPath = L"C:\\Mods\\한글_テストー_测试_é.dll";
+            dlss_bridge::set_custom_dll(uniPath);
+            const bool savedUni = ui::save_ini();
+            load_config_from(cfgIni, tmpDir);
+            check(savedUni && _wcsicmp(g_cfg.dlssCustomDll, uniPath) == 0,
+                  "L-1: UTF-16LE BOM INI preserves mixed Unicode custom DLL path");
+            dlss_bridge::set_custom_dll(L"");
+        }
         DeleteFileW(cfgIni);
     }
 
@@ -579,7 +611,7 @@ int wmain(int argc, wchar_t** argv)
     sim_mixed();
     char st[8192]; status_json(st, sizeof(st));
     if (!noGame)
-        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, "\"resolved\": 21"), "status json: Retail, 21 resolved (%zu bytes)", strlen(st));
+        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, "\"resolved\": 25"), "status json: Retail, 25 resolved (%zu bytes)", strlen(st));
     else {
         check(strstr(st, "\"resolved\": 0") != nullptr, "status json (--no-game): 0 resolved (%zu bytes)", strlen(st));
         for (int t = 0; t < aob::T_COUNT; ++t) {
@@ -611,6 +643,16 @@ int wmain(int argc, wchar_t** argv)
     wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
     click(ui::H_TAB, ui::TAB_DETAIL);
     const void* owSlot = g_slot[F_PCBWRAP];
+    // sim_mixed starts with some uninstalled features (want=0), so first B_ALL click turns ALL enabled features ON
+    check(click(ui::H_BTN, ui::B_ALL)
+              && g_feat[F_SST].on.load() == 1 && ui::g_want[F_SST] == 1
+              && g_feat[F_POSTTICK].on.load() == 1 && ui::g_want[F_POSTTICK] == 1
+              && !g_feat[F_Q40].installed && ui::g_want[F_Q40] == 1
+              && !g_feat[F_GPU_COPY].installed && ui::g_want[F_GPU_COPY] == 1
+              && g_feat[F_PCBWRAP].on.load() == 1 && g_slot[F_PCBWRAP] == owSlot,
+          "batch ON (inclusive): live + fixed + off-at-startup wishes -> ON, overwritten untouched");
+    redraw();
+    // second click now sees wantOn == enTot, so it turns ALL enabled features OFF
     check(click(ui::H_BTN, ui::B_ALL)
               && g_feat[F_SST].on.load() == 0 && g_slot[F_SST] == (void*)&g_trampMark[F_SST]
               && g_feat[F_ICM].on.load() == 0 && g_slot[F_ICM] == (void*)&g_trampMark[F_ICM]
@@ -625,10 +667,10 @@ int wmain(int argc, wchar_t** argv)
               && g_feat[F_FRUSTUM].on.load() == 0 && g_slot[F_FRUSTUM] == (void*)&g_trampMark[F_FRUSTUM]
               && g_feat[F_CULLOPT].on.load() == 0 && g_slot[F_CULLOPT] == (void*)&g_trampMark[F_CULLOPT]
               && g_feat[F_SKINNING].on.load() == 0 && g_slot[F_SKINNING] == (void*)&g_trampMark[F_SKINNING]
-              && g_feat[F_POSTTICK].on.load() == 1
-              && g_feat[F_PCBWRAP].on.load() == 1 && g_slot[F_PCBWRAP] == owSlot
-              && !g_feat[F_Q40].installed,
-          "batch OFF: live+intact -> OFF (trampoline), fixed/overwritten/uninstalled untouched");
+              && g_feat[F_POSTTICK].on.load() == 1 && ui::g_want[F_POSTTICK] == 0
+              && !g_feat[F_Q40].installed && ui::g_want[F_Q40] == 0
+              && g_feat[F_PCBWRAP].on.load() == 1 && g_slot[F_PCBWRAP] == owSlot,
+          "batch OFF (inclusive): live -> OFF, fixed/uninstalled wishes -> 0, overwritten untouched");
     redraw();
     check(click(ui::H_BTN, ui::B_ALL)
               && g_feat[F_SST].on.load() == 1 && g_slot[F_SST] == (void*)&g_detourMark[F_SST]
@@ -644,12 +686,76 @@ int wmain(int argc, wchar_t** argv)
               && g_feat[F_FRUSTUM].on.load() == 1 && g_slot[F_FRUSTUM] == (void*)&g_detourMark[F_FRUSTUM]
               && g_feat[F_CULLOPT].on.load() == 1 && g_slot[F_CULLOPT] == (void*)&g_detourMark[F_CULLOPT]
               && g_feat[F_SKINNING].on.load() == 1 && g_slot[F_SKINNING] == (void*)&g_detourMark[F_SKINNING]
+              && ui::g_want[F_POSTTICK] == 1 && ui::g_want[F_Q40] == 1
               && g_feat[F_PCBWRAP].on.load() == 1 && g_slot[F_PCBWRAP] == owSlot
               && ui::g_paintErrors.load() == 0,
-          "batch ON: live+intact restored ON (detour), 0 paint errors");
+          "batch ON restore: live+intact restored ON (detour), wishes=1, 0 paint errors");
     SendMessageW(ui::g_win, WM_KEYDOWN, 'T', 0);   // without Ctrl: must NOT toggle
     check(g_feat[F_SST].on.load() == 1, "bare 'T' key does not trigger batch toggle");
     ui_stop(5000);
+
+    printf("\n[sections & overview]\n");
+    {
+        // (a) Per-section H_GRP toggles on TAB_DETAIL (incl. off-at-startup GRP_GPU & overwritten F_PCBWRAP in GRP_TERRAIN)
+        sim_mixed();
+        g_fakeCode[F_PCBWRAP][1] ^= 0x5A;
+        ui::g_langMode = ui::LANG_KO;
+        reset_ui_counters();
+        ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
+        PostMessageW(ui::g_hidden.load(), ui::WM_UI_OPEN, 0, 0);
+        wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
+        click(ui::H_TAB, ui::TAB_DETAIL);
+        const bool gpuOn = click(ui::H_GRP, ui::GRP_GPU)
+                           && ui::g_want[F_GPU_COPY] == 1 && ui::g_want[F_GPU_SHADOW] == 1
+                           && ui::g_want[F_GPU_QUERY] == 1 && ui::g_want[F_GPU_BATCH] == 1;
+        const bool gpuOff = click(ui::H_GRP, ui::GRP_GPU)
+                            && ui::g_want[F_GPU_COPY] == 0 && ui::g_want[F_GPU_SHADOW] == 0
+                            && ui::g_want[F_GPU_QUERY] == 0 && ui::g_want[F_GPU_BATCH] == 0;
+        const void* owSlot2 = g_slot[F_PCBWRAP];
+        // GRP_TERRAIN starts partial (some uninstalled) -> first click turns all enabled ON, second turns OFF
+        const bool terOn = click(ui::H_GRP, ui::GRP_TERRAIN)
+                           && g_feat[F_SST].on.load() == 1 && ui::g_want[F_RAYSPHERE] == 1
+                           && ui::g_want[F_PCBDEC] == 1 && g_slot[F_PCBWRAP] == owSlot2;
+        const bool terOff = click(ui::H_GRP, ui::GRP_TERRAIN)
+                            && g_feat[F_SST].on.load() == 0 && ui::g_want[F_RAYSPHERE] == 0
+                            && ui::g_want[F_PCBDEC] == 0 && g_slot[F_PCBWRAP] == owSlot2;
+        check(gpuOn && gpuOff && terOn && terOff,
+              "H_GRP toggles GRP_GPU (off-at-startup) and GRP_TERRAIN (leaves overwritten F_PCBWRAP untouched)");
+
+        // (c) TAB_BASIC overview controls: H_BASIC_GRP, H_BASIC_GO(0/1), H_BASIC_DLSS
+        click(ui::H_TAB, ui::TAB_BASIC);
+        const bool basicGrpOk = click(ui::H_BASIC_GRP, ui::GRP_GPU)
+                                && ui::g_want[F_GPU_COPY] == 1 && ui::g_want[F_GPU_BATCH] == 1;
+        const bool goDetailOk = click(ui::H_BASIC_GO, 0) && ui::g_tab == ui::TAB_DETAIL;
+        click(ui::H_TAB, ui::TAB_BASIC);
+        dlss_bridge::g_dlss.resolved.store(true);
+        dlss_bridge::g_dlss.conflictOptiScaler.store(false);
+        dlss_bridge::g_dlss.overrideOn.store(0);
+        const bool basicDlssTogOk = click(ui::H_BASIC_DLSS, 0) && dlss_bridge::g_dlss.overrideOn.load() == 1
+                                    && GetPrivateProfileIntW(L"swiftcast", L"dlss_override", -1, ui::g_iniPath) == 1;
+        dlss_bridge::g_dlss.overrideOn.store(0);
+        const bool goDlssOk = click(ui::H_BASIC_GO, 1) && ui::g_tab == ui::TAB_DLSS;
+        check(basicGrpOk && goDetailOk && basicDlssTogOk && goDlssOk,
+              "TAB_BASIC overview controls: H_BASIC_GRP, H_BASIC_GO(0->Details, 1->DLSS), H_BASIC_DLSS auto-save");
+        ui_stop(5000);
+
+        // (b) All-off-at-startup recovery: H_GRP, B_ALL, and H_MASTER
+        for (int f = 0; f < F_COUNT; ++f) sim_feature((Feat)f, 0, false, false);
+        reset_ui_counters();
+        ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
+        PostMessageW(ui::g_hidden.load(), ui::WM_UI_OPEN, 0, 0);
+        wait_for([] { return ui::g_win != nullptr && ui::g_paints.load() > 0; }, 5000);
+        const ui::MasterState ms0 = ui::master_state();
+        const bool mOn = click(ui::H_MASTER, 0) && ui::g_want[F_SST] == 1 && ui::g_want[F_GPU_COPY] == 1 && ui::g_want[F_Q40] == 1;
+        const bool mOff = click(ui::H_MASTER, 0) && ui::g_want[F_SST] == 0 && ui::g_want[F_GPU_COPY] == 0 && ui::g_want[F_Q40] == 0;
+        click(ui::H_TAB, ui::TAB_DETAIL);
+        const bool grpRec = click(ui::H_GRP, ui::GRP_ANIM) && ui::g_want[F_Q40] == 1 && ui::g_want[F_SKINNING] == 1;
+        const bool allOn = click(ui::H_BTN, ui::B_ALL) && ui::g_want[F_SST] == 1 && ui::g_want[F_GPU_COPY] == 1;
+        const bool allOff = click(ui::H_BTN, ui::B_ALL) && ui::g_want[F_SST] == 0 && ui::g_want[F_GPU_COPY] == 0;
+        check(ms0.enabledCount == 0 && ms0.wishEnabled == F_COUNT && mOn && mOff && grpRec && allOn && allOff,
+              "all-off-at-startup recovery: H_MASTER, H_GRP, and B_ALL toggle next-launch wishes cleanly");
+        ui_stop(5000);
+    }
 
     printf("\n[overhaul features]\n");
     // 1) Activity tracking (feat_seen / feat_track / feat_activity / ui::activity_poll)
@@ -886,12 +992,12 @@ int wmain(int argc, wchar_t** argv)
         ui::g_langMode = ui::LANG_KO;
         reset_ui_counters();
         ui_start(true); WaitForSingleObject(ui::g_ready, 5000);
-        wcscpy_s(ui::g_toastBody, L"CPU 최적화 켜짐 (Ctrl+Shift+F12)");
+        wcscpy_s(ui::g_toastBody, L"성능 최적화 켜짐 (Ctrl+Shift+F12)");
         SendMessageW(ui::g_hidden.load(), ui::WM_UI_TOAST_TEST, ui::TOAST_ON, 2000);
         const LONG_PTR ex = ui::g_toast ? GetWindowLongPtrW(ui::g_toast, GWL_EXSTYLE) : 0;
         const LONG_PTR wantEx = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
         const bool firstOk = ui::g_toast != nullptr && IsWindowVisible(ui::g_toast) && ((ex & wantEx) == wantEx) && ui::g_balloons.load() == 1;
-        wcscpy_s(ui::g_toastBody, L"CPU 최적화 꺼짐 (Ctrl+Shift+F12)");
+        wcscpy_s(ui::g_toastBody, L"성능 최적화 꺼짐 (Ctrl+Shift+F12)");
         SendMessageW(ui::g_hidden.load(), ui::WM_UI_TOAST_TEST, ui::TOAST_OFF, 2000);
         const bool repeatOk = ui::g_toast != nullptr && IsWindowVisible(ui::g_toast) && ui::g_balloons.load() == 2;
         ui_stop(5000);
@@ -917,7 +1023,7 @@ int wmain(int argc, wchar_t** argv)
         // 2) subsequent launch: active (no issues)
         g_cfg.firstRun = 0;
         ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
-        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, L"20/20") != nullptr;
+        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, L"24/24") != nullptr;
 
         // 3) subsequent launch: all off (no issues)
         for (int f = 0; f < F_COUNT; ++f) g_feat[f].on.store(0);
@@ -981,6 +1087,35 @@ int wmain(int argc, wchar_t** argv)
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_info") && ui::g_paintErrors.load() == 0, "TAB_INFO (KO) rendered and captured");
+    // DLSS tab (KO): enabled with active 310.9.16 status + Custom mode + RCAS ON
+    dlss_bridge::g_dlss.resolved.store(true);
+    dlss_bridge::g_dlss.conflictOptiScaler.store(false);
+    dlss_bridge::g_dlss.loadedVer[0] = 310; dlss_bridge::g_dlss.loadedVer[1] = 9; dlss_bridge::g_dlss.loadedVer[2] = 16;
+    dlss_bridge::g_dlss.loadedSourceKind.store(1);
+    dlss_bridge::g_dlss.renderW.store(1920); dlss_bridge::g_dlss.renderH.store(1080);
+    dlss_bridge::g_dlss.outW.store(2560); dlss_bridge::g_dlss.outH.store(1440);
+    dlss_bridge::g_dlss.activePreset.store(11);
+    dlss_bridge::g_dlss.overrideOn.store(1);
+    dlss_bridge::g_dlss.mode.store(dlss_bridge::MODE_CUSTOM);
+    dlss_bridge::g_dlss.rcasOn.store(1);
+    click(ui::H_TAB, ui::TAB_DLSS);
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
+    Sleep(200); redraw(); Sleep(150);
+    check(ui::g_win && shot(dir, L"ui_dlss") && ui::g_paintErrors.load() == 0, "TAB_DLSS (KO) rendered and captured");
+    // OptiScaler conflict state screenshot
+    dlss_bridge::g_dlss.conflictOptiScaler.store(true);
+    wcscpy_s(dlss_bridge::g_dlss.conflictReason, L"OptiScaler.ini + winmm.dll");
+    redraw();
+    check(ui::g_win && shot(dir, L"ui_dlss_conflict") && ui::g_paintErrors.load() == 0, "TAB_DLSS conflict (KO) rendered and captured");
+    dlss_bridge::g_dlss.conflictOptiScaler.store(false);
+    dlss_bridge::g_dlss.conflictReason[0] = 0;
+    redraw();
+    check(click(ui::H_DLSS_SCALE, 3) && dlss_bridge::g_dlss.customScale.load() == 80, "TAB_DLSS Custom scale +5 -> 80%%");
+    check(click(ui::H_DLSS_PRESET, 6) && dlss_bridge::g_dlss.preset.load() == 13, "TAB_DLSS Preset M selected");
+    check(GetPrivateProfileIntW(L"swiftcast", L"dlss_custom_scale", -1, ui::g_iniPath) == 80 &&
+          GetPrivateProfileIntW(L"swiftcast", L"dlss_preset", -1, ui::g_iniPath) == 13 &&
+          GetPrivateProfileIntW(L"swiftcast", L"dlss_rcas", -1, ui::g_iniPath) == 1,
+          "TAB_DLSS settings auto-saved to INI");
     ui_stop(5000);
 
     // English screenshots
@@ -998,6 +1133,28 @@ int wmain(int argc, wchar_t** argv)
     feat_seen(F_POSTTICK); feat_seen(F_STAGING); feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SST);
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_detail_en") && ui::g_paintErrors.load() == 0, "TAB_DETAIL (EN) rendered and captured");
+    click(ui::H_TAB, ui::TAB_DLSS);
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
+    Sleep(200); redraw(); Sleep(150);
+    check(ui::g_win && shot(dir, L"ui_dlss_en") && ui::g_paintErrors.load() == 0, "TAB_DLSS (EN) rendered and captured");
+    // L-2 regression: 180-char custom DLL filename must truncate cleanly instead of terminating via swprintf_s
+    {
+        wchar_t longPath[MAX_PATH] = L"C:\\";
+        for (int i = 0; i < 180; ++i) longPath[3 + i] = L'a';
+        wcscpy_s(longPath + 183, _countof(longPath) - 183, L".dll");
+        dlss_bridge::set_custom_dll(longPath);
+        dlss_bridge::g_dlss.dllSource.store(dlss_bridge::SRC_CUSTOM);
+        uint16_t zver[4] = {};
+        AcquireSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
+        memcpy(dlss_bridge::g_dlss.loadedVer, zver, sizeof(zver));
+        ReleaseSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
+        redraw();
+        click(ui::H_TAB, ui::TAB_BASIC);
+        redraw();
+        check(ui::g_win && ui::g_paintErrors.load() == 0, "L-2: 180-char DLL filename truncates safely on TAB_DLSS & TAB_BASIC (EN)");
+        dlss_bridge::set_custom_dll(L"");
+        dlss_bridge::g_dlss.dllSource.store(dlss_bridge::SRC_OTA);
+    }
     click(ui::H_TAB, ui::TAB_INFO);
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);

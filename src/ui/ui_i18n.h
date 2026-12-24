@@ -63,7 +63,7 @@ struct LangStrings {
     const wchar_t* actSeen;
     const wchar_t* actIdle;
 
-    const wchar_t* dxgiActiveFmt;
+    const wchar_t* dxgiActive;
     const wchar_t* dxgiPending;
     const wchar_t* dxgiDefault;
 
@@ -76,6 +76,7 @@ struct LangStrings {
 
     const wchar_t* tabGeneral;
     const wchar_t* tabDetails;
+    const wchar_t* tabDlss;
     const wchar_t* tabInfo;
 
     const wchar_t* bannerMismatchFmt;
@@ -88,6 +89,16 @@ struct LangStrings {
     const wchar_t* masterTitle;
     const wchar_t* masterDesc;
     const wchar_t* masterHotkeyFmt;
+    const wchar_t* basicSecTitle;
+    const wchar_t* basicSecHint;
+    const wchar_t* basicBtnDetails;
+    const wchar_t* basicBtnDlss;
+    const wchar_t* basicDlssOffSub;
+    const wchar_t* basicDlssDrsLocked;
+    const wchar_t* basicDlssDrsGame;
+    const wchar_t* basicDlssSharpOnFmt;
+    const wchar_t* basicDlssSharpMotionFmt;
+    const wchar_t* basicDlssSharpOffFmt;
 
     const wchar_t* latTitle;
     const wchar_t* latDefault;
@@ -102,6 +113,7 @@ struct LangStrings {
     const wchar_t* badgeDisabled;
     const wchar_t* detailHoverHint;
     const wchar_t* grpRender;
+    const wchar_t* grpGpu;
     const wchar_t* grpMem;
     const wchar_t* grpAnim;
     const wchar_t* grpTerrain;
@@ -138,7 +150,54 @@ struct LangStrings {
     const wchar_t* msgResetArm;
     const wchar_t* msgAllOn;
     const wchar_t* msgAllOff;
+    const wchar_t* msgAllNextOn;
+    const wchar_t* msgAllNextOff;
+    const wchar_t* msgGrpOnFmt;
+    const wchar_t* msgGrpOffFmt;
+    const wchar_t* msgGrpNextOnFmt;
+    const wchar_t* msgGrpNextOffFmt;
     const wchar_t* msgSaved;
+
+    // DLSS tab
+    const wchar_t* dlssTitle;
+    const wchar_t* dlssPillOff;
+    const wchar_t* dlssPillConflict;
+    const wchar_t* dlssPillMismatch;
+    const wchar_t* dlssPillRestart;
+    const wchar_t* dlssPillStandby;
+    const wchar_t* dlssPillActiveFmt;
+    const wchar_t* dlssStatusConflict;
+    const wchar_t* dlssStatusActiveFmt;
+    const wchar_t* dlssStatusOtaReadyFmt;
+    const wchar_t* dlssStatusCustomReadyFmt;
+    const wchar_t* dlssStatusNoOta;
+    const wchar_t* dlssHintRestart;
+    const wchar_t* dlssHintInstant;
+    const wchar_t* dlssHintOff;
+    const wchar_t* dlssHintConflict;
+    const wchar_t* dlssHintMismatch;
+    const wchar_t* dlssSrcTitle;
+    const wchar_t* dlssSrcOta;
+    const wchar_t* dlssSrcStock;
+    const wchar_t* dlssSrcCustom;
+    const wchar_t* dlssBtnBrowse;
+    const wchar_t* dlssDrsTitle;
+    const wchar_t* dlssDrsLock;
+    const wchar_t* dlssDrsGame;
+    const wchar_t* dlssModeTitle;
+    const wchar_t* dlssModes[8];
+    const wchar_t* dlssScaleTitle;
+    const wchar_t* dlssPresetTitle;
+    const wchar_t* dlssPresetAuto;
+    const wchar_t* dlssPresetGuide;
+    const wchar_t* dlssRcasTitle;
+    const wchar_t* dlssRcasSharp;
+    const wchar_t* dlssRcasMotion;
+    const wchar_t* dlssRcasDesc;
+    const wchar_t* msgDlssSaved;
+    const wchar_t* msgDlssRestart;
+    const wchar_t* msgDlssCustomFmt;
+    const wchar_t* msgDlssBadDll;
 
     FeatTextTable feat;
 };
@@ -150,21 +209,35 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.balloonStartupActiveFmt && l.balloonStartupOff && l.balloonStartupAttentionFmt
         && l.tilePatternMismatch && l.tileInstallFailed && l.tileOverwritten && l.tileOverwrittenByFmt && l.tileDisabled
         && l.tileNextLaunchOn && l.tileOn && l.tileOff && l.tileNextLaunchOff && l.actSeen && l.actIdle
-        && l.dxgiActiveFmt && l.dxgiPending && l.dxgiDefault
+        && l.dxgiActive && l.dxgiPending && l.dxgiDefault
         && l.btnTurnAllOff && l.btnTurnAllOn && l.pillAttentionFmt && l.pillMismatchFmt && l.pillActiveFmt && l.pillAllOff
-        && l.tabGeneral && l.tabDetails && l.tabInfo
+        && l.tabGeneral && l.tabDetails && l.tabDlss && l.tabInfo
         && l.bannerMismatchFmt && l.btnCheckReleases
         && l.masterPillAttentionFmt && l.masterPillMismatchFmt && l.masterPillRestart && l.masterPillPartialFmt
         && l.masterTitle && l.masterDesc && l.masterHotkeyFmt
+        && l.basicSecTitle && l.basicSecHint && l.basicBtnDetails && l.basicBtnDlss
+        && l.basicDlssOffSub && l.basicDlssDrsLocked && l.basicDlssDrsGame
+        && l.basicDlssSharpOnFmt && l.basicDlssSharpMotionFmt && l.basicDlssSharpOffFmt
         && l.latTitle && l.latDefault && l.latDesc && l.latHintPending && l.latHintRec
         && l.badgeOverwritten && l.badgeFailed && l.badgeMismatch && l.badgeRestart && l.badgeDisabled && l.detailHoverHint
-        && l.grpRender && l.grpMem && l.grpAnim && l.grpTerrain && l.grpCountFmt
+        && l.grpRender && l.grpGpu && l.grpMem && l.grpAnim && l.grpTerrain && l.grpCountFmt
         && l.verVerifyFmt && l.lblVersion && l.lblLanguage && l.langAuto
         && l.troubleTitle && l.troubleDesc && l.btnOpenLogs && l.btnCopyDiag && l.btnResetDefaults && l.btnResetConfirm && l.infoTrayHint
         && l.aboutTitle && l.aboutDisclaimer && l.aboutTrademark && l.aboutCopyright && l.btnGitHub
         && l.msgAutoSaveFail && l.msgMasterOn && l.msgMasterOff && l.msgTileOn && l.msgTileOff
         && l.msgNextLaunch && l.msgLatencySaved && l.msgLangSaved && l.msgCopied && l.msgCopyFail
-        && l.msgReset && l.msgResetArm && l.msgAllOn && l.msgAllOff && l.msgSaved;
+        && l.msgReset && l.msgResetArm && l.msgAllOn && l.msgAllOff && l.msgAllNextOn && l.msgAllNextOff
+        && l.msgGrpOnFmt && l.msgGrpOffFmt && l.msgGrpNextOnFmt && l.msgGrpNextOffFmt && l.msgSaved
+        && l.dlssTitle && l.dlssPillOff && l.dlssPillConflict && l.dlssPillMismatch && l.dlssPillRestart
+        && l.dlssPillStandby && l.dlssPillActiveFmt && l.dlssStatusConflict && l.dlssStatusActiveFmt
+        && l.dlssStatusOtaReadyFmt && l.dlssStatusCustomReadyFmt && l.dlssStatusNoOta && l.dlssHintRestart && l.dlssHintInstant
+        && l.dlssHintOff && l.dlssHintConflict && l.dlssHintMismatch && l.dlssSrcTitle && l.dlssSrcOta && l.dlssSrcStock
+        && l.dlssSrcCustom && l.dlssBtnBrowse && l.dlssDrsTitle && l.dlssDrsLock && l.dlssDrsGame
+        && l.dlssModeTitle && l.dlssModes[0] && l.dlssModes[1] && l.dlssModes[2] && l.dlssModes[3]
+        && l.dlssModes[4] && l.dlssModes[5] && l.dlssModes[6] && l.dlssModes[7]
+        && l.dlssScaleTitle && l.dlssPresetTitle && l.dlssPresetAuto && l.dlssPresetGuide
+        && l.dlssRcasTitle && l.dlssRcasSharp && l.dlssRcasMotion && l.dlssRcasDesc
+        && l.msgDlssSaved && l.msgDlssRestart && l.msgDlssCustomFmt && l.msgDlssBadDll;
 #define SWIFTCAST_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc
     return uiOk SWIFTCAST_FEATURES(SWIFTCAST_FT_CHK);
 #undef SWIFTCAST_FT_CHK

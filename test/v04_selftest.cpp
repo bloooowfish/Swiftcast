@@ -844,9 +844,9 @@ int main(int argc, char** argv)
     test_alloc_lock(base);
     test_pt_skip(base);
 
-    char js[8192]; status_json(js, sizeof(js));
-    check(strstr(js, "\"resolved\": 21") && strstr(js, "alloc_lock") && strstr(js, "posttick_skip_idle"),
-          "status_json reports resolved=21, alloc_lock, posttick_skip_idle");
+    char js[12288]; status_json(js, sizeof(js));
+    check(strstr(js, "\"resolved\": 25") && strstr(js, "alloc_lock") && strstr(js, "posttick_skip_idle"),
+          "status_json reports resolved=25, alloc_lock, posttick_skip_idle");
 
     printf("\nv04_selftest (%s %s): %s (%d failed checks)\n",
            argc > 1 && _stricmp(argv[1], "retail") == 0 ? "retail" : "bench", BUILD_KIND, g_fail ? "FAIL" : "PASS", g_fail);

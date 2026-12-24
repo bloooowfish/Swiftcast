@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULE_ORDER = [
     'sst', 'icm', 'posttick', 'q40', 'q32', 'occl', 'pcb', 'raysphere',
     'pose', 'cmd_sort', 'raytri', 'alloc_lock', 'chain_wake', 'staging_pool',
-    'frustum', 'cull_opt', 'skinning',
+    'frustum', 'cull_opt', 'skinning', 'gpu_opt', 'dlss',
 ]
 
 # (module, name, bench VA, retail VA, spec, expectHits, comment)
@@ -93,6 +93,19 @@ SIGS = [
 
     ('skinning', 'QS_TO_MAT4', 0x142004930, 0x141F50F50, ('auto', 188), 1, 'hkQsTransformf::get4x4ColumnMajor entry'),
     ('skinning', 'SKIN_LOOP',  0x140271753, 0x140268E30, ('exact', 87), 1, 'Skinning bone transform loop body (through call get4x4ColumnMajor)'),
+
+    ('gpu_opt', 'GPU_RT_FRAME',   0x1402358A0, 0x1402348A0, ('auto', 120), 1, 'RenderThread_Frame entry (calls ExecuteCommands at +0x10C)'),
+    ('gpu_opt', 'GPU_EXEC_CMD',   0x140235B10, 0x140234B10, ('auto', 120), 1, 'ImmediateContextDX11.ExecuteCommands entry'),
+    ('gpu_opt', 'GPU_QUERY_RING', 0x14023B5D0, 0x14023A5A0, ('auto', 120), 1, 'QueryRingPoll entry (GetData flags=0)'),
+    ('gpu_opt', 'GPU_SET_RT',     0x14022C660, 0x14022B680, ('auto', 120), 1, 'ImmediateContextDX11.CommandSetRenderTarget entry'),
+
+    ('dlss', 'DLSS_UPDATE',    0x14038E610, 0x1403758A0, ('auto', 120), 1, 'Client::Graphics::PostEffect::Dlss.UpdateSettings entry'),
+    ('dlss', 'DLSS_INIT',      0x14038EA90, 0x140375D20, ('auto', 120), 1, 'Dlss.Init entry (calls NGX_Init at +0x32)'),
+    ('dlss', 'DLSS_OPT_SET',   0x14038F360, 0x1403765F0, ('auto', 120), 1, 'Dlss.QueryOptimalSettings entry'),
+    ('dlss', 'DLSS_QUEUE_CRT', 0x14038ED30, 0x140375FC0, ('auto', 120), 1, 'Dlss.QueueCreateFeature entry'),
+    ('dlss', 'DLSS_CRT_CB',    0x14038F530, 0x1403767C0, ('auto', 120), 1, 'Dlss CreateFeature render callback entry'),
+    ('dlss', 'NGX_INIT',       0x142128440, 0x14206DFD0, ('auto', 120), 1, 'NVSDK_NGX_D3D11_Init static wrapper entry'),
+    ('dlss', 'NGX_EVAL_EXT',   0x140392850, 0x140379AE0, ('auto', 120), 1, 'NGX_D3D11_EVALUATE_DLSS_EXT static wrapper entry'),
 ]
 
 # Known struct-offset / register-allocation displacements inside the chosen window that shift between Bench and Retail:

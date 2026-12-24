@@ -12,6 +12,7 @@ static int resolve_image(uint8_t* base)
 {
     aob::resolve(base, &g_res);
     for (int f = 0; f < F_COUNT; ++f) if (kFeatureOps[f].bind) kFeatureOps[f].bind(g_res);
+    gpu_dlss_bind(g_res);
     return g_res.resolved();
 }
 
@@ -66,8 +67,25 @@ static int status_json(char* out, int cap)
         o += snprintf(out + o, cap - o, "%s{\"key\": \"%s\", \"state\": \"%s\", \"requested\": %d, \"installed\": %d, \"on\": %d, \"runtime\": %d}",
                       f ? ", " : "", kFeat[f].key, feat_state(f), g_feat[f].requested, g_feat[f].installed ? 1 : 0, (int)g_feat[f].on.load(),
                       g_feat[f].runtime ? 1 : 0);
-    if (o < cap) o += snprintf(out + o, cap - o, "], \"dxgi_flip\": %d, \"dxgi_max_latency\": %d, \"latency_before\": %d, \"latency_applied\": %d}",
-                               g_cfg.flip, g_cfg.maxLatency, g_latBefore.load(), g_latApplied.load());
+    if (o < cap) {
+        uint16_t dv[4] = {};
+        AcquireSRWLockShared(&dlss_bridge::g_dlss.statusLock);
+        memcpy(dv, dlss_bridge::g_dlss.loadedVer, sizeof(dv));
+        ReleaseSRWLockShared(&dlss_bridge::g_dlss.statusLock);
+        o += snprintf(out + o, cap - o,
+                      "], \"dxgi_flip\": %d, \"dxgi_max_latency\": %d, \"latency_before\": %d, \"latency_applied\": %d, "
+                      "\"dlss\": {\"override\": %d, \"installed\": %d, \"conflict\": %d, \"src\": %d, \"loaded_kind\": %d, "
+                      "\"ver\": \"%u.%u.%u.%u\", \"mode\": %d, \"scale\": %d, \"preset\": %d, \"drs_lock\": %d, "
+                      "\"rcas\": %d, \"rcas_sharp\": %d, \"rcas_motion\": %d}}",
+                      g_cfg.flip, g_cfg.maxLatency, g_latBefore.load(), g_latApplied.load(),
+                      dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.installed.load() ? 1 : 0,
+                      dlss_bridge::g_dlss.conflictOptiScaler.load() ? 1 : 0, dlss_bridge::g_dlss.dllSource.load(),
+                      dlss_bridge::g_dlss.loadedSourceKind.load(), dv[0], dv[1], dv[2], dv[3],
+                      dlss_bridge::g_dlss.mode.load(), dlss_bridge::g_dlss.customScale.load(),
+                      dlss_bridge::g_dlss.preset.load(), dlss_bridge::g_dlss.drsLock.load(),
+                      dlss_bridge::g_dlss.rcasOn.load(), dlss_bridge::g_dlss.rcasSharpPct.load(),
+                      dlss_bridge::g_dlss.rcasMotionPct.load());
+    }
     if (o >= cap) { out[cap - 1] = 0; return cap - 1; }
     return o;
 }

@@ -49,6 +49,9 @@ struct Config {
     };
     int occlAvx, ptDist, ptLines, pcbSkipZero;
     int flip, flipTearing, flipBuffers, flipRebind, maxLatency;
+    int dlssOverride, dlssDllSource, dlssMode, dlssCustomScale, dlssPreset, dlssDrsLock;
+    int dlssRcas, dlssRcasSharpness, dlssRcasMotion;
+    wchar_t dlssCustomDll[MAX_PATH];
     int ui;                                                                  // ui_tray: tray icon + control window
     int uiToast;                                                             // ui_toast: startup & hotkey toast popups (default 1)
     int statsSec;
@@ -122,7 +125,7 @@ static void json_escape_utf8(const char* src, char* dst, size_t cap)
 static void logf(const char* fmt, ...)
 {
     if (g_log == INVALID_HANDLE_VALUE) return;
-    char buf[4096];
+    char buf[6144];
     SYSTEMTIME st; GetLocalTime(&st);
     int n = snprintf(buf, sizeof(buf), "%02u:%02u:%02u.%03u [%5lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
                      GetCurrentThreadId());
@@ -270,6 +273,67 @@ static bool resolve_data_dir(wchar_t* out, size_t cap)
     return false;
 }
 
+static bool ensure_ini_utf16le(const wchar_t* path)
+{
+    if (!path || !path[0]) return false;
+    ensure_parent_dir(path);
+    HANDLE hr = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hr == INVALID_HANDLE_VALUE) {
+        HANDLE hw = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hw == INVALID_HANDLE_VALUE) return path_is_file(path);
+        static const uint8_t kEmpty[] = {0xFF, 0xFE, '[',0, 's',0, 'w',0, 'i',0, 'f',0, 't',0, 'c',0, 'a',0, 's',0, 't',0, ']',0, '\r',0, '\n',0};
+        DWORD w = 0;
+        const bool ok = WriteFile(hw, kEmpty, sizeof(kEmpty), &w, nullptr) && w == sizeof(kEmpty);
+        CloseHandle(hw);
+        return ok;
+    }
+    LARGE_INTEGER fsz = {};
+    if (!GetFileSizeEx(hr, &fsz) || fsz.QuadPart < 0 || fsz.QuadPart > 65536) {
+        CloseHandle(hr);
+        return false;
+    }
+    if (fsz.QuadPart >= 2) {
+        uint8_t bom[2] = {};
+        DWORD rd = 0;
+        if (ReadFile(hr, bom, 2, &rd, nullptr) && rd == 2 && bom[0] == 0xFF && bom[1] == 0xFE) {
+            CloseHandle(hr);
+            return true;
+        }
+    }
+    LARGE_INTEGER z = {};
+    SetFilePointerEx(hr, z, nullptr, FILE_BEGIN);
+    const DWORD rawLen = (DWORD)fsz.QuadPart;
+    char raw[65536] = {};
+    DWORD rd = 0;
+    const bool readOk = (rawLen == 0) || (ReadFile(hr, raw, rawLen, &rd, nullptr) && rd == rawLen);
+    CloseHandle(hr);
+    if (!readOk) return false;
+    wchar_t wbuf[65537] = {};
+    wbuf[0] = 0xFEFF;
+    int wlen = 0;
+    if (rawLen > 0) {
+        wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw, (int)rawLen, wbuf + 1, 65535);
+        if (wlen <= 0)
+            wlen = MultiByteToWideChar(CP_ACP, 0, raw, (int)rawLen, wbuf + 1, 65535);
+        if (wlen < 0) return false;
+    } else {
+        static const wchar_t kHdr[] = L"[swiftcast]\r\n";
+        wlen = (int)(_countof(kHdr) - 1);
+        memcpy(wbuf + 1, kHdr, (size_t)wlen * sizeof(wchar_t));
+    }
+    clear_readonly_attr(path);
+    HANDLE hw = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hw == INVALID_HANDLE_VALUE) return false;
+    const DWORD bytes = (DWORD)((wlen + 1) * sizeof(wchar_t));
+    DWORD wr = 0;
+    const bool ok = WriteFile(hw, wbuf, bytes, &wr, nullptr) && wr == bytes;
+    CloseHandle(hw);
+    return ok;
+}
+
 static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
 {
     if (outErr) *outErr = 0;
@@ -279,13 +343,14 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
         if (outErr) *outErr = GetLastError();
         return false;
     }
-    char buf[4096];
+    char buf[6144];
     int o = snprintf(buf, sizeof(buf),
         "; Swiftcast settings (auto-generated on first run)\r\n"
         "; Every installed feature can be switched at run time in the tray window.\r\n"
         "; Setting a feature to 0 skips patching it at startup (takes effect on next launch),\r\n"
         "; as do dxgi_max_latency and dxgi_flip.\r\n"
         "[swiftcast]\r\n"
+        "cfg_ver=2\r\n"
         "log_dir=swiftcast_logs\r\n");
     for (int f = 0; f < F_COUNT && o > 0 && o < (int)sizeof(buf) - 64; ++f)
         o += snprintf(buf + o, sizeof(buf) - o, "%s=%u\r\n", kFeat[f].key, (unsigned)kFeat[f].iniOnVal);
@@ -300,6 +365,16 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
             "dxgi_buffers=2\r\n"
             "dxgi_rebind_rtv=1\r\n"
             "dxgi_max_latency=2\r\n"
+            "dlss_override=0\r\n"
+            "dlss_dll_source=0\r\n"
+            "dlss_custom_dll=\r\n"
+            "dlss_mode=0\r\n"
+            "dlss_custom_scale=75\r\n"
+            "dlss_preset=11\r\n"
+            "dlss_drs_lock=1\r\n"
+            "dlss_rcas=0\r\n"
+            "dlss_rcas_sharpness=20\r\n"
+            "dlss_rcas_motion=0\r\n"
             "ui_tray=1\r\n"
             "ui_toast=1\r\n"
             "ui_lang=auto\r\n"
@@ -308,8 +383,13 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
             "verify_max_calls=0\r\n"
             "verify_log_max=20\r\n");
     }
+    wchar_t wbuf[6145] = {};
+    wbuf[0] = 0xFEFF;
+    const int wlen = (o > 0 && o < (int)sizeof(buf))
+        ? MultiByteToWideChar(CP_UTF8, 0, buf, o, wbuf + 1, 6144) : 0;
+    const DWORD bytes = (wlen > 0) ? (DWORD)((wlen + 1) * sizeof(wchar_t)) : 0;
     DWORD w = 0;
-    const bool ok = o > 0 && o < (int)sizeof(buf) && WriteFile(h, buf, (DWORD)o, &w, nullptr) && w == (DWORD)o;
+    const bool ok = bytes > 0 && WriteFile(h, wbuf, bytes, &w, nullptr) && w == bytes;
     const DWORD err = ok ? 0 : GetLastError();
     CloseHandle(h);
     if (!ok) {
@@ -363,11 +443,24 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
         wcsncpy_s(g_cfg.logDir, _countof(g_cfg.logDir), rawLogDir, _TRUNCATE);
     }
 
-    // If the ini was just missing, enable recommended defaults; if an existing ini omits a key, keep it OFF (0)
-    // so partial profiling/benchmark configs retain their exact scope.
+    // If the ini was just missing, enable recommended defaults.
+    // For upgrading v1.1.0 full user INIs (all 20 CPU keys present, cfg_ver < 2), default only the 4 new GPU keys ON;
+    // partial profiling/benchmark INIs keep all omitted keys OFF (0) to preserve their exact scope.
+    auto ini_has_key = [&](const wchar_t* k) -> bool {
+        wchar_t t[16] = {};
+        return GetPrivateProfileStringW(L"swiftcast", k, L"", t, _countof(t), g_cfg.iniPath) > 0;
+    };
+    const int cfgVer = ini_int(L"cfg_ver", 0);
+    bool hasAllV11CpuKeys = !iniMissing;
+    for (int f = 0; f < F_GPU_COPY && hasAllV11CpuKeys; ++f) {
+        wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
+        if (!ini_has_key(key)) hasAllV11CpuKeys = false;
+    }
+    const bool upgradeFromV11 = !iniMissing && cfgVer < 2 && hasAllV11CpuKeys;
     for (int f = 0; f < F_COUNT; ++f) {
         wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
-        g_cfg.feat[f] = ini_int(key, iniMissing ? kFeat[f].iniOnVal : 0);
+        const bool defaultOn = iniMissing || (upgradeFromV11 && f >= F_GPU_COPY);
+        g_cfg.feat[f] = ini_int(key, defaultOn ? kFeat[f].iniOnVal : 0);
     }
     g_cfg.occlAvx = ini_int(L"occl_avx", 1);
     g_cfg.ptDist = ini_int(L"posttick_pf_dist", 16);
@@ -378,6 +471,28 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.flipBuffers = ini_int(L"dxgi_buffers", 2);
     g_cfg.flipRebind = ini_int(L"dxgi_rebind_rtv", 1);
     g_cfg.maxLatency = ini_int(L"dxgi_max_latency", iniMissing ? 2 : 0);
+    g_cfg.dlssOverride = ini_int(L"dlss_override", 0) != 0 ? 1 : 0;
+    g_cfg.dlssDllSource = ini_int(L"dlss_dll_source", 0);
+    if (g_cfg.dlssDllSource < 0 || g_cfg.dlssDllSource > 2) g_cfg.dlssDllSource = 0;
+    GetPrivateProfileStringW(L"swiftcast", L"dlss_custom_dll", L"", g_cfg.dlssCustomDll, _countof(g_cfg.dlssCustomDll), g_cfg.iniPath);
+    g_cfg.dlssMode = ini_int(L"dlss_mode", 0);
+    if (g_cfg.dlssMode < 0 || g_cfg.dlssMode > 7) g_cfg.dlssMode = 0;
+    g_cfg.dlssCustomScale = ini_int(L"dlss_custom_scale", 75);
+    if (g_cfg.dlssCustomScale < 33) g_cfg.dlssCustomScale = 33;
+    if (g_cfg.dlssCustomScale > 100) g_cfg.dlssCustomScale = 100;
+    g_cfg.dlssPreset = ini_int(L"dlss_preset", 11);
+    switch (g_cfg.dlssPreset) {
+    case 0: case 3: case 5: case 10: case 11: case 12: case 13: break;
+    default: g_cfg.dlssPreset = 11; break;
+    }
+    g_cfg.dlssDrsLock = ini_int(L"dlss_drs_lock", 1) != 0 ? 1 : 0;
+    g_cfg.dlssRcas = ini_int(L"dlss_rcas", 0) != 0 ? 1 : 0;
+    g_cfg.dlssRcasSharpness = ini_int(L"dlss_rcas_sharpness", 20);
+    if (g_cfg.dlssRcasSharpness < 0) g_cfg.dlssRcasSharpness = 0;
+    if (g_cfg.dlssRcasSharpness > 100) g_cfg.dlssRcasSharpness = 100;
+    g_cfg.dlssRcasMotion = ini_int(L"dlss_rcas_motion", 0);
+    if (g_cfg.dlssRcasMotion < 0) g_cfg.dlssRcasMotion = 0;
+    if (g_cfg.dlssRcasMotion > 100) g_cfg.dlssRcasMotion = 100;
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
     g_cfg.uiToast = ini_int(L"ui_toast", 1);
     g_cfg.statsSec = ini_int(L"stats_sec", 10);

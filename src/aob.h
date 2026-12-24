@@ -51,7 +51,11 @@ namespace aob {
     X(T_STAGING,   "staging",    "Staging block reuse/pool (Dyn/VB/IB/Upload)") \
     X(T_FRUSTUM,   "frustum",    "Culling::Frustum (Batch/Sphere/AABB/Chunk)") \
     X(T_CULLOPT,   "cull_opt",   "Culling vis trim-clear + bucket bitscan") \
-    X(T_SKINNING,  "skinning",   "Skinning matrix loop + get4x4ColumnMajor")
+    X(T_SKINNING,  "skinning",   "Skinning matrix loop + get4x4ColumnMajor") \
+    X(T_GPU_EXEC,  "gpu_exec",   "ExecuteCommands copy dedup & shadow cache") \
+    X(T_GPU_QUERY, "gpu_query",  "QueryRingPoll GetData DONOTFLUSH") \
+    X(T_GPU_BATCH, "gpu_batch",  "CommandSetRenderTarget + CS UAV batch") \
+    X(T_GPU_DLSS,  "gpu_dlss",   "NVIDIA NGX DLSS bridge & RCAS")
 
 #define SWIFTCAST_TARGET_ENUM(e, n, d) e,
 enum Target { SWIFTCAST_TARGETS(SWIFTCAST_TARGET_ENUM) T_COUNT };
@@ -403,7 +407,8 @@ enum PatId { P_SST2, P_ICM, P_ICM_THUNK, P_ICM_CB0, P_ICM_CB1, P_ICM_CB2, P_ICM_
              P_NOTIF_LINK, P_NOTIF_UNLINK, P_TEX_MAP, P_BUF_MAP, P_IB_MAP, P_CB_UPLOAD,
              P_WAKE_ALL, P_INNER_RUN, P_DYNBUF_MAP, P_DYNBUF_UPLOAD, P_VTXBUF_MAP, P_IDXBUF_MAP, P_UPLOAD_DRAW, P_UPLOAD_SRB, P_FRUSTUM_B,
              P_FRUSTUM_SPHERE, P_FRUSTUM_AABB, P_FRUSTUM_CHUNK, P_POSE_MODEL, P_POSE_CALCBONE, P_CULL_TRIM, P_CULL_SCAN,
-             P_QS_TO_MAT4, P_SKIN_LOOP, P_COUNT };
+             P_QS_TO_MAT4, P_SKIN_LOOP, P_GPU_RT_FRAME, P_GPU_EXEC_CMD, P_GPU_QUERY_RING, P_GPU_SET_RT,
+             P_DLSS_UPDATE, P_DLSS_INIT, P_DLSS_OPT_SET, P_DLSS_QUEUE_CRT, P_DLSS_CRT_CB, P_NGX_INIT, P_NGX_EVAL_EXT, P_COUNT };
 static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kSst2, &aobsig::kIcm, &aobsig::kIcmThunk, &aobsig::kIcmCb0, &aobsig::kIcmCb1, &aobsig::kIcmCb2, &aobsig::kIcmCb3,
     &aobsig::kPtLoopA, &aobsig::kPtLoopC, &aobsig::kPtLoopB, &aobsig::kQ40, &aobsig::kQ32K, &aobsig::kQ32C, &aobsig::kOccl,
@@ -414,7 +419,10 @@ static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kWakeAll, &aobsig::kInnerRun, &aobsig::kDynbufMap, &aobsig::kDynbufUpload,
     &aobsig::kVtxbufMap, &aobsig::kIdxbufMap, &aobsig::kUploadDraw, &aobsig::kUploadSrb, &aobsig::kFrustumB,
     &aobsig::kFrustumSphere, &aobsig::kFrustumAabb, &aobsig::kFrustumChunk, &aobsig::kPoseModel, &aobsig::kPoseCalcbone,
-    &aobsig::kCullTrim, &aobsig::kCullScan, &aobsig::kQsToMat4, &aobsig::kSkinLoop};
+    &aobsig::kCullTrim, &aobsig::kCullScan, &aobsig::kQsToMat4, &aobsig::kSkinLoop,
+    &aobsig::kGpuRtFrame, &aobsig::kGpuExecCmd, &aobsig::kGpuQueryRing, &aobsig::kGpuSetRt,
+    &aobsig::kDlssUpdate, &aobsig::kDlssInit, &aobsig::kDlssOptSet, &aobsig::kDlssQueueCrt, &aobsig::kDlssCrtCb,
+    &aobsig::kNgxInit, &aobsig::kNgxEvalExt};
 
 struct Result {
     bool compiled = false;
@@ -443,6 +451,12 @@ struct Result {
     uint32_t cullTrim = 0, cullTrimExit = 0, cullScan = 0, cullScanFn = 0, cullScanExit = 0, cullScanSkipType3 = 0;
     uint32_t qsToMat4 = 0, skinPatch = 0, skinLoopHead = 0, skinOffCont = 0, skinExit = 0;
     uint8_t skinRegLayout = 0, skinTranspose4x3 = 0;
+    uint32_t gpuRtFrame = 0, gpuExecCmd = 0, gpuDevicePtr = 0, gpuUavLoop8 = 0, gpuUavLoop9 = 0, gpuUavExit = 0;
+    uint32_t gpuQueryRing = 0, gpuQueryDevPtr = 0;
+    uint32_t gpuSetRt = 0, gpuSetScissor = 0;
+    uint32_t dlssUpdate = 0, dlssInit = 0, dlssOptSet = 0, dlssQueueCrt = 0, dlssCrtCb = 0;
+    uint32_t dlssReleaseFeat = 0, ngxInit = 0, ngxEvalExt = 0;
+    uint32_t dlssRmPtr = 0, dlssRmMinHOff = 0;
     int resolved() const { int n = 0; for (int i = 0; i < T_COUNT; ++i) n += ok[i]; return n; }
 };
 
@@ -940,6 +954,156 @@ static inline void resolve_skinning(const Image& im, Result* r)
     snprintf(r->why[T_SKINNING], 160, "OK (QsToMat4 +0x%X, Loop +0x%X->+0x%X, L%u/T%u)", qm, patch, exitRva, layout, trans);
 }
 
+static inline void resolve_gpu_exec(const Image& im, Result* r)
+{
+    uint32_t rtFn = 0, execFn = 0;
+    if (!hit_one(P_GPU_RT_FRAME, &rtFn, r->why[T_GPU_EXEC]) || !hit_one(P_GPU_EXEC_CMD, &execFn, r->why[T_GPU_EXEC])) return;
+    if (pdata_primary(im, rtFn) != rtFn || pdata_primary(im, execFn) != execFn)
+        AOB_FAIL(T_GPU_EXEC, "SKIPPED: RenderThread_Frame/ExecuteCommands not a function entry");
+    if (rel32_target(im, rtFn + 0x10Cu) != execFn)
+        AOB_FAIL(T_GPU_EXEC, "SKIPPED: RenderThread_Frame +0x10C does not call ExecuteCommands");
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)execFn + 0x600u > textEnd)
+        AOB_FAIL(T_GPU_EXEC, "SKIPPED: ExecuteCommands extends past .text");
+    const uint32_t dev = rip_target(im, execFn + 0x24u, 3, 7);
+    if (!dev || !data_ok(im, dev, 8, true))
+        AOB_FAIL(T_GPU_EXEC, "SKIPPED: Device* global 0x%X invalid or not writable", dev);
+    static const uint8_t kLoop8[9] = {0x83, 0xBB, 0xAC, 0x17, 0x00, 0x00, 0x00, 0x74, 0x6A};
+    static const uint8_t kExit[7]  = {0xC6, 0x83, 0xB0, 0x17, 0x00, 0x00, 0x01};
+    static const uint8_t kLoop9[13] = {0x83, 0xBB, 0xAC, 0x17, 0x00, 0x00, 0x00, 0x0F, 0x84, 0x5D, 0xFF, 0xFF, 0xFF};
+    if (memcmp(im.base + execFn + 0x4E9u, kLoop8, sizeof(kLoop8)) != 0 ||
+        memcmp(im.base + execFn + 0x55Cu, kExit, sizeof(kExit)) != 0 ||
+        memcmp(im.base + execFn + 0x5F2u, kLoop9, sizeof(kLoop9)) != 0)
+        AOB_FAIL(T_GPU_EXEC, "SKIPPED: ExecuteCommands case 8/9 UAV unbind bytes differ");
+    r->gpuRtFrame = rtFn;
+    r->gpuExecCmd = execFn;
+    r->gpuDevicePtr = dev;
+    r->gpuUavLoop8 = execFn + 0x4E9u;
+    r->gpuUavLoop9 = execFn + 0x5F2u;
+    r->gpuUavExit = execFn + 0x55Cu;
+    r->rva[T_GPU_EXEC] = execFn;
+    r->ok[T_GPU_EXEC] = true;
+    snprintf(r->why[T_GPU_EXEC], 160, "OK (RtFrame +0x%X, ExecCmd +0x%X, dev +0x%X)", rtFn, execFn, dev);
+}
+
+static inline void resolve_gpu_query(const Image& im, Result* r)
+{
+    uint32_t fn = 0;
+    if (!hit_one(P_GPU_QUERY_RING, &fn, r->why[T_GPU_QUERY])) return;
+    if (pdata_primary(im, fn) != fn)
+        AOB_FAIL(T_GPU_QUERY, "SKIPPED: QueryRingPoll is not a function entry");
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)fn + 0xD0u > textEnd)
+        AOB_FAIL(T_GPU_QUERY, "SKIPPED: QueryRingPoll extends past .text");
+    const uint32_t dev = rip_target(im, fn + 0x88u, 3, 7);
+    if (!dev || !data_ok(im, dev, 8, true))
+        AOB_FAIL(T_GPU_QUERY, "SKIPPED: QueryRingPoll Device* global 0x%X invalid", dev);
+    if (r->ok[T_GPU_EXEC] && dev != r->gpuDevicePtr)
+        AOB_FAIL(T_GPU_QUERY, "SKIPPED: QueryRingPoll Device* (0x%X) != ExecuteCommands Device* (0x%X)", dev, r->gpuDevicePtr);
+    static const uint8_t kCtxLoad[7] = {0x48, 0x8B, 0x88, 0xB0, 0x0A, 0x0E, 0x00};
+    static const uint8_t kGetData[6] = {0xFF, 0x90, 0xE8, 0x00, 0x00, 0x00};
+    if (memcmp(im.base + fn + 0xAFu, kCtxLoad, sizeof(kCtxLoad)) != 0 ||
+        memcmp(im.base + fn + 0xBDu, kGetData, sizeof(kGetData)) != 0)
+        AOB_FAIL(T_GPU_QUERY, "SKIPPED: QueryRingPoll context/GetData bytes differ");
+    r->gpuQueryRing = fn;
+    r->gpuQueryDevPtr = dev;
+    r->rva[T_GPU_QUERY] = fn;
+    r->ok[T_GPU_QUERY] = true;
+    snprintf(r->why[T_GPU_QUERY], 160, "OK (QueryRingPoll +0x%X, dev +0x%X)", fn, dev);
+}
+
+static inline void resolve_gpu_batch(const Image& im, Result* r)
+{
+    if (!r->ok[T_GPU_EXEC]) AOB_FAIL(T_GPU_BATCH, "SKIPPED: needs gpu_exec (ExecuteCommands UAV loop sites)");
+    uint32_t fn = 0;
+    if (!hit_one(P_GPU_SET_RT, &fn, r->why[T_GPU_BATCH])) return;
+    if (pdata_primary(im, fn) != fn)
+        AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetRenderTarget is not a function entry");
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)fn + 0x5E0u > textEnd)
+        AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetRenderTarget extends past .text");
+    const uint32_t scis = rel32_target(im, fn + 0x557u);
+    if (!scis || pdata_primary(im, scis) != scis)
+        AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetScissorRects target 0x%X invalid", scis);
+    static const uint8_t kOmSetRt[9] = {0x48, 0x8B, 0x01, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00};
+    static const uint8_t kRsSetVp[9] = {0x48, 0x8B, 0x01, 0xFF, 0x90, 0x60, 0x01, 0x00, 0x00};
+    if (memcmp(im.base + fn + 0x50Eu, kOmSetRt, sizeof(kOmSetRt)) != 0 ||
+        memcmp(im.base + fn + 0x5D4u, kRsSetVp, sizeof(kRsSetVp)) != 0)
+        AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetRenderTarget OMSetRT/RSSetVP bytes differ");
+    r->gpuSetRt = fn;
+    r->gpuSetScissor = scis;
+    r->rva[T_GPU_BATCH] = fn;
+    r->ok[T_GPU_BATCH] = true;
+    snprintf(r->why[T_GPU_BATCH], 160, "OK (SetRT +0x%X, Scissor +0x%X)", fn, scis);
+}
+
+static inline void resolve_gpu_dlss(const Image& im, Result* r)
+{
+    uint32_t upd = 0, ini = 0, opt = 0, qcrt = 0, ccb = 0, nini = 0, neval = 0;
+    if (!hit_one(P_DLSS_UPDATE, &upd, r->why[T_GPU_DLSS]) ||
+        !hit_one(P_DLSS_INIT, &ini, r->why[T_GPU_DLSS]) ||
+        !hit_one(P_DLSS_OPT_SET, &opt, r->why[T_GPU_DLSS]) ||
+        !hit_one(P_DLSS_QUEUE_CRT, &qcrt, r->why[T_GPU_DLSS]) ||
+        !hit_one(P_DLSS_CRT_CB, &ccb, r->why[T_GPU_DLSS]) ||
+        !hit_one(P_NGX_INIT, &nini, r->why[T_GPU_DLSS]) ||
+        !hit_one(P_NGX_EVAL_EXT, &neval, r->why[T_GPU_DLSS]))
+        return;
+    const uint32_t all[7] = {upd, ini, opt, qcrt, ccb, nini, neval};
+    for (uint32_t fn : all)
+        if (pdata_primary(im, fn) != fn)
+            AOB_FAIL(T_GPU_DLSS, "SKIPPED: DLSS target +0x%X is not a function entry", fn);
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)upd + 0x240u > textEnd || (uint64_t)ini + 0x40u > textEnd ||
+        (uint64_t)ccb + 0x20u > textEnd || (uint64_t)nini + 0x20u > textEnd ||
+        (uint64_t)neval + 0x20u > textEnd)
+        AOB_FAIL(T_GPU_DLSS, "SKIPPED: DLSS target extends past .text");
+    if (rel32_target(im, upd + 0x017u) != ini)
+        AOB_FAIL(T_GPU_DLSS, "SKIPPED: Dlss_update +0x17 does not call Dlss_init");
+    if (rel32_target(im, ini + 0x032u) != nini)
+        AOB_FAIL(T_GPU_DLSS, "SKIPPED: Dlss_init +0x32 does not call NGX_Init");
+    const uint32_t relFeat = rel32_target(im, upd + 0x238u);
+    if (!relFeat || pdata_primary(im, relFeat) != relFeat)
+        AOB_FAIL(T_GPU_DLSS, "SKIPPED: Dlss_update +0x238 ReleaseFeature target +0x%X invalid", relFeat);
+    static const uint8_t kProUpd[8]   = {0x40, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x38};
+    static const uint8_t kProNini[5]  = {0x48, 0x89, 0x5C, 0x24, 0x10};
+    static const uint8_t kProCcb[5]   = {0x48, 0x89, 0x5C, 0x24, 0x10};
+    static const uint8_t kProNeval[5] = {0x48, 0x89, 0x5C, 0x24, 0x08};
+    if (memcmp(im.base + upd, kProUpd, sizeof(kProUpd)) != 0 ||
+        memcmp(im.base + nini, kProNini, sizeof(kProNini)) != 0 ||
+        memcmp(im.base + ccb, kProCcb, sizeof(kProCcb)) != 0 ||
+        memcmp(im.base + neval, kProNeval, sizeof(kProNeval)) != 0)
+        AOB_FAIL(T_GPU_DLSS, "SKIPPED: DLSS hook prologues differ");
+    uint32_t rmPtr = 0, rmPtrHits = 0;
+    uint32_t rmMinHOff = 0, rmMinHHits = 0;
+    for (uint32_t a = upd; a + 8 <= upd + 0x240u; ++a) {
+        if (im.base[a] == 0x4C && im.base[a + 1] == 0x8B && im.base[a + 2] == 0x3D) {
+            const uint32_t tgt = rip_target(im, a, 3, 7);
+            if (tgt && data_ok(im, tgt, 8, true)) { rmPtr = tgt; ++rmPtrHits; }
+        }
+        if (im.base[a] == 0x66 && im.base[a + 1] == 0x41 && im.base[a + 2] == 0x89 && im.base[a + 3] == 0x97) {
+            uint32_t disp = 0;
+            memcpy(&disp, im.base + a + 4, 4);
+            if (disp >= 0x400u && disp < 0x2000u) { rmMinHOff = disp; ++rmMinHHits; }
+        }
+    }
+    if (rmPtrHits != 1 || rmMinHHits != 1)
+        AOB_FAIL(T_GPU_DLSS, "SKIPPED: Dlss_update RenderManager refs invalid (rmHits=%u minHHits=%u)", rmPtrHits, rmMinHHits);
+    r->dlssUpdate = upd;
+    r->dlssInit = ini;
+    r->dlssOptSet = opt;
+    r->dlssQueueCrt = qcrt;
+    r->dlssCrtCb = ccb;
+    r->dlssReleaseFeat = relFeat;
+    r->ngxInit = nini;
+    r->ngxEvalExt = neval;
+    r->dlssRmPtr = rmPtr;
+    r->dlssRmMinHOff = rmMinHOff;
+    r->rva[T_GPU_DLSS] = upd;
+    r->ok[T_GPU_DLSS] = true;
+    snprintf(r->why[T_GPU_DLSS], 160, "OK (Upd +0x%X, NgxInit +0x%X, EvalExt +0x%X, Rm +0x%X/+0x%X)",
+             upd, nini, neval, rmPtr, rmMinHOff);
+}
+
 #undef AOB_FAIL
 
 static inline bool resolve(const uint8_t* base, Result* r)
@@ -978,6 +1142,10 @@ static inline bool resolve(const uint8_t* base, Result* r)
     resolve_frustum(im, r);
     resolve_cullopt(im, r);
     resolve_skinning(im, r);
+    resolve_gpu_exec(im, r);
+    resolve_gpu_query(im, r);
+    resolve_gpu_batch(im, r);
+    resolve_gpu_dlss(im, r);
     return r->resolved() == T_COUNT;
 }
 

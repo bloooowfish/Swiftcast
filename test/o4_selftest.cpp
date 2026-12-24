@@ -581,8 +581,8 @@ int wmain(int argc, wchar_t** argv)
         report(ow && !strcmp(feat_state(F_RAYTRI), "ON"), "another mod rewriting the second raytri entry -> raytri OVERWRITTEN only; restored -> ON");
     }
     char st[8192]; status_json(st, sizeof(st));
-    report(strstr(st, "\"key\": \"cmd_sort\", \"state\": \"ON\"") && strstr(st, "\"key\": \"raytri_batch\", \"state\": \"ON\"") && strstr(st, "\"resolved\": 21") &&
-               feature_index("cmd_sort") == F_CMDSORT && feature_index("raytri_batch") == F_RAYTRI, "status json / swiftcast_set_feature keys (21 resolved, %zu bytes)", strlen(st));
+    report(strstr(st, "\"key\": \"cmd_sort\", \"state\": \"ON\"") && strstr(st, "\"key\": \"raytri_batch\", \"state\": \"ON\"") && strstr(st, "\"resolved\": 25") &&
+               feature_index("cmd_sort") == F_CMDSORT && feature_index("raytri_batch") == F_RAYTRI, "status json / swiftcast_set_feature keys (25 resolved, %zu bytes)", strlen(st));
     printf("  near stub page: %zu of %zu bytes used\n", g_stubUsed, kStubSize);
 #ifdef VERIFY_EQUIVALENCE
     report(fin_mismatches() == 0, "verify mismatches (negative tests excluded): %lld", fin_mismatches());

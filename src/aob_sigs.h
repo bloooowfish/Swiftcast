@@ -19,3 +19,5 @@
 #include "sigs/frustum.h"
 #include "sigs/cull_opt.h"
 #include "sigs/skinning.h"
+#include "sigs/gpu_opt.h"
+#include "sigs/dlss.h"

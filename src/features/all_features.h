@@ -19,3 +19,7 @@
 #include "frustum.h"
 #include "cull_opt.h"
 #include "skinning.h"
+#include "gpu_exec.h"
+#include "gpu_query.h"
+#include "gpu_batch.h"
+#include "gpu_dlss.h"
