@@ -80,10 +80,11 @@ static bool browse_custom_dlss(HWND owner)
         return false;
     }
     dlss_bridge::set_custom_dll(fileBuf);
+    dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
     const wchar_t* bn = wcsrchr(fileBuf, L'\\');
     bn = bn ? bn + 1 : fileBuf;
     wchar_t msg[160];
-    swprintf_s(msg, S().msgDlssCustomFmt, bn);
+    _snwprintf_s(msg, _countof(msg), _TRUNCATE, S().msgDlssCustomFmt, bn);
     auto_save(dlss_bridge::needs_dll_restart() ? S().msgDlssRestart : msg);
     return true;
 }
@@ -165,9 +166,10 @@ static bool toggle_group(HWND h, int g)
         ++changed;
     }
     wchar_t mbuf[160];
-    swprintf_s(mbuf, anyLive ? (target ? S().msgGrpOnFmt : S().msgGrpOffFmt)
-                             : (target ? S().msgGrpNextOnFmt : S().msgGrpNextOffFmt),
-               grp_name(g));
+    _snwprintf_s(mbuf, _countof(mbuf), _TRUNCATE,
+                 anyLive ? (target ? S().msgGrpOnFmt : S().msgGrpOffFmt)
+                         : (target ? S().msgGrpNextOnFmt : S().msgGrpNextOffFmt),
+                 grp_name(g));
     anim_start(h);
     logf("ui: group %d -> %s (%d features, live=%d)", g, target ? "ON" : "OFF", changed, anyLive ? 1 : 0);
     auto_save(mbuf);
@@ -184,7 +186,7 @@ static bool trigger_hotkey()
     if (!toggle_master("hotkey", &on)) return false;
     wchar_t body[128];
     const wchar_t* hkLbl = g_hk.label[0] ? g_hk.label : L"Ctrl+Shift+F12";
-    swprintf_s(body, on ? S().balloonHkOnFmt : S().balloonHkOffFmt, hkLbl);
+    _snwprintf_s(body, _countof(body), _TRUNCATE, on ? S().balloonHkOnFmt : S().balloonHkOffFmt, hkLbl);
     toast_show(L"Swiftcast", body, on ? TOAST_ON : TOAST_OFF, kToastHotkeyMs);   // suppressed in g_test
     return true;
 }
@@ -220,6 +222,7 @@ static void activate(HWND h, int id)
         if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load()) {
             const int nv = dlss_bridge::g_dlss.overrideOn.load() ? 0 : 1;
             dlss_bridge::g_dlss.overrideOn.store(nv);
+            dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
             anim_start(h);
             auto_save(dlss_bridge::needs_dll_restart() ? S().msgDlssRestart : S().msgDlssSaved);
         }
@@ -246,6 +249,7 @@ static void activate(HWND h, int id)
         if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
             dlss_bridge::g_dlss.overrideOn.load() && idx >= 0 && idx < 3) {
             dlss_bridge::g_dlss.dllSource.store(idx);
+            dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
             auto_save(dlss_bridge::needs_dll_restart() ? S().msgDlssRestart : S().msgDlssSaved);
         }
     } else if (kind == H_DLSS_BROWSE) {
@@ -278,6 +282,7 @@ static void activate(HWND h, int id)
         if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load() &&
             dlss_bridge::g_dlss.overrideOn.load() && idx >= 0 && idx < 7) {
             dlss_bridge::g_dlss.preset.store(dlss_bridge::kPresetVals[idx]);
+            dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
             auto_save(S().msgDlssSaved);
         }
     } else if (kind == H_DLSS_RCAS) {
@@ -339,6 +344,7 @@ static void activate(HWND h, int id)
             dlss_bridge::g_dlss.rcasOn.store(0);
             dlss_bridge::g_dlss.rcasSharpPct.store(20);
             dlss_bridge::g_dlss.rcasMotionPct.store(0);
+            dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
             layout();
             anim_start(h);
             logf("ui: reset to defaults");
@@ -483,10 +489,10 @@ static LRESULT CALLBACK toast_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static void format_startup_toast(wchar_t* title, size_t tn, wchar_t* body, size_t bn, ToastTone* tone, ULONGLONG* holdMs)
 {
-    swprintf_s(title, tn, L"Swiftcast v%hs", SWIFTCAST_VERSION);
+    _snwprintf_s(title, tn, _TRUNCATE, L"Swiftcast v%hs", SWIFTCAST_VERSION);
     if (g_cfg.firstRun) {
-        if (g_hk.valid && g_hk.label[0]) swprintf_s(body, bn, S().balloonFirstRunHkFmt, g_hk.label);
-        else wcscpy_s(body, bn, S().balloonFirstRunNoHk);
+        if (g_hk.valid && g_hk.label[0]) _snwprintf_s(body, bn, _TRUNCATE, S().balloonFirstRunHkFmt, g_hk.label);
+        else wcsncpy_s(body, bn, S().balloonFirstRunNoHk, _TRUNCATE);
         *tone = TOAST_INFO;
         *holdMs = kToastFirstRunMs;
         return;
@@ -494,15 +500,15 @@ static void format_startup_toast(wchar_t* title, size_t tn, wchar_t* body, size_
     const MasterState ms = master_state();
     const int issues = ms.bad + ms.warn;
     if (issues > 0) {
-        swprintf_s(body, bn, S().balloonStartupAttentionFmt, ms.instOn, ms.total, issues);
+        _snwprintf_s(body, bn, _TRUNCATE, S().balloonStartupAttentionFmt, ms.instOn, ms.total, issues);
         *tone = TOAST_WARN;
         *holdMs = kToastFirstRunMs;
     } else if (ms.instOn > 0) {
-        swprintf_s(body, bn, S().balloonStartupActiveFmt, ms.instOn, ms.instTotal);
+        _snwprintf_s(body, bn, _TRUNCATE, S().balloonStartupActiveFmt, ms.instOn, ms.instTotal);
         *tone = TOAST_ON;
         *holdMs = kToastStartupMs;
     } else {
-        wcscpy_s(body, bn, S().balloonStartupOff);
+        wcsncpy_s(body, bn, S().balloonStartupOff, _TRUNCATE);
         *tone = TOAST_OFF;
         *holdMs = kToastStartupMs;
     }
@@ -684,6 +690,7 @@ static void open_window()
     if (!g_d2dOk) { logf("ui: Direct2D / DirectWrite not available - status window not opened"); return; }
     theme_load();
     if (!g_test) {
+        dlss_bridge::ensure_ota_scanned();
         load_lang();
         load_hotkey();
         load_want_from_ini();
@@ -889,6 +896,7 @@ static DWORD WINAPI thread_main(void*)
         p_DwmSetWindowAttribute = dwm ? (PFN_DwmSetWindowAttribute)GetProcAddress(dwm, "DwmSetWindowAttribute") : nullptr;
     }
     if (!g_test) {
+        dlss_bridge::ensure_ota_scanned();
         load_lang();
         load_hotkey();
         load_want_from_ini();

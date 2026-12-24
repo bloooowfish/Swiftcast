@@ -175,38 +175,198 @@ static bool is_valid_x64_pe_file(const wchar_t* path, uint64_t* outFileSize = nu
     return true;
 }
 
-static bool read_pe_version(const wchar_t* path, uint16_t ver[4])
+static inline char ascii_lower(char c)
 {
-    ver[0] = ver[1] = ver[2] = ver[3] = 0;
-    if (!is_valid_x64_pe_file(path)) return false;
-    HMODULE hm = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    if (!hm) hm = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE);
-    if (!hm) return false;
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static inline wchar_t wch_lower(wchar_t c)
+{
+    return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + (L'a' - L'A')) : c;
+}
+
+static bool contains_ascii_ci(const char* hay, size_t hayLen, const char* needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = 0;
+    while (needle[nlen]) ++nlen;
+    if (hayLen < nlen) return false;
+    for (size_t i = 0; i + nlen <= hayLen; ++i) {
+        size_t j = 0;
+        while (j < nlen && ascii_lower(hay[i + j]) == ascii_lower(needle[j])) ++j;
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+static bool contains_utf16_ci(const wchar_t* hay, size_t hayLen, const wchar_t* needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = 0;
+    while (needle[nlen]) ++nlen;
+    if (hayLen < nlen) return false;
+    for (size_t i = 0; i + nlen <= hayLen; ++i) {
+        size_t j = 0;
+        while (j < nlen && wch_lower(hay[i + j]) == wch_lower(needle[j])) ++j;
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+static bool pe_read_at(HANDLE h, uint64_t offset, uint64_t fileSize, void* out, DWORD len)
+{
+    if (!out || offset > fileSize || len > fileSize - offset) return false;
+    LARGE_INTEGER pos = {};
+    pos.QuadPart = (LONGLONG)offset;
+    if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN)) return false;
+    DWORD rd = 0;
+    return ReadFile(h, out, len, &rd, nullptr) && rd == len;
+}
+
+static bool pe_rva_to_off(const IMAGE_SECTION_HEADER* secs, uint16_t nsec, uint32_t rva, uint32_t* outOff)
+{
+    if (!outOff) return false;
+    for (uint16_t i = 0; i < nsec; ++i) {
+        const uint32_t va = secs[i].VirtualAddress;
+        const uint32_t span = secs[i].Misc.VirtualSize > secs[i].SizeOfRawData
+                            ? secs[i].Misc.VirtualSize : secs[i].SizeOfRawData;
+        if (rva >= va && rva - va < span) {
+            const uint32_t delta = rva - va;
+            if (delta >= secs[i].SizeOfRawData) return false;
+            *outOff = secs[i].PointerToRawData + delta;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Pure CreateFileW + ReadFile RT_VERSION blob reader (zero LoadLibrary calls; safe under DllMain loader lock).
+static bool pe_read_rt_version_blob(const wchar_t* path, uint8_t* outBuf, DWORD cap, DWORD* outLen)
+{
+    if (outLen) *outLen = 0;
+    if (!path || !path[0] || !outBuf || cap == 0) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
     bool ok = false;
-    HRSRC hr = FindResourceW(hm, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16)); // RT_VERSION
-    if (hr) {
-        const DWORD sz = SizeofResource(hm, hr);
-        HGLOBAL hg = LoadResource(hm, hr);
-        const uint8_t* p = hg ? (const uint8_t*)LockResource(hg) : nullptr;
-        if (p && sz >= sizeof(VS_FIXEDFILEINFO)) {
-            for (DWORD i = 0; i + sizeof(VS_FIXEDFILEINFO) <= sz; i += 2) {
-                uint32_t sig = 0;
-                memcpy(&sig, p + i, 4);
-                if (sig == 0xFEEF04BDu) {
-                    VS_FIXEDFILEINFO ffi;
-                    memcpy(&ffi, p + i, sizeof(ffi));
-                    ver[0] = (uint16_t)(ffi.dwFileVersionMS >> 16);
-                    ver[1] = (uint16_t)(ffi.dwFileVersionMS & 0xFFFFu);
-                    ver[2] = (uint16_t)(ffi.dwFileVersionLS >> 16);
-                    ver[3] = (uint16_t)(ffi.dwFileVersionLS & 0xFFFFu);
-                    ok = true;
-                    break;
+    LARGE_INTEGER fszLi = {};
+    if (GetFileSizeEx(h, &fszLi) && fszLi.QuadPart >= 0x100) {
+        const uint64_t fsz = (uint64_t)fszLi.QuadPart;
+        IMAGE_DOS_HEADER dos = {};
+        IMAGE_NT_HEADERS64 nt = {};
+        if (pe_read_at(h, 0, fsz, &dos, sizeof(dos)) &&
+            dos.e_magic == IMAGE_DOS_SIGNATURE &&
+            dos.e_lfanew >= (LONG)sizeof(IMAGE_DOS_HEADER) &&
+            pe_read_at(h, (uint64_t)dos.e_lfanew, fsz, &nt, sizeof(nt)) &&
+            nt.Signature == IMAGE_NT_SIGNATURE &&
+            nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+            nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+            nt.OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_RESOURCE) {
+            const uint32_t rsrcRva = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress;
+            const uint32_t rsrcSize = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE].Size;
+            const uint16_t nsec = nt.FileHeader.NumberOfSections <= 64 ? nt.FileHeader.NumberOfSections : 64;
+            uint32_t rsrcBase = 0;
+            IMAGE_SECTION_HEADER secs[64] = {};
+            const uint64_t secOff = (uint64_t)dos.e_lfanew + 4u + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader;
+            if (rsrcRva != 0 && rsrcSize >= sizeof(IMAGE_RESOURCE_DIRECTORY) && nsec > 0 &&
+                pe_read_at(h, secOff, fsz, secs, (DWORD)(nsec * sizeof(IMAGE_SECTION_HEADER))) &&
+                pe_rva_to_off(secs, nsec, rsrcRva, &rsrcBase)) {
+                auto read_dir = [&](uint32_t relOff, IMAGE_RESOURCE_DIRECTORY* d) -> bool {
+                    return relOff <= rsrcSize && rsrcSize - relOff >= sizeof(IMAGE_RESOURCE_DIRECTORY) &&
+                           pe_read_at(h, (uint64_t)rsrcBase + relOff, fsz, d, sizeof(*d));
+                };
+                auto read_ent = [&](uint32_t dirRel, uint32_t idx, IMAGE_RESOURCE_DIRECTORY_ENTRY* e) -> bool {
+                    const uint64_t rel = (uint64_t)dirRel + sizeof(IMAGE_RESOURCE_DIRECTORY) + (uint64_t)idx * sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY);
+                    return rel <= rsrcSize && rsrcSize - rel >= sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY) &&
+                           pe_read_at(h, (uint64_t)rsrcBase + rel, fsz, e, sizeof(*e));
+                };
+                IMAGE_RESOURCE_DIRECTORY d0 = {};
+                if (read_dir(0, &d0)) {
+                    uint32_t n0 = (uint32_t)d0.NumberOfNamedEntries + (uint32_t)d0.NumberOfIdEntries;
+                    if (n0 > 256u) n0 = 256u;
+                    uint32_t off1 = 0;
+                    bool have1 = false;
+                    for (uint32_t i = 0; i < n0; ++i) {
+                        IMAGE_RESOURCE_DIRECTORY_ENTRY e = {};
+                        if (!read_ent(0, i, &e)) break;
+                        if ((e.Name & 0x80000000u) == 0 && e.Id == 16u && (e.OffsetToData & 0x80000000u) != 0) {
+                            off1 = e.OffsetToData & 0x7FFFFFFFu;
+                            have1 = true;
+                            break;
+                        }
+                    }
+                    IMAGE_RESOURCE_DIRECTORY d1 = {};
+                    if (have1 && read_dir(off1, &d1)) {
+                        uint32_t n1 = (uint32_t)d1.NumberOfNamedEntries + (uint32_t)d1.NumberOfIdEntries;
+                        if (n1 > 256u) n1 = 256u;
+                        uint32_t off2 = 0;
+                        bool have2 = false;
+                        for (uint32_t i = 0; i < n1; ++i) {
+                            IMAGE_RESOURCE_DIRECTORY_ENTRY e = {};
+                            if (!read_ent(off1, i, &e)) break;
+                            if ((e.OffsetToData & 0x80000000u) != 0) {
+                                if (!have2) { off2 = e.OffsetToData & 0x7FFFFFFFu; have2 = true; }
+                                if ((e.Name & 0x80000000u) == 0 && e.Id == 1u) {
+                                    off2 = e.OffsetToData & 0x7FFFFFFFu;
+                                    break;
+                                }
+                            }
+                        }
+                        IMAGE_RESOURCE_DIRECTORY d2 = {};
+                        if (have2 && read_dir(off2, &d2)) {
+                            uint32_t n2 = (uint32_t)d2.NumberOfNamedEntries + (uint32_t)d2.NumberOfIdEntries;
+                            if (n2 > 256u) n2 = 256u;
+                            for (uint32_t i = 0; i < n2; ++i) {
+                                IMAGE_RESOURCE_DIRECTORY_ENTRY e = {};
+                                if (!read_ent(off2, i, &e)) break;
+                                if ((e.OffsetToData & 0x80000000u) == 0) {
+                                    const uint32_t deRel = e.OffsetToData;
+                                    IMAGE_RESOURCE_DATA_ENTRY de = {};
+                                    uint32_t blobOff = 0;
+                                    if (deRel <= rsrcSize && rsrcSize - deRel >= sizeof(de) &&
+                                        pe_read_at(h, (uint64_t)rsrcBase + deRel, fsz, &de, sizeof(de)) &&
+                                        de.Size > 0 && de.OffsetToData != 0 &&
+                                        pe_rva_to_off(secs, nsec, de.OffsetToData, &blobOff)) {
+                                        const DWORD toRead = de.Size < cap ? de.Size : cap;
+                                        if (pe_read_at(h, blobOff, fsz, outBuf, toRead)) {
+                                            if (outLen) *outLen = toRead;
+                                            ok = true;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    FreeLibrary(hm);
+    CloseHandle(h);
     return ok;
+}
+
+static bool read_pe_version(const wchar_t* path, uint16_t ver[4])
+{
+    ver[0] = ver[1] = ver[2] = ver[3] = 0;
+    uint8_t blob[8192];
+    DWORD sz = 0;
+    if (!pe_read_rt_version_blob(path, blob, sizeof(blob), &sz) || sz < sizeof(VS_FIXEDFILEINFO))
+        return false;
+    for (DWORD i = 0; i + sizeof(VS_FIXEDFILEINFO) <= sz; i += 2) {
+        uint32_t sig = 0;
+        memcpy(&sig, blob + i, 4);
+        if (sig == 0xFEEF04BDu) {
+            VS_FIXEDFILEINFO ffi;
+            memcpy(&ffi, blob + i, sizeof(ffi));
+            ver[0] = (uint16_t)(ffi.dwFileVersionMS >> 16);
+            ver[1] = (uint16_t)(ffi.dwFileVersionMS & 0xFFFFu);
+            ver[2] = (uint16_t)(ffi.dwFileVersionLS >> 16);
+            ver[3] = (uint16_t)(ffi.dwFileVersionLS & 0xFFFFu);
+            return true;
+        }
+    }
+    return false;
 }
 
 static int cmp_ver(const uint16_t a[4], const uint16_t b[4])
@@ -331,8 +491,10 @@ static bool stage_dll(const wchar_t* srcPath, const wchar_t* cacheDir, wchar_t* 
     }
     if (needCopy) {
         if (!CopyFileW(srcPath, dstPath, FALSE)) {
-            // If locked by another running instance with the exact same DLL size/version, reuse it
-            if (!is_valid_x64_pe_file(dstPath, &dstSize) || dstSize != srcSize)
+            // If locked by another running instance with the exact same DLL size and version, reuse it
+            uint16_t lockedVer[4] = {};
+            if (!is_valid_x64_pe_file(dstPath, &dstSize) || dstSize != srcSize ||
+                !read_pe_version(dstPath, lockedVer) || cmp_ver(lockedVer, srcVer) != 0)
                 return false;
         } else {
             clear_readonly_attr(dstPath);
@@ -343,71 +505,6 @@ static bool stage_dll(const wchar_t* srcPath, const wchar_t* cacheDir, wchar_t* 
 }
 
 // ---------------------------------------------------------------- OptiScaler conflict detection (PE-verified)
-static inline char ascii_lower(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
-}
-
-static inline wchar_t wch_lower(wchar_t c)
-{
-    return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + (L'a' - L'A')) : c;
-}
-
-static bool contains_ascii_ci(const char* hay, size_t hayLen, const char* needle)
-{
-    if (!hay || !needle || !needle[0]) return false;
-    size_t nlen = 0;
-    while (needle[nlen]) ++nlen;
-    if (hayLen < nlen) return false;
-    for (size_t i = 0; i + nlen <= hayLen; ++i) {
-        size_t j = 0;
-        while (j < nlen && ascii_lower(hay[i + j]) == ascii_lower(needle[j])) ++j;
-        if (j == nlen) return true;
-    }
-    return false;
-}
-
-static bool contains_utf16_ci(const wchar_t* hay, size_t hayLen, const wchar_t* needle)
-{
-    if (!hay || !needle || !needle[0]) return false;
-    size_t nlen = 0;
-    while (needle[nlen]) ++nlen;
-    if (hayLen < nlen) return false;
-    for (size_t i = 0; i + nlen <= hayLen; ++i) {
-        size_t j = 0;
-        while (j < nlen && wch_lower(hay[i + j]) == wch_lower(needle[j])) ++j;
-        if (j == nlen) return true;
-    }
-    return false;
-}
-
-static bool pe_read_at(HANDLE h, uint64_t offset, uint64_t fileSize, void* out, DWORD len)
-{
-    if (!out || offset > fileSize || len > fileSize - offset) return false;
-    LARGE_INTEGER pos = {};
-    pos.QuadPart = (LONGLONG)offset;
-    if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN)) return false;
-    DWORD rd = 0;
-    return ReadFile(h, out, len, &rd, nullptr) && rd == len;
-}
-
-static bool pe_rva_to_off(const IMAGE_SECTION_HEADER* secs, uint16_t nsec, uint32_t rva, uint32_t* outOff)
-{
-    if (!outOff) return false;
-    for (uint16_t i = 0; i < nsec; ++i) {
-        const uint32_t va = secs[i].VirtualAddress;
-        const uint32_t span = secs[i].Misc.VirtualSize > secs[i].SizeOfRawData
-                            ? secs[i].Misc.VirtualSize : secs[i].SizeOfRawData;
-        if (rva >= va && rva - va < span) {
-            const uint32_t delta = rva - va;
-            if (delta >= secs[i].SizeOfRawData) return false;
-            *outOff = secs[i].PointerToRawData + delta;
-            return true;
-        }
-    }
-    return false;
-}
-
 static bool pe_export_name_is_optiscaler(const wchar_t* path)
 {
     if (!path || !path[0]) return false;
@@ -460,22 +557,11 @@ static bool pe_export_name_is_optiscaler(const wchar_t* path)
 
 static bool pe_version_res_is_optiscaler(const wchar_t* path)
 {
-    if (!is_valid_x64_pe_file(path)) return false;
-    HMODULE hm = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    if (!hm) hm = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE);
-    if (!hm) return false;
-    bool hit = false;
-    HRSRC hr = FindResourceW(hm, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16)); // RT_VERSION
-    if (hr) {
-        DWORD sz = SizeofResource(hm, hr);
-        if (sz > 65536u) sz = 65536u;
-        HGLOBAL hg = LoadResource(hm, hr);
-        const uint8_t* p = hg ? (const uint8_t*)LockResource(hg) : nullptr;
-        if (p && sz >= 20u)
-            hit = contains_utf16_ci((const wchar_t*)p, (size_t)(sz / 2u), L"optiscaler");
-    }
-    FreeLibrary(hm);
-    return hit;
+    uint8_t blob[8192];
+    DWORD sz = 0;
+    if (!pe_read_rt_version_blob(path, blob, sizeof(blob), &sz) || sz < 20u)
+        return false;
+    return contains_utf16_ci((const wchar_t*)blob, (size_t)(sz / 2u), L"optiscaler");
 }
 
 static bool pe_is_optiscaler_file(const wchar_t* path)
@@ -485,7 +571,8 @@ static bool pe_is_optiscaler_file(const wchar_t* path)
 
 static const wchar_t* const kOptiProxyNames[] = {
     L"winmm.dll", L"dxgi.dll", L"dbghelp.dll", L"nvngx.dll",
-    L"d3d12.dll", L"OptiScaler.dll", L"OptiScaler.asi"
+    L"d3d12.dll", L"winhttp.dll", L"wininet.dll", L"version.dll",
+    L"OptiScaler.dll", L"OptiScaler.asi"
 };
 
 static bool is_system_dll_module(HMODULE hm)
@@ -505,10 +592,17 @@ static bool detect_optiscaler_in_dir(const wchar_t* gameDir, wchar_t* reason, si
 {
     if (reason && cap > 0) reason[0] = 0;
     if (!gameDir || !gameDir[0]) return false;
+    wchar_t selfPath[MAX_PATH] = {};
+    if (g_self) {
+        const DWORD sl = GetModuleFileNameW(g_self, selfPath, MAX_PATH);
+        if (sl == 0 || sl >= MAX_PATH) selfPath[0] = 0;
+    }
     for (const wchar_t* prx : kOptiProxyNames) {
         wchar_t p[MAX_PATH];
         if (_snwprintf_s(p, _countof(p), _TRUNCATE, L"%s\\%s", gameDir, prx) > 0 &&
-            path_is_file(p) && pe_is_optiscaler_file(p)) {
+            path_is_file(p) &&
+            !(selfPath[0] && _wcsicmp(p, selfPath) == 0) &&
+            pe_is_optiscaler_file(p)) {
             if (reason && cap > 0) _snwprintf_s(reason, cap, _TRUNCATE, L"%s (OptiScaler)", prx);
             return true;
         }
@@ -521,7 +615,7 @@ static bool detect_optiscaler(wchar_t* reason, size_t cap)
     if (reason && cap > 0) reason[0] = 0;
     for (const wchar_t* prx : kOptiProxyNames) {
         HMODULE hm = GetModuleHandleW(prx);
-        if (hm && !is_system_dll_module(hm)) {
+        if (hm && hm != (HMODULE)g_self && !is_system_dll_module(hm)) {
             wchar_t modPath[MAX_PATH] = {};
             const DWORD ml = GetModuleFileNameW(hm, modPath, MAX_PATH);
             if (ml > 0 && ml < MAX_PATH && pe_is_optiscaler_file(modPath)) {
@@ -600,10 +694,13 @@ struct Runtime {
     std::atomic<int>      requestedPreset{0};
     std::atomic<int>      activePq{5};
     std::atomic<bool>     presetClamped{false};
+    std::atomic<bool>     fallbackAutoPreset{false};
     std::atomic<int>      loadedSourceKind{0}; // 0=pending, 1=OTA, 2=Stock, 3=Custom
     uint16_t              loadedVer[4] = {};
     uint16_t              otaVer[4] = {};
     bool                  otaFound = false;
+    std::atomic<bool>     otaScanned{false};
+    SRWLOCK               otaScanLock = SRWLOCK_INIT;
     wchar_t               loadedDllPath[MAX_PATH] = {};
     wchar_t               conflictReason[96] = {};
     SRWLOCK               statusLock = SRWLOCK_INIT;
@@ -659,6 +756,7 @@ static void load_from_cfg()
     g_dlss.rcasOn.store(g_cfg.dlssRcas ? 1 : 0, std::memory_order_relaxed);
     g_dlss.rcasSharpPct.store(g_cfg.dlssRcasSharpness, std::memory_order_relaxed);
     g_dlss.rcasMotionPct.store(g_cfg.dlssRcasMotion, std::memory_order_relaxed);
+    g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
 
     AcquireSRWLockExclusive(&g_dlss.pathLock);
     wcsncpy_s(g_dlss.customDllPath, _countof(g_dlss.customDllPath), g_cfg.dlssCustomDll, _TRUNCATE);
@@ -858,9 +956,29 @@ static bool resolve_loaded_dlss_module(const wchar_t* stagedDir, int attemptedKi
     return false;
 }
 
+static void ensure_ota_scanned()
+{
+    if (g_dlss.otaScanned.load(std::memory_order_acquire)) return;
+    AcquireSRWLockExclusive(&g_dlss.otaScanLock);
+    if (!g_dlss.otaScanned.load(std::memory_order_relaxed)) {
+        wchar_t otaPath[MAX_PATH] = {};
+        uint16_t otaVer[4] = {};
+        if (find_best_ota(otaPath, _countof(otaPath), otaVer)) {
+            AcquireSRWLockExclusive(&g_dlss.statusLock);
+            memcpy(g_dlss.otaVer, otaVer, sizeof(otaVer));
+            g_dlss.otaFound = true;
+            ReleaseSRWLockExclusive(&g_dlss.statusLock);
+            logf("dlss: detected Driver OTA %u.%u.%u.%u", otaVer[0], otaVer[1], otaVer[2], otaVer[3]);
+        }
+        g_dlss.otaScanned.store(true, std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&g_dlss.otaScanLock);
+}
+
 static uint32_t hk_NgxInit(uint64_t appId, const wchar_t* dataPath, ID3D11Device* dev,
                            const NgxFeatureCommonInfo* inInfo, int sdkVer)
 {
+    ensure_ota_scanned();
     const int ov = g_dlss.overrideOn.load(std::memory_order_relaxed);
     const int src = g_dlss.dllSource.load(std::memory_order_relaxed);
     const NgxFeatureCommonInfo* useInfo = inInfo;
@@ -962,10 +1080,12 @@ static uint8_t hk_DlssUpdate(DlssObj* self, const uint32_t* outDims, uint8_t arg
     const int mode = g_dlss.mode.load(std::memory_order_relaxed);
     const int customScale = g_dlss.customScale.load(std::memory_order_relaxed);
     const int wantPreset = g_dlss.preset.load(std::memory_order_relaxed);
+    const int effPreset = g_dlss.fallbackAutoPreset.load(std::memory_order_acquire) ? 0 : wantPreset;
     const bool drsLock = g_dlss.drsLock.load(std::memory_order_relaxed) != 0;
     bool clamped = false;
     DlssCfgBlock want = {};
-    compute_override_cfg(self, outDims, self->desired, mode, customScale, wantPreset, drsLock, ver, &want, &clamped);
+    compute_override_cfg(self, outDims, self->desired, mode, customScale, effPreset, drsLock, ver, &want, &clamped);
+    if (effPreset != wantPreset) clamped = true;
     self->desired = want;
 
     bool recreated = false;
@@ -993,18 +1113,27 @@ static uint8_t hk_DlssUpdate(DlssObj* self, const uint32_t* outDims, uint8_t arg
 
 static uint8_t hk_DlssCrtCb(void* arg)
 {
+    // Snapshot arg fields BEFORE calling o_DlssCrtCb: the stock callback frees arg (0x28 B) on both success & failure.
+    uint32_t v[5] = {};
+    DlssObj* obj = nullptr;
+    const bool hasArg = (arg != nullptr);
+    if (hasArg) {
+        memcpy(v, arg, sizeof(v));
+        obj = *(DlssObj* const*)((const uint8_t*)arg + 0x20);
+    }
     const uint8_t ok = o_DlssCrtCb(arg);
-    if (arg) {
-        const uint32_t rw = *(const uint32_t*)((const uint8_t*)arg + 0x00);
-        const uint32_t rh = *(const uint32_t*)((const uint8_t*)arg + 0x04);
-        const uint32_t ow = *(const uint32_t*)((const uint8_t*)arg + 0x08);
-        const uint32_t oh = *(const uint32_t*)((const uint8_t*)arg + 0x0C);
-        const uint32_t pq = *(const uint32_t*)((const uint8_t*)arg + 0x10);
-        const DlssObj* obj = *(const DlssObj* const*)((const uint8_t*)arg + 0x20);
+    if (hasArg) {
         const bool created = obj && ((obj->flags & 0x02u) != 0);
+        const int actPreset = obj ? (int)obj->active.preset : 0;
         g_dlss.featureCreated.store(created, std::memory_order_relaxed);
         logf("dlss: CreateFeature %ux%u -> %ux%u pq=%u preset=%s ok=%d",
-             rw, rh, ow, oh, pq, obj ? preset_label_a((int)obj->active.preset) : "?", created ? 1 : 0);
+             v[0], v[1], v[2], v[3], v[4], obj ? preset_label_a(actPreset) : "?", created ? 1 : 0);
+        if (!created && obj && g_dlss.overrideOn.load(std::memory_order_relaxed) != 0 &&
+            actPreset != 0 && !g_dlss.fallbackAutoPreset.exchange(true, std::memory_order_acq_rel)) {
+            obj->active.outW = 0xFFFFFFFFu;
+            logf("dlss: CreateFeature failed with preset=%s; falling back to Auto preset",
+                 preset_label_a(actPreset));
+        }
     }
     return ok;
 }
@@ -1057,16 +1186,7 @@ static void gpu_dlss_bind(const aob::Result& r)
 static void gpu_dlss_install(uint8_t* base)
 {
     dlss_bridge::load_from_cfg();
-    // Pre-scan Driver OTA version once so UI displays it even before entering gameplay
-    wchar_t otaPath[MAX_PATH] = {};
-    uint16_t otaVer[4] = {};
-    if (dlss_bridge::find_best_ota(otaPath, _countof(otaPath), otaVer)) {
-        AcquireSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
-        memcpy(dlss_bridge::g_dlss.otaVer, otaVer, sizeof(otaVer));
-        dlss_bridge::g_dlss.otaFound = true;
-        ReleaseSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
-        logf("dlss: detected Driver OTA %u.%u.%u.%u", otaVer[0], otaVer[1], otaVer[2], otaVer[3]);
-    }
+    // Driver OTA scan is deferred to ui::thread_main / hk_NgxInit (never LoadLibrary/disk-enum under DllMain loader lock).
     wchar_t reason[96] = {};
     if (dlss_bridge::detect_optiscaler(reason, _countof(reason))) {
         AcquireSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
@@ -1082,18 +1202,61 @@ static void gpu_dlss_install(uint8_t* base)
         logf("dlss: AOB target unresolved - hooks skipped");
         return;
     }
+    HookDef* const hooks[4] = {
+        &dlss_bridge::kHookDlssUpdate,
+        &dlss_bridge::kHookDlssCrtCb,
+        &dlss_bridge::kHookNgxInit,
+        &dlss_bridge::kHookNgxEvalExt,
+    };
+    void* const detours[4] = {
+        (void*)&dlss_bridge::hk_DlssUpdate,
+        (void*)&dlss_bridge::hk_DlssCrtCb,
+        (void*)&dlss_bridge::hk_NgxInit,
+        (void*)&dlss_bridge::hk_NgxEvalExt,
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (!prologue_ok(base, *hooks[i])) {
+            logf("dlss: hook %s prologue check failed - bridge aborted", hooks[i]->name);
+            return;
+        }
+    }
+    uint8_t origBytes[4][16] = {};
+    for (int i = 0; i < 4; ++i) memcpy(origBytes[i], base + hooks[i]->rva, hooks[i]->steal);
+
     dlss_bridge::g_rmPtrGlobal = g_res.dlssRmPtr ? (uint8_t**)(base + g_res.dlssRmPtr) : nullptr;
     dlss_bridge::g_rmMinHOff = g_res.dlssRmMinHOff;
     dlss_bridge::o_DlssOptSet = (dlss_bridge::PFN_DlssOptSet)(base + g_res.dlssOptSet);
     dlss_bridge::o_DlssReleaseFeat = (dlss_bridge::PFN_DlssReleaseFeat)(base + g_res.dlssReleaseFeat);
-    dlss_bridge::o_DlssUpdate = (dlss_bridge::PFN_DlssUpdate)install_hook(base, dlss_bridge::kHookDlssUpdate, (void*)&dlss_bridge::hk_DlssUpdate);
-    dlss_bridge::o_DlssCrtCb  = (dlss_bridge::PFN_DlssCrtCb)install_hook(base, dlss_bridge::kHookDlssCrtCb, (void*)&dlss_bridge::hk_DlssCrtCb);
-    dlss_bridge::o_NgxInit    = (dlss_bridge::PFN_NgxInit)install_hook(base, dlss_bridge::kHookNgxInit, (void*)&dlss_bridge::hk_NgxInit);
-    dlss_bridge::o_NgxEvalExt = (dlss_bridge::PFN_NgxEvalExt)install_hook(base, dlss_bridge::kHookNgxEvalExt, (void*)&dlss_bridge::hk_NgxEvalExt);
-    const bool ok = dlss_bridge::o_DlssUpdate && dlss_bridge::o_DlssCrtCb && dlss_bridge::o_NgxInit && dlss_bridge::o_NgxEvalExt;
-    dlss_bridge::g_dlss.installed.store(ok, std::memory_order_release);
-    logf("dlss: bridge %s (override=%d src=%s mode=%d scale=%d%% preset=%s drsLock=%d rcas=%d sharp=%d motion=%d)",
-         ok ? "installed" : "partial/failed",
+
+    void* tramps[4] = {};
+    int installedCount = 0;
+    bool allOk = true;
+    for (int i = 0; i < 4; ++i) {
+        tramps[i] = install_hook(base, *hooks[i], detours[i]);
+        if (!tramps[i]) { allOk = false; break; }
+        ++installedCount;
+    }
+    if (!allOk) {
+        for (int j = installedCount - 1; j >= 0; --j)
+            patch_code(base + hooks[j]->rva, origBytes[j], hooks[j]->steal);
+        dlss_bridge::o_DlssUpdate = nullptr;
+        dlss_bridge::o_DlssCrtCb = nullptr;
+        dlss_bridge::o_NgxInit = nullptr;
+        dlss_bridge::o_NgxEvalExt = nullptr;
+        dlss_bridge::o_DlssOptSet = nullptr;
+        dlss_bridge::o_DlssReleaseFeat = nullptr;
+        dlss_bridge::g_rmPtrGlobal = nullptr;
+        dlss_bridge::g_rmMinHOff = 0;
+        dlss_bridge::g_dlss.installed.store(false, std::memory_order_release);
+        logf("dlss: bridge install rolled back (%d/4 patched before failure)", installedCount);
+        return;
+    }
+    dlss_bridge::o_DlssUpdate = (dlss_bridge::PFN_DlssUpdate)tramps[0];
+    dlss_bridge::o_DlssCrtCb  = (dlss_bridge::PFN_DlssCrtCb)tramps[1];
+    dlss_bridge::o_NgxInit    = (dlss_bridge::PFN_NgxInit)tramps[2];
+    dlss_bridge::o_NgxEvalExt = (dlss_bridge::PFN_NgxEvalExt)tramps[3];
+    dlss_bridge::g_dlss.installed.store(true, std::memory_order_release);
+    logf("dlss: bridge installed (override=%d src=%s mode=%d scale=%d%% preset=%s drsLock=%d rcas=%d sharp=%d motion=%d)",
          g_cfg.dlssOverride, dlss_bridge::src_name_a(g_cfg.dlssDllSource),
          g_cfg.dlssMode, g_cfg.dlssCustomScale, dlss_bridge::preset_label_a(g_cfg.dlssPreset),
          g_cfg.dlssDrsLock, g_cfg.dlssRcas, g_cfg.dlssRcasSharpness, g_cfg.dlssRcasMotion);

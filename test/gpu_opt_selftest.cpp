@@ -75,6 +75,12 @@ struct FakeCmdDraw {
     uint64_t vs = 1;
     uint64_t ps = 1;
     uint64_t pad3[2] = {};
+    uint32_t testSubViewId = 0;
+};
+
+struct FakeCmdViewports {
+    uint32_t op = 2;
+    uint32_t payload[31] = {};
 };
 
 struct FakeCmdCopy {
@@ -191,6 +197,12 @@ static int64_t __fastcall fake_orig_exec_cmd(void* immCtxPtr, uint32_t viewId, i
                     auto* dsv = *(ID3D11DepthStencilView* const*)(*(const uint64_t*)(t + 128));
                     if (dsv) ctx->ClearDepthStencilView(dsv, (flags >> 1) & 3u, *(const float*)(cmd + 24), *(const uint8_t*)(cmd + 28));
                 }
+            }
+        } else if (op == 6) {
+            const uint32_t sv = *(const uint32_t*)(cmd + 96);
+            if (sv && g_subViewRenderFn) {
+                g_subViewLog.push_back((int)sv);
+                g_subViewRenderFn(sv, ctx);
             }
         } else if (op == 0xB) {
             g_origExecCopyCount++;
@@ -482,6 +494,22 @@ static void test_gpu_batch(uint8_t* base)
           bo0, bv0, bm0, g_vGpuBatch.mismatches.load());
     g_vGpuBatch.mismatches.store(0);
     g_verifyFail.store(false);
+
+    // M-4 regression: colliding SRV in cache slot 2 with bitmask bit 2 == 0 MUST trigger VERIFY MISMATCH
+    {
+        const long long mm0 = g_vGpuBatch.mismatches.load();
+        *(uint64_t*)(g_fakeImm + 1008 + 2 * 24) = (uint64_t)&fTex;
+        *(uint32_t*)(g_fakeImm + 1768) = 0u; // bit 2 deliberately cleared
+        FakeTex fOther; fOther.init(16, 16, 28, 0, tex, rtv);
+        FakeCmdRt rtOther; rtOther.rtv[0] = &fTex; rtOther.rtv[1] = &fOther; // force anyChanged
+        fnSetRt(g_fakeImm, &rtOther);
+        check(g_vGpuBatch.mismatches.load() >= mm0 + 1,
+              "M-4 VERIFY gpu_cmd_batch catches colliding SRV outside active bitmask");
+        *(uint64_t*)(g_fakeImm + 1008 + 2 * 24) = 0;
+        *(uint64_t*)(g_fakeImm + 40 + 1 * 8) = 0;
+        g_vGpuBatch.mismatches.store(0);
+        g_verifyFail.store(false);
+    }
 #endif
 
     // Patch integrity across all 3 sites
@@ -643,11 +671,11 @@ static void test_gpu_copy(uint8_t* base)
         *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 33) = 0;
         g_feat[F_GPU_SHADOW].on.store(prevShOn, std::memory_order_relaxed);
 #ifdef VERIFY_EQUIVALENCE
-        check(g_gpuCopyElided.load() - elided0 == 2 && g_gpuShadowSkippedTiny.load() >= tiny0 + 2,
+        check(g_gpuCopyElided.load() - elided0 == 2 && g_gpuShadowSkippedTiny.load() >= tiny0 + 1,
               "gpu_copy_dedup empty sub-views (VERIFY): preserved across empty 32/5, invalidated by op 0xE in 33");
 #else
         check(g_gpuCopyElided.load() - elided0 == 2 && g_origExecCopyCount == 2 &&
-              g_gpuShadowSkippedTiny.load() >= tiny0 + 2,
+              g_gpuShadowSkippedTiny.load() >= tiny0 + 1,
               "gpu_copy_dedup empty sub-views (perf): exec=2 elided=2 skippedTiny=%lld",
               g_gpuShadowSkippedTiny.load() - tiny0);
 #endif
@@ -721,26 +749,30 @@ static void test_gpu_shadow(uint8_t* base)
     FakeCmdSubView sv32; sv32.subViewId = 32;
     FakeCmdSubView sv33; sv33.subViewId = 33;
 
-    // Populate Device sub-view entry table for frame 0, views 32 & 33 with real depth-render callbacks
-    static FakeCmdCb cbSv32; cbSv32.fn = [](void*){ g_subViewLog.push_back(32); if (g_subViewRenderFn) g_subViewRenderFn(32u, g_d3dCtx); };
-    static FakeCmdCb cbSv33; cbSv33.fn = [](void*){ g_subViewLog.push_back(33); if (g_subViewRenderFn) g_subViewRenderFn(33u, g_d3dCtx); };
+    // Populate Device sub-view entry table for frame 0, views 32 & 33 with pure op=6 draw commands
+    static FakeCmdDraw drawSv32; drawSv32.op = 6; drawSv32.vs = 0; drawSv32.ps = 0; drawSv32.testSubViewId = 32;
+    static FakeCmdDraw drawSv33; drawSv33.op = 6; drawSv33.vs = 0; drawSv33.ps = 0; drawSv33.testSubViewId = 33;
     static FakeCmdDraw dummyDrawNoSh; dummyDrawNoSh.op = 6; dummyDrawNoSh.vs = 0; dummyDrawNoSh.ps = 0;
-    static GpuCmdEntry subEmpty0[1] = {{0x00000001u, 0, &cbSv32}};
-    static GpuCmdEntry subSmall32[3] = {
+    static FakeCmdCb cbSv32; cbSv32.fn = [](void*){ g_subViewLog.push_back(32); if (g_subViewRenderFn) g_subViewRenderFn(32u, g_d3dCtx); };
+    static GpuCmdEntry subEmpty0[1] = {};
+    static GpuCmdEntry subMixed32[3] = {
         {0x00000001u, 0, &cbSv32},
         {0x00000002u, 0, &dummyDrawNoSh},
         {0x00000003u, 0, &dummyDrawNoSh},
     };
-    static GpuCmdEntry subSmall33[3] = {
-        {0x00000001u, 0, &cbSv33},
+    static GpuCmdEntry subSmall32[2] = {
+        {0x00000001u, 0, &drawSv32},
         {0x00000002u, 0, &dummyDrawNoSh},
-        {0x00000003u, 0, &dummyDrawNoSh},
     };
-    static GpuCmdEntry subHeavy32[17];
-    static GpuCmdEntry subHeavy33[17];
-    subHeavy32[0] = {0x00000001u, 0, &cbSv32};
-    subHeavy33[0] = {0x00000001u, 0, &cbSv33};
-    for (int k = 1; k < 17; ++k) {
+    static GpuCmdEntry subSmall33[2] = {
+        {0x00000001u, 0, &drawSv33},
+        {0x00000002u, 0, &dummyDrawNoSh},
+    };
+    static GpuCmdEntry subHeavy32[16];
+    static GpuCmdEntry subHeavy33[16];
+    subHeavy32[0] = {0x00000001u, 0, &drawSv32};
+    subHeavy33[0] = {0x00000001u, 0, &drawSv33};
+    for (int k = 1; k < 16; ++k) {
         subHeavy32[k] = {0x00000001u + (uint32_t)k, 0, &dummyDrawNoSh};
         subHeavy33[k] = {0x00000001u + (uint32_t)k, 0, &dummyDrawNoSh};
     }
@@ -763,7 +795,7 @@ static void test_gpu_shadow(uint8_t* base)
 
     // Case 0: Empty (draws == 0) sub-view -> skipped without tracking or allocating
     *(const GpuCmdEntry**)(g_fakeDev + 0xD8 + 8ull * 32) = subEmpty0;
-    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 1;
+    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 0;
     g_subViewLog.clear();
     const long long tiny0 = g_gpuShadowSkippedTiny.load();
     const long long hit0 = g_gpuShadowHits.load();
@@ -772,11 +804,18 @@ static void test_gpu_shadow(uint8_t* base)
     check(g_gpuShadowSkippedTiny.load() >= tiny0 + 2 && g_gpuShadowHits.load() == hit0 && g_gpuShadowAllocs.load() == al0,
           "gpu_shadow_cache empty (draws=0): skipped without cache tracking or alloc");
 
+    // Case 0b (D-1): sub-view containing op 0xE external callback is NOT cached
+    *(const GpuCmdEntry**)(g_fakeDev + 0xD8 + 8ull * 32) = subMixed32;
+    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 3;
+    const long long hitD1 = g_gpuShadowHits.load();
+    hk_GpuRtFrame(g_fakeImm, listSingle, _countof(listSingle));
+    check(g_gpuShadowHits.load() == hitD1, "D-1: gpu_shadow_cache rejects sub-view with op 0xE callback");
+
     // Case A: Small (draws = 2 < 16) -> single-light zero-copy works, 2-light does NOT alloc or lazy-restore
     *(const GpuCmdEntry**)(g_fakeDev + 0xD8 + 8ull * 32) = subSmall32;
-    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 3;
+    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 2;
     *(const GpuCmdEntry**)(g_fakeDev + 0xD8 + 8ull * 33) = subSmall33;
-    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 33) = 3;
+    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 33) = 2;
     g_subViewLog.clear();
     [[maybe_unused]] long long zc0 = g_gpuShadowZeroCopy.load(), rs0 = g_gpuShadowRestores.load();
     const long long alSmall0 = g_gpuShadowAllocs.load();
@@ -793,11 +832,25 @@ static void test_gpu_shadow(uint8_t* base)
     check(g_gpuShadowRestores.load() == rs0 && g_gpuShadowAllocs.load() == alSmall0,
           "gpu_shadow_cache small 2-light (draws<16): 0 pool allocs, 0 lazy restores");
 
+    // Case D-2: op 2 (CommandSetViewports) change invalidates vpHash -> no false cache hit
+    {
+        FakeCmdViewports vpA, vpB;
+        vpA.payload[0] = 0x11111111u;
+        vpB.payload[0] = 0x22222222u;
+        GpuCmdEntry listVpDiff[] = {
+            {0xC3000031u, 0, &bindSh}, {0xC3000032u, 0, &vpA}, {0xC3000033u, 0, &clrD1}, {0xC3000034u, 0, &sv32},
+            {0xC5000031u, 0, &bindSh}, {0xC5000032u, 0, &vpB}, {0xC5000033u, 0, &clrD1}, {0xC5000034u, 0, &sv32},
+        };
+        const long long hitD2 = g_gpuShadowHits.load();
+        hk_GpuRtFrame(g_fakeImm, listVpDiff, _countof(listVpDiff));
+        check(g_gpuShadowHits.load() == hitD2, "D-2: gpu_shadow_cache tracks op 2 (SetViewports) hash change");
+    }
+
     // Case B: Heavy (draws = 16 >= 16) -> 2-light lazy save + restore via texture pool!
     *(const GpuCmdEntry**)(g_fakeDev + 0xD8 + 8ull * 32) = subHeavy32;
-    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 17;
+    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 32) = 16;
     *(const GpuCmdEntry**)(g_fakeDev + 0xD8 + 8ull * 33) = subHeavy33;
-    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 33) = 17;
+    *(uint32_t*)(g_fakeDev + 0x648 + 4ull * 33) = 16;
     g_subViewLog.clear();
     zc0 = g_gpuShadowZeroCopy.load();
     rs0 = g_gpuShadowRestores.load();
@@ -828,10 +881,17 @@ static void test_gpu_shadow(uint8_t* base)
           g_gpuShadowAllocs.load() - alHeavy0);
 #endif
 
-    // Runtime OFF cleans up all pooled textures on next frame
+    // M-3: Runtime OFF of BOTH copy & shadow keeps RtFrame relay active for 1 cleanup frame, frees pool, then detaches
+    feature_set(F_GPU_COPY, false);
     feature_set(F_GPU_SHADOW, false);
-    hk_GpuRtFrame(g_fakeImm, listSingle, _countof(listSingle));
-    check(g_shPoolCount == 0, "gpu_shadow_cache runtime OFF released all pooled textures");
+    const bool relayKept = (g_gpuExecNeedRelease.load() == 1) && (*g_gpuRtRelaySlot == g_gpuRtDetourPtr);
+    ((PFN_GpuRtFrame)*g_gpuRtRelaySlot)(g_fakeImm, listSingle, _countof(listSingle));
+    const bool relayDetached = (g_shPoolCount == 0) && (g_gpuExecNeedRelease.load() == 0) &&
+                               (*g_gpuRtRelaySlot == (void*)o_GpuRtFrame);
+    check(relayKept && relayDetached,
+          "M-3: GPU both-OFF keeps RtFrame relay 1 frame, frees pool, then detaches (kept=%d det=%d)",
+          relayKept, relayDetached);
+    feature_set(F_GPU_COPY, true);
     feature_set(F_GPU_SHADOW, true);
 
     gpu_exec_shutdown();

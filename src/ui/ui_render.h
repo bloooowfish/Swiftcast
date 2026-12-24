@@ -235,7 +235,7 @@ static void paint_banner(bool compact)
     text(g_gx.btn, S().btnCheckReleases, R.l, R.t, R.r, R.b, g_th.text);
 
     wchar_t msg[192];
-    swprintf_s(msg, S().bannerMismatchFmt, g_warnCount);
+    _snwprintf_s(msg, _countof(msg), _TRUNCATE, S().bannerMismatchFmt, g_warnCount);
     text(compact ? g_gx.sm : g_gx.body, msg, B.l + 14.0f, B.t, R.l - 12.0f, B.b, g_th.text);
 }
 
@@ -256,11 +256,11 @@ static void paint_master()
     toggle(rx - tw, togY, tw, th, enabled ? g_masterKnob : 0.0f, enabled);
     wchar_t pbuf[48] = {};
     D2D1_COLOR_F pcol = g_th.text2;
-    if (ms.bad > 0) { swprintf_s(pbuf, S().masterPillAttentionFmt, ms.bad); pcol = g_th.bad; }
-    else if (ms.warn > 0) { swprintf_s(pbuf, S().masterPillMismatchFmt, ms.warn); pcol = g_th.warn; }
-    else if (ms.pending > 0) { wcscpy_s(pbuf, S().masterPillRestart); pcol = g_th.pending; }
+    if (ms.bad > 0) { _snwprintf_s(pbuf, _countof(pbuf), _TRUNCATE, S().masterPillAttentionFmt, ms.bad); pcol = g_th.bad; }
+    else if (ms.warn > 0) { _snwprintf_s(pbuf, _countof(pbuf), _TRUNCATE, S().masterPillMismatchFmt, ms.warn); pcol = g_th.warn; }
+    else if (ms.pending > 0) { wcsncpy_s(pbuf, _countof(pbuf), S().masterPillRestart, _TRUNCATE); pcol = g_th.pending; }
     else if (ms.instOn > 0 && ms.instOn < ms.instTotal) {
-        swprintf_s(pbuf, S().masterPillPartialFmt, ms.instOn, ms.instTotal);
+        _snwprintf_s(pbuf, _countof(pbuf), _TRUNCATE, S().masterPillPartialFmt, ms.instOn, ms.instTotal);
         pcol = g_th.text2;
     }
     float titleRight = rx - tw - 12.0f;
@@ -272,7 +272,7 @@ static void paint_master()
     text(g_gx.body, S().masterDesc, lx, R.t + (compact ? 35.0f : 37.0f), rx, R.t + (compact ? 54.0f : 58.0f), g_th.text2);
     if (g_hk.valid && g_hk.label[0]) {
         wchar_t hb[80];
-        swprintf_s(hb, S().masterHotkeyFmt, g_hk.label);
+        _snwprintf_s(hb, _countof(hb), _TRUNCATE, S().masterHotkeyFmt, g_hk.label);
         text(g_gx.sm, hb, lx, R.t + (compact ? 54.0f : 58.0f), rx, R.b - 5.0f, g_th.text3);
     }
 }
@@ -317,7 +317,7 @@ static void paint_basic_sections()
         const float ty = R.t + (R.b - R.t - th) * 0.5f;
         toggle(tx, ty, tw, th, en ? g_grpKnob[g] : 0.0f, en);
 
-        wchar_t cnt[32]; swprintf_s(cnt, S().grpCountFmt, gs.wantOn, gs.total);
+        wchar_t cnt[32]; _snwprintf_s(cnt, _countof(cnt), _TRUNCATE, S().grpCountFmt, gs.wantOn, gs.total);
         const float cntW = text_w(g_gx.sm, cnt);
         const D2D1_COLOR_F cCol = gs.pending > 0 ? g_th.pending
                                 : (en && gs.wantOn == gs.enabled) ? g_th.ok
@@ -384,7 +384,7 @@ static void paint_basic_dlss()
     else if (!resolved) { wcscpy_s(pbuf, S().dlssPillMismatch); pcol = g_th.warn; }
     else if (!ov) { wcscpy_s(pbuf, S().dlssPillOff); pcol = g_th.text3; }
     else if (restart) { wcscpy_s(pbuf, S().dlssPillRestart); pcol = g_th.pending; }
-    else if (lver[0] > 0) { swprintf_s(pbuf, S().dlssPillActiveFmt, lver[0], lver[1], lver[2]); pcol = g_th.ok; }
+    else if (lver[0] > 0) { _snwprintf_s(pbuf, _countof(pbuf), _TRUNCATE, S().dlssPillActiveFmt, lver[0], lver[1], lver[2]); pcol = g_th.ok; }
     else { wcscpy_s(pbuf, S().dlssPillStandby); pcol = g_th.accent; }
     pill(lx + titleW + 10.0f, C.t + 10.0f, pbuf, pcol, g_gx.sm, false, 22.0f);
 
@@ -405,28 +405,28 @@ static void paint_basic_dlss()
             const uint32_t ew = g_dlss.evalInW.load(), eh = g_dlss.evalInH.load();
             const uint32_t inW = ew > 0 ? ew : g_dlss.renderW.load();
             const uint32_t inH = eh > 0 ? eh : g_dlss.renderH.load();
-            swprintf_s(line1, S().dlssStatusActiveFmt, lver[0], lver[1], lver[2], kstr,
+            _snwprintf_s(line1, _countof(line1), _TRUNCATE, S().dlssStatusActiveFmt, lver[0], lver[1], lver[2], kstr,
                        inW, inH, g_dlss.outW.load(), g_dlss.outH.load(),
                        preset_label(g_dlss.activePreset.load()),
                        g_dlss.presetClamped.load() ? L"*" : L"");
         } else if (src == SRC_CUSTOM && customPath[0]) {
             const wchar_t* bn = wcsrchr(customPath, L'\\');
             bn = bn ? bn + 1 : customPath;
-            swprintf_s(line1, S().dlssStatusCustomReadyFmt, bn);
+            _snwprintf_s(line1, _countof(line1), _TRUNCATE, S().dlssStatusCustomReadyFmt, bn);
         } else if (otaFound) {
-            swprintf_s(line1, S().dlssStatusOtaReadyFmt, over[0], over[1], over[2]);
+            _snwprintf_s(line1, _countof(line1), _TRUNCATE, S().dlssStatusOtaReadyFmt, over[0], over[1], over[2]);
         } else {
-            wcscpy_s(line1, S().dlssStatusNoOta);
+            wcsncpy_s(line1, _countof(line1), S().dlssStatusNoOta, _TRUNCATE);
         }
 
         const wchar_t* drsStr = drs ? S().basicDlssDrsLocked : S().basicDlssDrsGame;
         if (rcas) {
             const int shPct = g_dlss.rcasSharpPct.load();
             const int mbPct = g_dlss.rcasMotionPct.load();
-            if (mbPct > 0) swprintf_s(line2, S().basicDlssSharpMotionFmt, shPct, mbPct, drsStr);
-            else swprintf_s(line2, S().basicDlssSharpOnFmt, shPct, drsStr);
+            if (mbPct > 0) _snwprintf_s(line2, _countof(line2), _TRUNCATE, S().basicDlssSharpMotionFmt, shPct, mbPct, drsStr);
+            else _snwprintf_s(line2, _countof(line2), _TRUNCATE, S().basicDlssSharpOnFmt, shPct, drsStr);
         } else {
-            swprintf_s(line2, S().basicDlssSharpOffFmt, drsStr);
+            _snwprintf_s(line2, _countof(line2), _TRUNCATE, S().basicDlssSharpOffFmt, drsStr);
         }
     }
 
@@ -496,7 +496,7 @@ static void paint_tooltip(int f)
     if (st.tone == T_BAD && g_feat[f].installed) {
         wchar_t mod[64] = {};
         if (feat_overwriter(f, mod, ARRAYSIZE(mod)) && mod[0])
-            swprintf_s(stateBuf, S().tileOverwrittenByFmt, mod);
+            _snwprintf_s(stateBuf, _countof(stateBuf), _TRUNCATE, S().tileOverwrittenByFmt, mod);
         else
             wcscpy_s(stateBuf, S().tileOverwritten);
     } else if (*st.tag) {
@@ -620,7 +620,7 @@ static void paint_dlss()
         else if (!resolved) { wcscpy_s(pbuf, S().dlssPillMismatch); pcol = g_th.warn; }
         else if (!ov) { wcscpy_s(pbuf, S().dlssPillOff); pcol = g_th.text3; }
         else if (restart) { wcscpy_s(pbuf, S().dlssPillRestart); pcol = g_th.pending; }
-        else if (lver[0] > 0) { swprintf_s(pbuf, S().dlssPillActiveFmt, lver[0], lver[1], lver[2]); pcol = g_th.ok; }
+        else if (lver[0] > 0) { _snwprintf_s(pbuf, _countof(pbuf), _TRUNCATE, S().dlssPillActiveFmt, lver[0], lver[1], lver[2]); pcol = g_th.ok; }
         else { wcscpy_s(pbuf, S().dlssPillStandby); pcol = g_th.accent; }
         const float pw = pill(rx - 50.0f, C.t + 15.0f, pbuf, pcol, g_gx.sm, true, 22.0f);
         text(g_gx.name, S().dlssTitle, lx, C.t + 14.0f, rx - 58.0f - pw, C.t + 38.0f, ctrlOn ? g_th.text : g_th.text3);
@@ -642,7 +642,7 @@ static void paint_dlss()
             const uint32_t ew = g_dlss.evalInW.load(), eh = g_dlss.evalInH.load();
             const uint32_t inW = ew > 0 ? ew : g_dlss.renderW.load();
             const uint32_t inH = eh > 0 ? eh : g_dlss.renderH.load();
-            swprintf_s(line2, S().dlssStatusActiveFmt, lver[0], lver[1], lver[2], kstr,
+            _snwprintf_s(line2, _countof(line2), _TRUNCATE, S().dlssStatusActiveFmt, lver[0], lver[1], lver[2], kstr,
                        inW, inH, g_dlss.outW.load(), g_dlss.outH.load(),
                        preset_label(g_dlss.activePreset.load()),
                        g_dlss.presetClamped.load() ? L"*" : L"");
@@ -652,12 +652,12 @@ static void paint_dlss()
                 wchar_t cp[MAX_PATH] = {}; get_custom_dll(cp, _countof(cp));
                 if (!cp[0]) return false;
                 const wchar_t* bn = wcsrchr(cp, L'\\'); bn = bn ? bn + 1 : cp;
-                swprintf_s(line2, S().dlssStatusCustomReadyFmt, bn);
+                _snwprintf_s(line2, _countof(line2), _TRUNCATE, S().dlssStatusCustomReadyFmt, bn);
                 return true;
             }()) {
             line3 = ov ? S().dlssHintInstant : S().dlssHintOff;
         } else if (otaFound) {
-            swprintf_s(line2, S().dlssStatusOtaReadyFmt, over[0], over[1], over[2]);
+            _snwprintf_s(line2, _countof(line2), _TRUNCATE, S().dlssStatusOtaReadyFmt, over[0], over[1], over[2]);
             line3 = ov ? S().dlssHintInstant : S().dlssHintOff;
         } else {
             wcscpy_s(line2, S().dlssStatusNoOta);
@@ -707,7 +707,7 @@ static void paint_dlss()
         const wchar_t* const scLbl[4] = {L"-5", L"-1", L"+1", L"+5"};
         for (int i = 0; i < 4; ++i)
             draw_seg(g_dlssScaleR[i], H_DLSS_SCALE * 100 + i, scLbl[i], false, scEn, true, true, true);
-        wchar_t scVal[16]; swprintf_s(scVal, L"%d%%", scalePct);
+        wchar_t scVal[16]; _snwprintf_s(scVal, _countof(scVal), _TRUNCATE, L"%d%%", scalePct);
         g_gx.h2->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         text(g_gx.h2, scVal, g_dlssScaleR[1].r, g_dlssScaleR[0].t, g_dlssScaleR[2].l, g_dlssScaleR[0].b, scEn ? g_th.accent : g_th.text3);
         g_gx.h2->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -736,7 +736,7 @@ static void paint_dlss()
         text(g_gx.body, S().dlssRcasSharp, lx, g_dlssSharpR[0].t, g_dlssSharpR[0].l - 8.0f, g_dlssSharpR[0].b, rcEn ? g_th.text : g_th.text3);
         draw_seg(g_dlssSharpR[0], H_DLSS_SHARP * 100 + 0, L"-", false, rcEn, true, true, true);
         draw_seg(g_dlssSharpR[1], H_DLSS_SHARP * 100 + 1, L"+", false, rcEn, true, true, true);
-        wchar_t sv[16]; swprintf_s(sv, L"%d%%", shPct);
+        wchar_t sv[16]; _snwprintf_s(sv, _countof(sv), _TRUNCATE, L"%d%%", shPct);
         g_gx.h2->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         text(g_gx.h2, sv, g_dlssSharpR[0].r, g_dlssSharpR[0].t, g_dlssSharpR[1].l, g_dlssSharpR[0].b, rcEn ? g_th.accent : g_th.text3);
         g_gx.h2->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -744,7 +744,7 @@ static void paint_dlss()
         text(g_gx.body, S().dlssRcasMotion, C.l + 380.0f, g_dlssMotionR[0].t, g_dlssMotionR[0].l - 10.0f, g_dlssMotionR[0].b, rcEn ? g_th.text : g_th.text3);
         draw_seg(g_dlssMotionR[0], H_DLSS_MOTION * 100 + 0, L"-", false, rcEn, true, true, true);
         draw_seg(g_dlssMotionR[1], H_DLSS_MOTION * 100 + 1, L"+", false, rcEn, true, true, true);
-        wchar_t mv[16]; swprintf_s(mv, L"%d%%", mbPct);
+        wchar_t mv[16]; _snwprintf_s(mv, _countof(mv), _TRUNCATE, L"%d%%", mbPct);
         g_gx.h2->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         text(g_gx.h2, mv, g_dlssMotionR[0].r, g_dlssMotionR[0].t, g_dlssMotionR[1].l, g_dlssMotionR[0].b, rcEn ? g_th.accent : g_th.text3);
         g_gx.h2->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -771,9 +771,9 @@ static void paint(HWND h, HDC dstDC)
     // header
     text(g_gx.title, L"Swiftcast", kPad, 16, kPad + 140, 50, g_th.text);
 #ifdef VERIFY_EQUIVALENCE
-    swprintf_s(b, L"v%hs (verify)", SWIFTCAST_VERSION);
+    _snwprintf_s(b, _countof(b), _TRUNCATE, L"v%hs (verify)", SWIFTCAST_VERSION);
 #else
-    swprintf_s(b, L"v%hs", SWIFTCAST_VERSION);
+    _snwprintf_s(b, _countof(b), _TRUNCATE, L"v%hs", SWIFTCAST_VERSION);
 #endif
     pill(kPad + text_w(g_gx.title, L"Swiftcast") + 10.0f, 22.0f, b, g_th.text2, g_gx.sm, false, 22.0f);
 
@@ -800,13 +800,13 @@ static void paint(HWND h, HDC dstDC)
     const bool pillHot = g_pillClickable && hit_is(H_PILL * 100);
     const float pillAlpha = pillHot ? 0.28f : 0.16f;
     if (bad) {
-        swprintf_s(b, S().pillAttentionFmt, bad);
+        _snwprintf_s(b, _countof(b), _TRUNCATE, S().pillAttentionFmt, bad);
         pill(pillRight, 22.0f, b, g_th.bad, g_gx.h2, true, 24.0f, pillAlpha, pillHot, &g_pillR);
     } else if (skipped) {
-        swprintf_s(b, S().pillMismatchFmt, skipped);
+        _snwprintf_s(b, _countof(b), _TRUNCATE, S().pillMismatchFmt, skipped);
         pill(pillRight, 22.0f, b, g_th.warn, g_gx.h2, true, 24.0f, pillAlpha, pillHot, &g_pillR);
     } else if (on > 0) {
-        swprintf_s(b, S().pillActiveFmt, on, inst);
+        _snwprintf_s(b, _countof(b), _TRUNCATE, S().pillActiveFmt, on, inst);
         pill(pillRight, 22.0f, b, g_th.ok, g_gx.h2, true, 24.0f, 0.16f, false, &g_pillR);
     } else {
         pill(pillRight, 22.0f, S().pillAllOff, g_th.text3, g_gx.h2, true, 24.0f, 0.16f, false, &g_pillR);
@@ -865,7 +865,7 @@ static void paint(HWND h, HDC dstDC)
             const RectF4& S_ = g_segR[k];
             const int val = k < 4 ? kSegVal[k] : g_wantLat;
             const bool sel = g_wantLat == val, hot = hit_is(H_SEG * 100 + k);
-            wchar_t sl[16]; if (val == 0) wcscpy_s(sl, S().latDefault); else swprintf_s(sl, L"%d", val);
+            wchar_t sl[16]; if (val == 0) wcsncpy_s(sl, _countof(sl), S().latDefault, _TRUNCATE); else _snwprintf_s(sl, _countof(sl), _TRUNCATE, L"%d", val);
             const bool first = k == 0, last = k == g_segN - 1;
             const RectF4 bx = {S_.l + (first ? 0.f : 1.f), S_.t, S_.r - (last ? 0.f : 1.f), S_.b};
             fill_rr(bx, 5, sel ? (hot ? g_th.accentHover : g_th.accent) : (hot ? g_th.cardHover : g_th.tabBg));
@@ -899,7 +899,7 @@ static void paint(HWND h, HDC dstDC)
             const float ty = H.t + (H.b - H.t - th) * 0.5f;
             toggle(tx, ty, tw, th, en ? g_grpKnob[g] : 0.0f, en);
 
-            wchar_t cnt[32]; swprintf_s(cnt, S().grpCountFmt, gs.wantOn, gs.total);
+            wchar_t cnt[32]; _snwprintf_s(cnt, _countof(cnt), _TRUNCATE, S().grpCountFmt, gs.wantOn, gs.total);
             const float cntW = text_w(g_gx.sm, cnt);
             const D2D1_COLOR_F cCol = gs.pending > 0 ? g_th.pending
                                     : (en && gs.wantOn == gs.enabled) ? g_th.ok
@@ -971,9 +971,9 @@ static void paint(HWND h, HDC dstDC)
         }
         wchar_t v0[48];
 #ifdef VERIFY_EQUIVALENCE
-        swprintf_s(v0, S().verVerifyFmt, SWIFTCAST_VERSION);
+        _snwprintf_s(v0, _countof(v0), _TRUNCATE, S().verVerifyFmt, SWIFTCAST_VERSION);
 #else
-        swprintf_s(v0, L"%hs", SWIFTCAST_VERSION);
+        _snwprintf_s(v0, _countof(v0), _TRUNCATE, L"%hs", SWIFTCAST_VERSION);
 #endif
         const float lblW = text_w(g_gx.body, S().lblVersion);
         text(g_gx.body, S().lblVersion, Ab.l + 16.0f, Ab.t + 40.0f, Ab.l + 16.0f + lblW + 8.0f, Ab.t + 60.0f, g_th.text3);

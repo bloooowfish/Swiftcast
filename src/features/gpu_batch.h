@@ -202,9 +202,9 @@ static int64_t __fastcall hk_CommandSetRenderTarget(void* immCtxPtr, const void*
             const uint32_t gotVs = beforeVs & ~(*(uint32_t*)(a1 + 992) & 0xFFu);
             const uint32_t gotPs = beforePs & ~(*(uint32_t*)(a1 + 1768));
             const uint32_t gotCs = beforeCs & ~(*(uint32_t*)(a1 + 6056));
-            uint32_t expVs = beforeVs & refVs;
-            const uint32_t expPs = beforePs & refPs;
-            const uint32_t expCs = beforeCs & refCs;
+            uint32_t expVs = refVs;
+            const uint32_t expPs = refPs;
+            const uint32_t expCs = refCs;
 #ifdef SWIFTCAST_SELFTEST
             if (g_finTestCorrupt & 524288u) expVs ^= 1u;
 #endif

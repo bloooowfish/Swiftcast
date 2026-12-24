@@ -460,6 +460,38 @@ int wmain(int argc, wchar_t** argv)
         load_config_from(cfgIni, tmpDir);
         check(g_cfg.uiToast == 0, "explicit ui_toast=0 respected");
         g_cfg.uiToast = 1;
+
+        // Q-1: full v1.1.0 INI (all 20 CPU keys present, no cfg_ver, no gpu_* keys) auto-enables GPU 4 features
+        // while preserving explicit CPU overrides (occl=0)
+        {
+            HANDLE hv = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            char v11[2048];
+            int vo = snprintf(v11, sizeof(v11), "[swiftcast]\r\n");
+            for (int f = 0; f < F_GPU_COPY; ++f)
+                vo += snprintf(v11 + vo, sizeof(v11) - vo, "%s=%u\r\n", kFeat[f].key, f == F_OCCL ? 0u : (unsigned)kFeat[f].iniOnVal);
+            DWORD vw = 0;
+            if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v11, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
+            load_config_from(cfgIni, tmpDir);
+            check(g_cfg.occl == 0 && g_cfg.gpuCopy == 1 && g_cfg.gpuShadow == 1 && g_cfg.gpuQuery == 1 && g_cfg.gpuBatch == 1,
+                  "Q-1: full v1.1.0 INI upgrade enables 4 new GPU features while keeping occl=0");
+        }
+
+        // L-1: save_ini() upgrades ANSI INI to UTF-16LE BOM so mixed Unicode paths round-trip losslessly
+        {
+            HANDLE ha = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            const char ansiIni[] = "[swiftcast]\r\ncfg_ver=1\r\n";
+            DWORD aw = 0;
+            if (ha != INVALID_HANDLE_VALUE) { WriteFile(ha, ansiIni, sizeof(ansiIni) - 1, &aw, nullptr); CloseHandle(ha); }
+            load_config_from(cfgIni, tmpDir);
+            wcscpy_s(ui::g_iniPath, cfgIni);
+            const wchar_t* uniPath = L"C:\\Mods\\한글_テストー_测试_é.dll";
+            dlss_bridge::set_custom_dll(uniPath);
+            const bool savedUni = ui::save_ini();
+            load_config_from(cfgIni, tmpDir);
+            check(savedUni && _wcsicmp(g_cfg.dlssCustomDll, uniPath) == 0,
+                  "L-1: UTF-16LE BOM INI preserves mixed Unicode custom DLL path");
+            dlss_bridge::set_custom_dll(L"");
+        }
         DeleteFileW(cfgIni);
     }
 
@@ -1105,6 +1137,24 @@ int wmain(int argc, wchar_t** argv)
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_dlss_en") && ui::g_paintErrors.load() == 0, "TAB_DLSS (EN) rendered and captured");
+    // L-2 regression: 180-char custom DLL filename must truncate cleanly instead of terminating via swprintf_s
+    {
+        wchar_t longPath[MAX_PATH] = L"C:\\";
+        for (int i = 0; i < 180; ++i) longPath[3 + i] = L'a';
+        wcscpy_s(longPath + 183, _countof(longPath) - 183, L".dll");
+        dlss_bridge::set_custom_dll(longPath);
+        dlss_bridge::g_dlss.dllSource.store(dlss_bridge::SRC_CUSTOM);
+        uint16_t zver[4] = {};
+        AcquireSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
+        memcpy(dlss_bridge::g_dlss.loadedVer, zver, sizeof(zver));
+        ReleaseSRWLockExclusive(&dlss_bridge::g_dlss.statusLock);
+        redraw();
+        click(ui::H_TAB, ui::TAB_BASIC);
+        redraw();
+        check(ui::g_win && ui::g_paintErrors.load() == 0, "L-2: 180-char DLL filename truncates safely on TAB_DLSS & TAB_BASIC (EN)");
+        dlss_bridge::set_custom_dll(L"");
+        dlss_bridge::g_dlss.dllSource.store(dlss_bridge::SRC_OTA);
+    }
     click(ui::H_TAB, ui::TAB_INFO);
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);

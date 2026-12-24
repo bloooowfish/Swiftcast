@@ -93,7 +93,7 @@
 ```
 
 - **다중 슬롯 원자 그룹**: `gpu_cmd_batch`는 `CommandSetRenderTarget` 프롤로그 1개와 `ExecuteCommands` `case 8`/`case 9` UAV 언바인드 스위치 2개(총 3슬롯)를 한 기능(`F_GPU_BATCH`)으로 묶어 관리합니다.
-- **공유 훅 동기화**: `gpu_copy_dedup`과 `gpu_shadow_cache`는 `RenderThread_Frame` / `ExecuteCommands` 훅 2개를 공유합니다. 두 기능 중 하나라도 켜져 있으면 릴레이가 `hk_GpuRtFrame`/`hk_GpuExecCmd`를 가리키고, 둘 다 꺼지면 즉시 원본 트램폴린으로 되돌립니다. 상태 초기화와 텍스처 해제는 렌더 스레드 안전 플래그(`g_gpuExecNeedReset`, `g_gpuExecNeedRelease`)를 통해 다음 프레임 경계에서 수행합니다.
+- **공유 훅 동기화**: `gpu_copy_dedup`과 `gpu_shadow_cache`는 `RenderThread_Frame` / `ExecuteCommands` 훅 2개를 공유합니다. 두 기능이 모두 꺼지면 `ExecuteCommands` 릴레이는 즉시 원본으로 돌아가지만, `RenderThread_Frame` 릴레이는 `g_gpuExecNeedRelease`/`g_gpuExecNeedReset` 정리가 끝나는 1프레임 동안 유지되어 풀 텍스처 해제를 마친 뒤 원본(`o_GpuRtFrame`)으로 복귀합니다.
 - **패치 무결성 및 덮어쓴 모듈 식별 (`feat_intact`, `feat_overwriter`)**: UI 상태 갱신 시 패치한 바이트를 재검사해 다른 모드가 덮어썼으면(`OVERWRITTEN`) 토글을 잠급니다. 이때 `feat_overwriter()`가 `VirtualQuery`로 검증된 읽기 전용 조회만으로 외부 점프 패턴(`E9`, `EB`, `FF 25 [rip]`, `48 B8 + FF E0`, `49 BB + 41 FF E3`)을 따라 최대 2홉 비모듈 릴레이를 추적하고, `GetModuleHandleExW`로 덮어쓴 DLL 파일명을 식별해 툴팁과 진단 텍스트에 표시합니다.
 
 ### 0.4 부동소수점 Bit-Exact 동등성과 GPU 무손실 제약
@@ -627,10 +627,10 @@ while (pending) {
 | `+0x3C / +0x40` | `InMVScaleX / Y` | 모션 벡터 스케일 계수 |
 
 후킹 대상은 4개(`NGX_Init`, `Dlss.UpdateSettings`, `Dlss.CreateFeatureCallback`, `NGX_EvalExt`), 직접 호출 헬퍼는 2개(`Dlss.QueryOptimalSettings`, `Dlss.ReleaseFeature`)입니다.
-- **OptiScaler 자동 감지 및 양보 (`detect_optiscaler`)**: 후보 프록시 파일(`winmm.dll`, `dxgi.dll`, `dbghelp.dll`, `nvngx.dll`, `d3d12.dll`, `OptiScaler.dll`, `OptiScaler.asi`)의 로드 모듈(비-System32/SysWOW64)과 게임 폴더 파일을 검사하되, **파일명이나 남은 `OptiScaler.ini`만 믿지 않고 PE Export DLL 이름과 `RT_VERSION` 리소스에 `OptiScaler`가 들어 있는지 검증**합니다. 따라서 ReShade(`dxgi.dll`, export `ReShade64.dll`)나 과거 `OptiScaler.ini` 잔여 파일에 오탐하지 않으며, 실제 OptiScaler가 있을 때만 충돌 방지를 위해 DLSS 훅을 설치하지 않고 양보합니다.
+- **OptiScaler 자동 감지 및 양보 (`detect_optiscaler`)**: 후보 프록시 파일(`winmm.dll`, `dxgi.dll`, `dbghelp.dll`, `nvngx.dll`, `d3d12.dll`, `winhttp.dll`, `wininet.dll`, `version.dll`, `OptiScaler.dll`, `OptiScaler.asi`, Swiftcast 자신 제외)의 로드 모듈(비-System32/SysWOW64)과 게임 폴더 파일을 검사하되, **파일명이나 남은 `OptiScaler.ini`만 믿지 않고 순수 파일 I/O(`LoadLibrary` 미사용)로 PE Export DLL 이름과 `RT_VERSION` 리소스에 `OptiScaler`가 들어 있는지 검증**합니다. 따라서 ReShade(`dxgi.dll`, export `ReShade64.dll`)나 과거 `OptiScaler.ini` 잔여 파일에 오탐하지 않으며, 실제 OptiScaler가 있을 때만 충돌 방지를 위해 DLSS 훅을 설치하지 않고 양보합니다.
 
 ### 5.2 Driver OTA 탐색, 캐시 스테이징, 이중 모듈 로드 버그 수정
-1. **순수 `KERNEL32` 탐색 및 스테이징**: `find_best_ota()`는 `C:\ProgramData\NVIDIA\NGX\models\dlss\versions\*\files\160_E658700.bin`을 스캔하고, 없으면 `advapi32.dll`을 동적 로드해 `HKLM\SYSTEM\CurrentControlSet\Services\nvlddmkm\NGXCore\NGXPath`의 `nvngx_dlss.dll`을 탐색합니다. PE32+ 시그니처(`is_valid_x64_pe_file`)와 `RT_VERSION`(`0xFEEF04BD`) 버전을 읽어 최상위 버전을 `%LOCALAPPDATA%\Swiftcast\dlss_cache\nvngx_dlss.dll`에 복사한 뒤 `hk_NgxInit`에서 `NgxFeatureCommonInfo::PathListInfo`를 캐시 디렉터리로 리다이렉트합니다.
+1. **순수 `KERNEL32` 지연 탐색 및 스테이징**: Driver OTA 탐색(`ensure_ota_scanned()` / `find_best_ota()`)은 **`DllMain` 로더 락 밖**(UI 스레드 시작 시 또는 첫 `hk_NgxInit`)에서 1회 실행됩니다. `C:\ProgramData\NVIDIA\NGX\models\dlss\versions\*\files\160_E658700.bin`을 스캔하고 없으면 `advapi32.dll` 동적 로드로 `HKLM\SYSTEM\CurrentControlSet\Services\nvlddmkm\NGXCore\NGXPath`의 `nvngx_dlss.dll`을 탐색합니다. PE32+ 시그니처와 `RT_VERSION`(`0xFEEF04BD`) 버전을 `CreateFileW` + `ReadFile`만으로 읽어(`LoadLibraryExW` 제거) `%LOCALAPPDATA%\Swiftcast\dlss_cache\nvngx_dlss.dll`에 복사한 뒤 `hk_NgxInit`에서 `PathListInfo`를 리다이렉트합니다. DLSS 4개 훅은 프롤로그 사전 검사 및 실패 롤백(all-or-nothing)으로 설치하며, `hk_DlssCrtCb`는 원본이 `arg`를 해제하기 전에 모든 필드를 복사합니다.
 2. **이중 모듈 로드(`3.5.10.0` 선로드) 버그와 수정 (`a3141f2`)**:
    - **증상**: `dlss_override=1`, `dlss_dll_source=0 (OTA)`, `dlss_preset=11 (K)` 상태에서 게임을 재시작해도 UI에 계속 **`재시작 필요`**가 뜨고, 로그에 `ver=3.5.10.0 (Stock)`, `preset=Auto (clamped)`로 기록됨.
    - **근본 원인**: `ffxiv_dx11.exe`가 Swiftcast가 후킹하지 않는 `NVSDK_NGX_D3D11_GetFeatureRequirements`(`Retail +0x206DE40`)를 `Dlss.Init -> NGX_Init`(`+0x206DFD0`)보다 먼저 호출합니다. 이로 인해 게임 폴더의 순정 `nvngx_dlss.dll`(`3.5.10.0`)이 프로세스에 먼저 로드된 채 남고, 이후 `PathListInfo` 리다이렉트가 정상 작동해 `dlss_cache\nvngx_dlss.dll`(`310.9.16.0`)이 **추가 로드**되더라도 같은 파일명 DLL 2개가 공존합니다. 기존 `GetModuleHandleW(L"nvngx_dlss.dll")`는 파일명만 비교해 항상 먼저 로드된 `3.5.10.0`을 반환했습니다.
@@ -699,7 +699,7 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 - **타일별 활동 점 (`feat_seen` / `feat_activity`)**: 64바이트 캐시 라인으로 분리된 플래그를 락/원자 연산 없이 read-then-write(`if (!seen) seen = 1`)로 표시하고 UI 스레드가 1초 주기로 읽어 녹색/회색 점으로 나타냅니다.
 - **네이티브 클릭 통과 토스트 및 전역 단축키**: `UpdateLayeredWindow` 기반 `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED` Direct2D 팝업으로 시작 상태 요약과 전역 단축키(`ui_hotkey=ctrl+shift+f12` 기본, `none` 비활성화, `ui_toast=0` 전체 끄기) 알림을 포커스 탈취 없이 즉시 표시합니다.
 - **테스트 격리**: `ui_selftest` 실행 시(`g_test == true`) `WM_MOUSEMOVE`는 합성 태그(`kTestMouseTag`)만 허용하고 `WM_KEYDOWN`은 물리 `VK_SHIFT`/`VK_CONTROL` 상태를 차단해 백그라운드 데스크톱 입력에 의한 플래키 실패를 방지합니다. 또한 `dlss_selftest.exe --no-game`은 헤드리스 CI에서 `kernel32.dll` PE64 파싱, 프리셋 클램프, 합성 리사이즈, OptiScaler 감지기, WARP D3D11 RCAS를 검증합니다.
-- **통합 저장소 (`%LOCALAPPDATA%\Swiftcast`)**: `swiftcast.ini`, `swiftcast_logs`, `dlss_cache`를 모두 `%LOCALAPPDATA%\Swiftcast` 아래에 두어 `game` 폴더에는 `version.dll` 1개만 남습니다(`SWIFTCAST_INI` 환경변수로 재정의 가능; 최초 실행 시 기존 `<dllDir>\swiftcast.ini` 1회 자동 마이그레이션).
+- **통합 저장소 (`%LOCALAPPDATA%\Swiftcast`)**: `swiftcast.ini`(**UTF-16LE BOM**으로 다국어 경로 손실 방지, `cfg_ver=2`), `swiftcast_logs`, `dlss_cache`를 모두 `%LOCALAPPDATA%\Swiftcast` 아래에 두어 `game` 폴더에는 `version.dll` 1개만 남습니다(`SWIFTCAST_INI` 환경변수로 재정의 가능; 최초 실행 시 기존 `<dllDir>\swiftcast.ini` 1회 자동 마이그레이션). 기존 전체 `v1.1.0` INI(CPU 20개 키 모두 존재, `cfg_ver < 2`)로 업그레이드할 때는 신규 GPU 4종만 기본 ON으로 활성화되며 기존 사용자 설정은 그대로 보존됩니다(부분 벤치용 INI는 생략된 키를 모두 `0`으로 유지).
 
 ---
 

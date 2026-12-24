@@ -225,6 +225,19 @@ static bool test_live_rcas(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 
     run_format(DXGI_FORMAT_R16G16B16A16_FLOAT, true, "FP16");
     run_format(DXGI_FORMAT_R8G8B8A8_UNORM, false, "RGBA8");
+    // Mipmapped texture regression test (D-6: CopySubresourceRegion on mip 0)
+    {
+        D3D11_TEXTURE2D_DESC md = {};
+        md.Width = 64; md.Height = 64; md.MipLevels = 2; md.ArraySize = 1;
+        md.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; md.SampleDesc.Count = 1;
+        md.Usage = D3D11_USAGE_DEFAULT;
+        md.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        ID3D11Texture2D* mipTex = nullptr;
+        const bool created = SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &mipTex)) && mipTex != nullptr;
+        const bool mipOk = created && gpu_dlss_rcas_apply(ctx, mipTex, nullptr, 0.5f, 0.0f, 1.0f, 1.0f);
+        check(mipOk, "RCAS FP16 MipLevels=2 (CopySubresourceRegion mip 0)");
+        if (mipTex) mipTex->Release();
+    }
     gpu_dlss_rcas_shutdown();
     check(!gpu_dlss_rcas_has_resources(), "RCAS shutdown freed all D3D11 resources");
     return true;
@@ -547,6 +560,43 @@ int wmain(int argc, wchar_t** argv)
     check(g_synRelCalls == 1 && obj.active.preset == 3 && rm_flag() == 1 && rm_curH() == obj.active.renderH,
           "override OFF rolled back to stock Preset C + rm resize (curH=%u flag=%u)", rm_curH(), rm_flag());
 
+    // (e) H-1 + D-5: hk_DlssCrtCb snapshots arg BEFORE o_DlssCrtCb frees/unmaps it, and triggers single-shot Auto fallback
+    {
+        auto freeing_cb = [](void* p) -> uint8_t {
+            DWORD old = 0;
+            VirtualProtect(p, 4096, PAGE_NOACCESS, &old);
+            return 0;
+        };
+        void* pg = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        dlss_bridge::DlssObj failObj = {};
+        failObj.flags = 0x01; // no 0x02 (creation failed)
+        failObj.active.preset = 13;
+        failObj.active.outW = 2560;
+        failObj.active.outH = 1440;
+        *(uint32_t*)((uint8_t*)pg + 0x00) = 1920;
+        *(uint32_t*)((uint8_t*)pg + 0x04) = 1080;
+        *(uint32_t*)((uint8_t*)pg + 0x08) = 2560;
+        *(uint32_t*)((uint8_t*)pg + 0x0C) = 1440;
+        *(uint32_t*)((uint8_t*)pg + 0x10) = 2;
+        *(dlss_bridge::DlssObj**)((uint8_t*)pg + 0x20) = &failObj;
+        dlss_bridge::o_DlssCrtCb = freeing_cb;
+        dlss_bridge::g_dlss.overrideOn.store(1);
+        dlss_bridge::g_dlss.preset.store(13);
+        dlss_bridge::g_dlss.fallbackAutoPreset.store(false);
+        const uint8_t cbRet = dlss_bridge::hk_DlssCrtCb(pg);
+        const bool h1Ok = (cbRet == 0) && dlss_bridge::g_dlss.fallbackAutoPreset.load() &&
+                          (failObj.active.outW == 0xFFFFFFFFu);
+        failObj.flags = 0x03;
+        g_synRelCalls = 0;
+        dlss_bridge::hk_DlssUpdate(&failObj, dims, 1);
+        const bool d5Ok = (failObj.active.preset == 0) && dlss_bridge::g_dlss.presetClamped.load();
+        check(h1Ok && d5Ok, "H-1/D-5: hk_DlssCrtCb survives freed arg (PAGE_NOACCESS) and falls back once to Auto");
+        dlss_bridge::o_DlssCrtCb = nullptr;
+        dlss_bridge::g_dlss.overrideOn.store(0);
+        dlss_bridge::g_dlss.fallbackAutoPreset.store(false);
+        VirtualFree(pg, 0, MEM_RELEASE);
+    }
+
     dlss_bridge::g_rmPtrGlobal = nullptr;
     dlss_bridge::g_rmMinHOff = 0;
 
@@ -610,10 +660,24 @@ int wmain(int argc, wchar_t** argv)
     DeleteFileW(fakeDxgi);
     const bool wroteOptiWinmm = write_fake_pe64_dll(fakeWinmm, "OptiScaler.dll");
     const bool posOptiWinmm = wroteOptiWinmm && dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+
+    // M-2: winhttp.dll & version.dll candidates
+    DeleteFileW(fakeWinmm);
+    wchar_t fakeWinhttp[MAX_PATH], fakeVer[MAX_PATH];
+    _snwprintf_s(fakeWinhttp, _countof(fakeWinhttp), _TRUNCATE, L"%s\\winhttp.dll", fakeDir);
+    _snwprintf_s(fakeVer, _countof(fakeVer), _TRUNCATE, L"%s\\version.dll", fakeDir);
+    const bool posOptiWinhttp = write_fake_pe64_dll(fakeWinhttp, "OptiScaler.dll") &&
+                                dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+    DeleteFileW(fakeWinhttp);
+    const bool negPlainVer = write_fake_pe64_dll(fakeVer, "Swiftcast.dll") &&
+                             !dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
+    const bool posOptiVer = write_fake_pe64_dll(fakeVer, "OptiScaler.dll") &&
+                            dlss_bridge::detect_optiscaler_in_dir(fakeDir, reason, _countof(reason));
     clean_dir_tree(fakeDir);
-    check(negClean && negReshade && negPlainWinmm && posOptiDxgi && posOptiWinmm,
-          "OptiScaler PE detector: clean=%d ini+ReShade=%d plainWinmm=%d optiDxgi=%d optiWinmm=%d",
-          negClean, negReshade, negPlainWinmm, posOptiDxgi, posOptiWinmm);
+    check(negClean && negReshade && negPlainWinmm && posOptiDxgi && posOptiWinmm &&
+          posOptiWinhttp && negPlainVer && posOptiVer,
+          "OptiScaler PE detector: clean=%d ini+ReShade=%d plainWinmm=%d optiDxgi=%d optiWinmm=%d winhttp=%d plainVer=%d optiVer=%d",
+          negClean, negReshade, negPlainWinmm, posOptiDxgi, posOptiWinmm, posOptiWinhttp, negPlainVer, posOptiVer);
 
     // 6) Live D3D11 hardware tests (RCAS + real NGX DLSS; WARP fallback in --no-game mode)
     ID3D11Device* dev = nullptr;

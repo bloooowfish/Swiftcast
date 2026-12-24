@@ -235,7 +235,7 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
     ctx->CSGetUnorderedAccessViews(0, 1, oldUavs);
     ctx->CSGetConstantBuffers(0, 1, oldCbs);
 
-    ctx->CopyResource(g_rcas.scratchTex, outTex);
+    ctx->CopySubresourceRegion(g_rcas.scratchTex, 0, 0, 0, 0, outTex, 0, nullptr);
 
     D3D11_MAPPED_SUBRESOURCE ms = {};
     if (SUCCEEDED(ctx->Map(g_rcas.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {

@@ -143,7 +143,7 @@ static bool parse_hotkey(const wchar_t* spec, Hotkey* out)
                 const int fn = (tlen == 2) ? (p[1] - L'0') : ((p[1] - L'0') * 10 + (p[2] - L'0'));
                 if (fn < 1 || fn > 24) return false;
                 vk = (UINT)(VK_F1 + fn - 1);
-                swprintf_s(keyName, L"F%d", fn);
+                _snwprintf_s(keyName, _countof(keyName), _TRUNCATE, L"F%d", fn);
             } else {
                 return false;
             }
@@ -303,13 +303,13 @@ static void tip(wchar_t* d, size_t n)
 {
     int on = 0, inst = 0;
     for (int f = 0; f < F_COUNT; ++f) { inst += g_feat[f].installed; on += g_feat[f].installed && g_feat[f].on.load(); }
-    swprintf_s(d, n, S().trayTipFmt, SWIFTCAST_VERSION, on, inst);
+    _snwprintf_s(d, n, _TRUNCATE, S().trayTipFmt, SWIFTCAST_VERSION, on, inst);
 }
 static void menu_status_text(wchar_t* d, size_t n)
 {
     int on = 0, inst = 0;
     for (int f = 0; f < F_COUNT; ++f) { inst += g_feat[f].installed; on += g_feat[f].installed && g_feat[f].on.load(); }
-    swprintf_s(d, n, S().menuStatusFmt, SWIFTCAST_VERSION, on, inst);
+    _snwprintf_s(d, n, _TRUNCATE, S().menuStatusFmt, SWIFTCAST_VERSION, on, inst);
 }
 
 static bool icon_add(HWND h)
@@ -381,7 +381,7 @@ static TileState tile_state(int f)
 static void describe_tile(int f, wchar_t* d, size_t n)
 {
     const TileState t = tile_state(f);
-    swprintf_s(d, n, L"[%s] %-26s %s%s%s", t.on ? L"x" : L" ", feat_text(f).name, t.label, *t.tag ? L" - " : L"", t.tag);
+    _snwprintf_s(d, n, _TRUNCATE, L"[%s] %-26s %s%s%s", t.on ? L"x" : L" ", feat_text(f).name, t.label, *t.tag ? L" - " : L"", t.tag);
 }
 static void dxgi_status(wchar_t* d, size_t n, Tone* tone)
 {
@@ -543,17 +543,17 @@ static size_t format_diag(wchar_t* out, size_t cap)
         const TileState ts = tile_state(f);
         const int tgt = kFeat[f].target;
         wchar_t rva[16];
-        if (r.ok[tgt]) swprintf_s(rva, L"+%08X", r.rva[tgt]);
-        else wcscpy_s(rva, L"UNRESOLVED");
+        if (r.ok[tgt]) _snwprintf_s(rva, _countof(rva), _TRUNCATE, L"+%08X", r.rva[tgt]);
+        else wcsncpy_s(rva, _countof(rva), L"UNRESOLVED", _TRUNCATE);
         wchar_t stBuf[128];
         if (ts.tone == T_BAD && g_feat[f].installed) {
             wchar_t mod[64] = {};
             if (feat_overwriter(f, mod, ARRAYSIZE(mod)) && mod[0])
-                swprintf_s(stBuf, L"%s [%s]", ts.label, mod);
+                _snwprintf_s(stBuf, _countof(stBuf), _TRUNCATE, L"%s [%s]", ts.label, mod);
             else
-                wcscpy_s(stBuf, ts.label);
+                wcsncpy_s(stBuf, _countof(stBuf), ts.label, _TRUNCATE);
         } else {
-            wcscpy_s(stBuf, ts.label);
+            wcsncpy_s(stBuf, _countof(stBuf), ts.label, _TRUNCATE);
         }
         app(L"  %-20hs %-10s %s%s%s (%s)\r\n",
             kFeat[f].key, rva, stBuf, *ts.tag ? L" / " : L"", ts.tag, feat_text(f).name);
@@ -825,8 +825,8 @@ static bool save_win_pos(HWND h)
     if (!GetWindowRect(h, &wr)) return false;
     ensure_parent_dir(g_iniPath);
     wchar_t vx[24], vy[24];
-    swprintf_s(vx, L"%ld", wr.left);
-    swprintf_s(vy, L"%ld", wr.top);
+    _snwprintf_s(vx, _countof(vx), _TRUNCATE, L"%ld", wr.left);
+    _snwprintf_s(vy, _countof(vy), _TRUNCATE, L"%ld", wr.top);
     const bool okX = WritePrivateProfileStringW(L"swiftcast", L"ui_x", vx, g_iniPath) != FALSE;
     const bool okY = WritePrivateProfileStringW(L"swiftcast", L"ui_y", vy, g_iniPath) != FALSE;
     return okX && okY;
@@ -856,20 +856,21 @@ static bool load_win_pos(int* outX, int* outY)
 
 static bool save_ini()
 {
-    ensure_parent_dir(g_iniPath);
+    if (!ensure_ini_utf16le(g_iniPath)) return false;
+    if (!WritePrivateProfileStringW(L"swiftcast", L"cfg_ver", L"2", g_iniPath)) return false;
     wchar_t v[32];
     for (int f = 0; f < F_COUNT; ++f) {
         int val = 0;
         if (g_want[f]) val = g_feat[f].requested ? g_feat[f].requested : kFeat[f].iniOnVal;
-        swprintf_s(v, L"%d", val);
-        wchar_t key[40]; swprintf_s(key, L"%hs", kFeat[f].key);
+        _snwprintf_s(v, _countof(v), _TRUNCATE, L"%d", val);
+        wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
         if (!WritePrivateProfileStringW(L"swiftcast", key, v, g_iniPath)) return false;
     }
     const int l = g_wantLat < 0 ? 0 : g_wantLat > 16 ? 16 : g_wantLat;
-    swprintf_s(v, L"%d", l);
+    _snwprintf_s(v, _countof(v), _TRUNCATE, L"%d", l);
     if (!WritePrivateProfileStringW(L"swiftcast", L"dxgi_max_latency", v, g_iniPath)) return false;
     auto put_i = [&](const wchar_t* k, int val) -> bool {
-        swprintf_s(v, L"%d", val);
+        _snwprintf_s(v, _countof(v), _TRUNCATE, L"%d", val);
         return WritePrivateProfileStringW(L"swiftcast", k, v, g_iniPath) != FALSE;
     };
     if (!put_i(L"dlss_override", dlss_bridge::g_dlss.overrideOn.load())) return false;
@@ -900,7 +901,7 @@ static void load_want_from_ini()
 {
     for (int f = 0; f < F_COUNT; ++f) {
         const int def = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
-        wchar_t key[40]; swprintf_s(key, L"%hs", kFeat[f].key);
+        wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
         g_want[f] = GetPrivateProfileIntW(L"swiftcast", key, def, g_iniPath) != 0 ? 1 : 0;
     }
     g_wantLat = (int)GetPrivateProfileIntW(L"swiftcast", L"dxgi_max_latency", g_cfg.maxLatency, g_iniPath);
@@ -937,7 +938,7 @@ static void open_logs()
     if (!p_ShellExecuteW || g_test) return;
     if (g_logPath[0] && GetFileAttributesW(g_logPath) != INVALID_FILE_ATTRIBUTES) {
         wchar_t arg[MAX_PATH + 32];
-        swprintf_s(arg, L"/select,\"%s\"", g_logPath);
+        _snwprintf_s(arg, _countof(arg), _TRUNCATE, L"/select,\"%s\"", g_logPath);
         if ((INT_PTR)p_ShellExecuteW(nullptr, L"open", L"explorer.exe", arg, nullptr, SW_SHOWNORMAL) > 32)
             return;
     }

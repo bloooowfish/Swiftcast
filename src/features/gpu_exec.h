@@ -337,16 +337,28 @@ static int gpu_shadow_pool_acquire(ID3D11DeviceContext* d3dCtx, ID3D11Texture2D*
     return slot;
 }
 
-static inline uint32_t gpu_count_subview_draws(const GpuCmdEntry* subEntries, uint32_t subCount, uint32_t limit)
+// Counts raster draws (op 5..7) up to limit and verifies the sub-view contains no non-raster/state/copy/subview ops.
+static inline uint32_t gpu_analyze_shadow_subview(const GpuCmdEntry* subEntries, uint32_t subCount,
+                                                  uint32_t limit, bool* outSafe)
 {
-    if (!subEntries || subCount == 0) return 0;
+    if (!subEntries || subCount == 0) {
+        if (outSafe) *outSafe = true;
+        return 0u;
+    }
+    bool safe = true;
     uint32_t n = 0;
-    for (uint32_t i = 0; i < subCount && n < limit; ++i) {
+    for (uint32_t i = 0; i < subCount; ++i) {
         const uint8_t* cmd = (const uint8_t*)subEntries[i].cmd;
         if (!cmd) continue;
         const uint32_t op = *(const uint32_t*)cmd;
-        if (op >= 5u && op <= 9u) ++n;
+        if (op >= 5u && op <= 7u) {
+            if (n < limit) ++n;
+        } else if (op == 0u || op == 4u || (op >= 8u && op <= 9u) ||
+                   (op >= 0xBu && op <= 0xEu) || op == 0x13u || op == 0x14u || op == 0x15u) {
+            safe = false;
+        }
     }
+    if (outSafe) *outSafe = safe;
     return n;
 }
 
@@ -543,14 +555,24 @@ static inline bool gpu_is_fast_full_copy(const uint8_t* cmd, ID3D11Resource** ou
     return true;
 }
 
+static void gpu_exec_sync_relays();
+
 static int64_t __fastcall hk_GpuRtFrame(void* immCtx, const GpuCmdEntry* entries, uint32_t count)
 {
-    if (g_gpuExecNeedRelease.exchange(0, std::memory_order_acq_rel)) {
+    const bool didRel = g_gpuExecNeedRelease.exchange(0, std::memory_order_acq_rel) != 0;
+    const bool didRst = g_gpuExecNeedReset.exchange(0, std::memory_order_acq_rel) != 0;
+    if (didRel) {
         gpu_exec_shutdown();
-    } else if (g_gpuExecNeedReset.exchange(0, std::memory_order_acq_rel)) {
-        gpu_exec_reset_frame();
     } else {
         gpu_exec_reset_frame();
+    }
+    if (didRel || didRst) {
+        gpu_exec_sync_relays();
+    }
+    const bool anyOn = (g_feat[F_GPU_COPY].on.load(std::memory_order_relaxed) != 0) ||
+                       (g_feat[F_GPU_SHADOW].on.load(std::memory_order_relaxed) != 0);
+    if (!anyOn) {
+        return o_GpuRtFrame(immCtx, entries, count);
     }
     const int64_t ret = o_GpuRtFrame(immCtx, entries, count);
     gpu_copy_invalidate_all();
@@ -610,6 +632,10 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             g_rtShadow.vpHash = gpu_vp_hash_from_vp(cmd);
             break;
         }
+        case 2: { // CommandSetViewports (multi-viewport state, 0x7C bytes at +4..+0x7F)
+            g_rtShadow.vpHash = gpu_hash_bytes(cmd + 4, 0x7Cu, 0xD6E8FEB86659FD93ull);
+            break;
+        }
         case 4: { // CommandClear
             const uint32_t flags = *(const uint32_t*)(cmd + 4);
             // Shadow cache hit lookahead (only in main view 30 with single depth-only clear 1.0f)
@@ -623,9 +649,11 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                     const uint8_t* nxt = (const uint8_t*)entries[j].cmd;
                     if (!nxt) continue;
                     const uint32_t nop = *(const uint32_t*)nxt;
-                    if (nop == 1u && idxVp < 0) {
+                    if ((nop == 1u || nop == 2u) && idxVp < 0) {
                         idxVp = (int)j;
-                        expectVpHash = gpu_vp_hash_from_vp(nxt);
+                        expectVpHash = (nop == 1u)
+                            ? gpu_vp_hash_from_vp(nxt)
+                            : gpu_hash_bytes(nxt + 4, 0x7Cu, 0xD6E8FEB86659FD93ull);
                     } else if (nop == 0x13u) {
                         idxSub = (int)j;
                         break;
@@ -904,9 +932,10 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                 }
                 break;
             }
-            const uint32_t draws = gpu_count_subview_draws(subEntries, subCount, kGpuShadowLazyMinDraws);
-            if (draws == 0u) {
-                nt_add(g_gpuShadowSkippedTiny, 1);
+            bool safeForCache = false;
+            const uint32_t draws = gpu_analyze_shadow_subview(subEntries, subCount, kGpuShadowLazyMinDraws, &safeForCache);
+            if (!safeForCache || draws == 0u) {
+                if (safeForCache && draws == 0u) nt_add(g_gpuShadowSkippedTiny, 1);
                 const uint32_t fx = gpu_scan_subview_effects(subEntries, subCount);
                 if (fx & 1u) {
                     if (g_shResidentSlot >= 0) {
@@ -1055,7 +1084,9 @@ static void gpu_exec_sync_relays()
     if (!g_gpuExecHooksInstalled) return;
     const bool anyOn = (g_feat[F_GPU_COPY].on.load(std::memory_order_acquire) != 0) ||
                        (g_feat[F_GPU_SHADOW].on.load(std::memory_order_acquire) != 0);
-    InterlockedExchangePointer((PVOID volatile*)g_gpuRtRelaySlot, anyOn ? g_gpuRtDetourPtr : (void*)o_GpuRtFrame);
+    const bool pending = (g_gpuExecNeedRelease.load(std::memory_order_acquire) != 0) ||
+                         (g_gpuExecNeedReset.load(std::memory_order_acquire) != 0);
+    InterlockedExchangePointer((PVOID volatile*)g_gpuRtRelaySlot, (anyOn || pending) ? g_gpuRtDetourPtr : (void*)o_GpuRtFrame);
     InterlockedExchangePointer((PVOID volatile*)g_gpuExecRelaySlot, anyOn ? g_gpuExecDetourPtr : (void*)o_GpuExecCmd);
 }
 
