@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.0](https://github.com/bloooowfish/Swiftcast/compare/v1.1.0...v1.2.0) (2026-12-24)
+
+
+### Features
+
+* add lossless GPU optimizations, native DLSS enhancement, and 4-tab UI ([#5](https://github.com/bloooowfish/Swiftcast/issues/5)) ([c835e13](https://github.com/bloooowfish/Swiftcast/commit/c835e1302cce81345766bd8e77d36e190f28ab02))
+* **dlss:** add native NVIDIA NGX DLSS enhancement bridge, HUD-free post-DLSS RCAS sharpening, and PE-verified OptiScaler coexistence ([c835e13](https://github.com/bloooowfish/Swiftcast/commit/c835e1302cce81345766bd8e77d36e190f28ab02))
+* **gpu:** add 4 lossless D3D11 pipeline optimizations (gpu_copy_dedup, gpu_shadow_cache, gpu_query_dnf, gpu_cmd_batch) ([c835e13](https://github.com/bloooowfish/Swiftcast/commit/c835e1302cce81345766bd8e77d36e190f28ab02))
+* **ui:** expand Direct2D tray UI to 4 tabs with per-category toggles, live DLSS controls, and UTF-16LE INI persistence ([c835e13](https://github.com/bloooowfish/Swiftcast/commit/c835e1302cce81345766bd8e77d36e190f28ab02))
+
 ## [1.1.0](https://github.com/bloooowfish/Swiftcast/compare/v1.0.2...v1.1.0) (2026-12-20)
 
 
