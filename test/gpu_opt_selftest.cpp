@@ -938,13 +938,24 @@ static void test_gpu_shadow(uint8_t* base)
         fShSrv.init(16, 16, 33360, 0, shTexSrv, shDsvSrv);
         *(ID3D11ShaderResourceView**)(fShSrv.raw + 0x70) = shOrigSrv;
         FakeCmdRt bindSrv; bindSrv.numRtv = 1; bindSrv.rtv[0] = &fDummyRtv; bindSrv.dsv = &fShSrv;
+        FakeCmdCb dummyCb; dummyCb.fn = &dummy_ext_cb;
         GpuCmdEntry listTwoSrv[] = {
             {0xC3000032u, 0, &bindSrv}, {0xC3000033u, 0, &clrD1}, {0xC3000034u, 0, &sv32},
             {0xC3000040u, 0, &bindSrv}, {0xC3000041u, 0, &clrD1}, {0xC3000042u, 0, &sv33},
             {0xC5000032u, 0, &bindSrv}, {0xC5000033u, 0, &clrD1}, {0xC5000034u, 0, &sv32},
             {0xC5000040u, 0, &bindSrv}, {0xC5000041u, 0, &clrD1}, {0xC5000042u, 0, &sv33},
         };
+        GpuCmdEntry listTwoSrvCb[] = {
+            {0xC3000032u, 0, &bindSrv}, {0xC3000033u, 0, &clrD1}, {0xC3000034u, 0, &sv32},
+            {0xC3000040u, 0, &bindSrv}, {0xC3000041u, 0, &clrD1}, {0xC3000042u, 0, &sv33},
+            {0xC5000032u, 0, &bindSrv}, {0xC5000033u, 0, &clrD1}, {0xC5000034u, 0, &sv32},
+            {0xC5000040u, 0, &bindSrv}, {0xC5000041u, 0, &clrD1}, {0xC5000042u, 0, &sv33},
+            {0xC5000050u, 0, &dummyCb},
+        };
+        gpu_release_shadow_textures();
+        const long long alSrv0 = g_gpuShadowAllocs.load();
         const long long sw0 = g_gpuShadowSrvSwaps.load();
+        const long long zcSrv0 = g_gpuShadowZeroCopy.load();
         const long long rsSrv0 = g_gpuShadowRestores.load();
         g_subViewLog.clear();
         *(uint64_t*)(g_fakeImm + 1008 + 2 * 24) = (uint64_t)&fShSrv;
@@ -954,10 +965,27 @@ static void test_gpu_shadow(uint8_t* base)
         const bool restoredPtr = (*(ID3D11ShaderResourceView**)(fShSrv.raw + 0x70) == shOrigSrv);
         const bool cacheCleared = (*(uint64_t*)(g_fakeImm + 1008 + 2 * 24) == 0) &&
                                   ((*(uint32_t*)(g_fakeImm + 1768) & (1u << 2)) == 0);
-        check(g_gpuShadowSrvSwaps.load() == sw0 + 2 && g_gpuShadowRestores.load() == rsSrv0 &&
+        check(g_gpuShadowAllocs.load() == alSrv0 + 1 &&
+              g_gpuShadowSrvSwaps.load() == sw0 + 1 &&
+              g_gpuShadowZeroCopy.load() == zcSrv0 + 2 &&
+              g_gpuShadowRestores.load() == rsSrv0 &&
               g_subViewLog.size() == 2 && restoredPtr && cacheCleared && !g_shSrvSwap.active,
-              "G-P4 SRV-swap 2-light shared DSV: swaps=%lld restores=%lld origSrvRestored=%d cacheCleared=%d",
-              g_gpuShadowSrvSwaps.load() - sw0, g_gpuShadowRestores.load() - rsSrv0, restoredPtr ? 1 : 0, cacheCleared ? 1 : 0);
+              "G-P4 SRV-swap 2-light shared DSV: allocs=%lld swaps=%lld zeroCopy=%lld restores=%lld origSrv=%d cacheCleared=%d",
+              g_gpuShadowAllocs.load() - alSrv0, g_gpuShadowSrvSwaps.load() - sw0,
+              g_gpuShadowZeroCopy.load() - zcSrv0, g_gpuShadowRestores.load() - rsSrv0,
+              restoredPtr ? 1 : 0, cacheCleared ? 1 : 0);
+        const long long sw1 = g_gpuShadowSrvSwaps.load();
+        const long long zcSrv1 = g_gpuShadowZeroCopy.load();
+        const long long rsSrv1 = g_gpuShadowRestores.load();
+        const int cb0 = g_extCbCalls;
+        hk_GpuRtFrame(g_fakeImm, listTwoSrvCb, _countof(listTwoSrvCb));
+        check(g_gpuShadowSrvSwaps.load() == sw1 + 1 &&
+              g_gpuShadowZeroCopy.load() == zcSrv1 + 2 &&
+              g_gpuShadowRestores.load() == rsSrv1 &&
+              g_extCbCalls == cb0 + 1 && !g_shSrvSwap.active,
+              "G-P4 SRV-swap 2-light + trailing op 0xE: swaps=%lld zeroCopy=%lld restores=%lld cb=%d",
+              g_gpuShadowSrvSwaps.load() - sw1, g_gpuShadowZeroCopy.load() - zcSrv1,
+              g_gpuShadowRestores.load() - rsSrv1, g_extCbCalls - cb0);
         g_shTestDsv = shDsv;
         shOrigSrv->Release();
         shDsvSrv->Release();

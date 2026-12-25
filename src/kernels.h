@@ -39,6 +39,7 @@ KERN_TARGET("avx") static inline __m128 add_o128_vex(__m128 a, __m128 b) { __m12
 KERN_TARGET("avx") static inline __m128 mul_o128_vex(__m128 a, __m128 b) { __m128 r; __asm__("%{vex3%} vmulps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 KERN_TARGET("avx") static inline __m256 add_o256(__m256 a, __m256 b) { __m256 r; __asm__("%{vex3%} vaddps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 KERN_TARGET("avx") static inline __m256 mul_o256(__m256 a, __m256 b) { __m256 r; __asm__("%{vex3%} vmulps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
+KERN_TARGET("avx") static inline __m256 sub_o256(__m256 a, __m256 b) { __m256 r; __asm__("%{vex3%} vsubps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 #else
 #error "kernels.h: ordered NaN-propagating arithmetic needs clang inline asm"
 #endif

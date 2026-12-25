@@ -237,10 +237,84 @@ static void test_chainwake(uint8_t* base)
 
     // 1) 100 batches x 64 jobs with chain_wake ON
     long long mEv = 0, cEv = 0, kEv = 0;
+    const long long sk0 = g_chainSkipScans.load();
     run_batches(100, true, &mEv, &cEv, &kEv);
+    const long long skDelta = g_chainSkipScans.load() - sk0;
     check(g_jobsDone.load() == 6400 && mEv <= 100 && kEv == 0 && cEv > 0,
-          "ON (100 batches x 64 jobs): done=%lld/6400 mainEv=%lld (<=1/batch) chainWakes=%lld origMock=%lld",
-          g_jobsDone.load(), mEv, cEv, kEv);
+          "ON (100 batches x 64 jobs): done=%lld/6400 mainEv=%lld (<=1/batch) chainWakes=%lld skipScans=%lld origMock=%lld",
+          g_jobsDone.load(), mEv, cEv, skDelta, kEv);
+
+    // 1b) Rapid burst deadlock stress tests (2-thread & 16-thread pools)
+    auto stress_pool = [&](int nThr, int nBatches, bool* outTimedOut, long long* outDone, long long* outSkip) {
+        *outTimedOut = false;
+        *outDone = 0;
+        const long long s0 = g_chainSkipScans.load();
+        std::vector<TestWorker> ws(nThr);
+        std::vector<uint8_t*> wps(nThr);
+        TestPool tp;
+        HANDLE pEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        HANDLE dEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        tp.set_threads(wps.data(), (uint32_t)nThr, pEv);
+        for (int i = 0; i < nThr; ++i) {
+            ws[i].init(tp.data, CreateEventW(nullptr, FALSE, FALSE, nullptr));
+            wps[i] = ws[i].data;
+        }
+        *g_ringHead = 0; *rwTail = 0;
+        g_jobsDone.store(0);
+        std::vector<std::thread> ths;
+        for (int i = 0; i < nThr; ++i) ths.emplace_back([&, i] { enterFn(ws[i].data); });
+        for (int t = 0; t < 200; ++t) {
+            int slp = 0;
+            for (int i = 0; i < nThr; ++i) if (*(volatile LONG*)(ws[i].data + 0x38) == 0) ++slp;
+            if (slp == nThr) break;
+            Sleep(1);
+        }
+        uint64_t itemsBuf[64];
+        for (int b = 0; b < nBatches; ++b) {
+            const long long db = g_jobsDone.load();
+            ResetEvent(dEv);
+            TestJobList jl;
+            jl.cursor.store(0); jl.count = 64; jl.items = itemsBuf;
+            for (int i = 0; i < 64; ++i) itemsBuf[i] = (uint64_t)i;
+            EnterCriticalSection(g_ringCs);
+            uint32_t tail = *rwTail;
+            uint64_t* slot = (uint64_t*)(g_ringBuf + 152ull * tail);
+            memset(slot, 0, 152);
+            slot[7] = (uint64_t)(uintptr_t)&next_job_fn;
+            slot[8] = (uint64_t)(uintptr_t)&jl;
+            slot[17] = (uint64_t)(uintptr_t)&dEv;
+            *rwTail = (tail + 1u) & 0x7Fu;
+            LeaveCriticalSection(g_ringCs);
+            wakeAll(tp.data);
+            if (WaitForSingleObject(dEv, 5000) != WAIT_OBJECT_0) { *outTimedOut = true; break; }
+            DWORD t0 = GetTickCount();
+            while (g_jobsDone.load() < db + 64) {
+                if (GetTickCount() - t0 > 5000) { *outTimedOut = true; break; }
+                Sleep(0);
+            }
+            if (*outTimedOut) break;
+        }
+        for (int i = 0; i < nThr; ++i) *(volatile uint8_t*)(ws[i].data + 0x34) = 1;
+        for (int i = 0; i < nThr; ++i) {
+            InterlockedExchangeAdd((volatile LONG*)(ws[i].data + 0x38), 1);
+            ::SetEvent(*(HANDLE*)(ws[i].data + 0x40));
+        }
+        for (auto& tt : ths) tt.join();
+        for (int i = 0; i < nThr; ++i) CloseHandle(*(HANDLE*)(ws[i].data + 0x40));
+        CloseHandle(dEv);
+        CloseHandle(pEv);
+        *outDone = g_jobsDone.load();
+        *outSkip = g_chainSkipScans.load() - s0;
+    };
+    bool to2 = false, to16 = false;
+    long long d2 = 0, d16 = 0, sk2 = 0, sk16 = 0;
+    stress_pool(2, 60, &to2, &d2, &sk2);
+    stress_pool(16, 60, &to16, &d16, &sk16);
+    check(!to2 && d2 == 60 * 64 && !to16 && d16 == 60 * 64 && (skDelta + sk2 + sk16) > 0,
+          "C-C2 stress 2-thr(%lld/%d) & 16-thr(%lld/%d) deadlock-free, skipScans total=%lld",
+          d2, 60 * 64, d16, 60 * 64, skDelta + sk2 + sk16);
+    // Reset ring before continuing on 8-worker pool
+    *g_ringHead = 0; *rwTail = 0;
 
     // 2) Runtime OFF -> original WakeAllThreads runs, mock_set_event fires, no chain wakes
     check(feature_set(F_CHAINWAKE, false) == 1 && g_feat[F_CHAINWAKE].on.load() == 0, "runtime OFF: worker_chain_wake disabled");
@@ -470,12 +544,14 @@ static void test_staging_pool(uint8_t* base)
 
     // 2) In-place reuse + Upload -> Map SLIST pool hit (DynBuf)
     init_db(db, 512, 0);
+    const long long rh0 = g_stagingPool.regHits.load();
     void* p0 = mapFn(db, 0, 256, 0);
     void* p1 = mapFn(db, 0, 256, 0);
     void* p2 = mapFn(db, 0, 200, 0);
-    check(p0 != nullptr && p1 == p0 && p2 == p0 && g_stagingPool.reused.load() >= 2 && g_hybrid.liveAllocs.load() == 1,
-          "in-place reuse: 3 Maps -> same ptr %p, reused=%lld, liveAllocs=%lld",
-          p0, g_stagingPool.reused.load(), g_hybrid.liveAllocs.load());
+    check(p0 != nullptr && p1 == p0 && p2 == p0 && g_stagingPool.reused.load() >= 2 &&
+          g_stagingPool.regHits.load() - rh0 >= 2 && g_hybrid.liveAllocs.load() == 1,
+          "in-place reuse: 3 Maps -> same ptr %p, reused=%lld, regHits+%lld, liveAllocs=%lld",
+          p0, g_stagingPool.reused.load(), g_stagingPool.regHits.load() - rh0, g_hybrid.liveAllocs.load());
 
     upFn(db, &dxCtx);
     check(*(void**)(db + g_stagingOff) == nullptr && g_stagingPool.poolPushes.load() >= 1 && g_hybrid.liveAllocs.load() == 1,
@@ -486,7 +562,68 @@ static void test_staging_pool(uint8_t* base)
     void* p3 = mapFn(db, 0, 256, 0);
     check(p3 == p0 && g_stagingPool.poolHits.load() >= 1 && g_hybrid.totalAllocs.load() == allocsBefore,
           "second Map hits SLIST pool with 0 AllocatorHybrid::Allocate calls (hits=%lld)", g_stagingPool.poolHits.load());
+
+#ifndef VERIFY_EQUIVALENCE
+    // C-C1 CS-bypass proof: hold poolArea+344 CS on a helper thread while reusing & uploading a registered block.
+    {
+        CRITICAL_SECTION* poolCs = (CRITICAL_SECTION*)(g_hybrid.poolArea + 344);
+        InitializeCriticalSection(poolCs);
+        static uint8_t fakeChunkTable[64] = {};
+        void* pChunks = fakeChunkTable;
+        const uint32_t maxCh = 1u;
+        memcpy(g_hybrid.poolArea + 272, &pChunks, 8);
+        memcpy(g_hybrid.poolArea + 304, &maxCh, 4);
+        HANDLE evLocked = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        HANDLE evRelease = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        std::thread holder([&] {
+            EnterCriticalSection(poolCs);
+            SetEvent(evLocked);
+            WaitForSingleObject(evRelease, 5000);
+            LeaveCriticalSection(poolCs);
+        });
+        WaitForSingleObject(evLocked, 5000);
+        const long long rhCs0 = g_stagingPool.regHits.load();
+        void* pReuseCs = mapFn(db, 0, 200, 0);
+        upFn(db, &dxCtx);
+        const bool csBypassed = (pReuseCs == p0 && g_stagingPool.regHits.load() >= rhCs0 + 2);
+        SetEvent(evRelease);
+        holder.join();
+        CloseHandle(evLocked);
+        CloseHandle(evRelease);
+        memset(g_hybrid.poolArea + 272, 0, 8);
+        memset(g_hybrid.poolArea + 304, 0, 4);
+        DeleteCriticalSection(poolCs);
+        check(csBypassed, "C-C1 CS-bypass proof: reuse+upload completed while pool CS held (regHits+%lld)",
+              g_stagingPool.regHits.load() - rhCs0);
+    }
+#else
     upFn(db, &dxCtx);
+#endif
+
+    // C-C1 epoch safety: OFF -> free -> realloc smaller -> ON must NOT return stale registered capacity
+    {
+        init_db(db, 1024, 0);
+        void* pEp = mapFn(db, 0, 1024, 0);
+        const size_t capBefore = g_stagingPool.reg_lookup(pEp);
+        upFn(db, &dxCtx);
+        feature_set(F_STAGING, false);
+        const size_t capAfterOff = g_stagingPool.reg_lookup(pEp);
+        // Simulate realloc smaller at same 16B-aligned address while OFF
+        feature_set(F_STAGING, true);
+        alignas(16) uint8_t fakeRaw[128] = {};
+        uint8_t* fakeSmall = fakeRaw + 64;
+        *(uint64_t*)(fakeSmall - 32) = 64ull;
+        *(uint64_t*)(fakeSmall - 24) = 0ull;
+        *(uint16_t*)(fakeSmall - 16) = 1u;
+        g_stagingPool.reg_insert(fakeSmall, 1024);
+        feature_set(F_STAGING, false); // bumps epoch even if pool empty
+        feature_set(F_STAGING, true);
+        const size_t regSmall = g_stagingPool.reg_lookup(fakeSmall);
+        const size_t fastSmall = g_stagingPool.fast_getsize((const uint8_t*)&g_hybrid, fakeSmall);
+        check(capBefore == 1024 && capAfterOff == 0 && regSmall == 0 && fastSmall == 64,
+              "C-C1 epoch safety: drain invalidated stale entry (before=%zu afterOff=%zu regSmall=%zu fastSmall=%zu)",
+              capBefore, capAfterOff, regSmall, fastSmall);
+    }
 
     // 2b) Real production path: VB.Map + IB.Map + UploadDrawBuffers + UploadSRB + Texture::Upload -> SLIST pool reuse
     const PFN_TexUpload savedTexUp = g_texUpload;

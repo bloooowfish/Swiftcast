@@ -45,7 +45,13 @@ struct StagingPool {
     static constexpr USHORT kMaxPerBucket[kBuckets] = {1024, 1024, 1024, 1024, 512, 512, 256, 128, 64, 64};
     static const long long kBatchFlush = 4096;
 
-    enum StatIdx { S_REUSED = 0, S_HITS, S_MISSES, S_PUSHES, S_OVERFLOWS, S_COUNT };
+    enum StatIdx { S_REUSED = 0, S_HITS, S_MISSES, S_PUSHES, S_OVERFLOWS, S_REGHITS, S_COUNT };
+
+    static const size_t kRegCap = 32768;
+    static const size_t kRegMaxProbe = 32;
+    static const uint64_t kRegPtrMask = 0x0000FFFFFFFFFFF0ull;
+    static const uint64_t kRegTagMask = 0xFull;
+    static const uint64_t kRegTombTag = 0xFull;
 
     struct alignas(64) Bucket {
         SLIST_HEADER head;
@@ -57,12 +63,144 @@ struct StagingPool {
     alignas(64) std::atomic<long long> poolMisses{0};
     alignas(64) std::atomic<long long> poolPushes{0};
     alignas(64) std::atomic<long long> poolOverflows{0};
+    alignas(64) std::atomic<long long> regHits{0};
+    alignas(64) std::atomic<uint32_t> regEpoch{1};
+    alignas(64) std::atomic<uint64_t> reg[kRegCap];
 
     static constexpr size_t kSizes[kBuckets] = {64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768};
 
     void init()
     {
         for (int i = 0; i < kBuckets; ++i) InitializeSListHead(&buckets[i].head);
+        regEpoch.store(1u, std::memory_order_relaxed);
+        for (size_t i = 0; i < kRegCap; ++i) reg[i].store(0u, std::memory_order_relaxed);
+    }
+
+    static inline size_t reg_hash(const void* ptr)
+    {
+        uint64_t x = (uint64_t)(uintptr_t)ptr >> 4;
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdull;
+        x ^= x >> 33;
+        return (size_t)(x & (kRegCap - 1));
+    }
+
+    inline uint16_t cur_epoch() const
+    {
+        const uint32_t e = regEpoch.load(std::memory_order_acquire) & 0xFFFFu;
+        return (uint16_t)(e ? e : 1u);
+    }
+
+    inline void bump_epoch()
+    {
+        const uint32_t next = regEpoch.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        if ((next & 0xFFFFu) == 0u) regEpoch.fetch_add(1u, std::memory_order_acq_rel);
+    }
+
+    inline size_t reg_lookup(const void* ptr) const
+    {
+        if (!ptr || (((uintptr_t)ptr & 15u) != 0) || ((uintptr_t)ptr > kRegPtrMask)) return 0;
+        const uint64_t key = (uint64_t)(uintptr_t)ptr;
+        const uint16_t ep = cur_epoch();
+        const size_t h = reg_hash(ptr);
+        for (size_t i = 0; i < kRegMaxProbe; ++i) {
+            const uint64_t val = reg[(h + i) & (kRegCap - 1)].load(std::memory_order_acquire);
+            if (val == 0u) return 0;
+            const uint64_t tag = val & kRegTagMask;
+            if (tag == kRegTombTag) continue;
+            if ((val & kRegPtrMask) == key && (uint16_t)(val >> 48) == ep && tag >= 1u && tag <= (uint64_t)kBuckets)
+                return kSizes[tag - 1u];
+        }
+        return 0;
+    }
+
+    inline void reg_insert(const void* ptr, size_t allocSz)
+    {
+        if (!ptr || (((uintptr_t)ptr & 15u) != 0) || ((uintptr_t)ptr > kRegPtrMask)) return;
+        const int b = bucket_for_alloc(allocSz);
+        if (b < 0 || kSizes[b] != allocSz) return;
+        const uint64_t key = (uint64_t)(uintptr_t)ptr;
+        const uint16_t ep = cur_epoch();
+        const uint64_t newVal = ((uint64_t)ep << 48) | key | (uint64_t)(b + 1);
+        const size_t h = reg_hash(ptr);
+        size_t firstReuse = kRegCap;
+        uint64_t firstReuseVal = 0;
+        for (size_t i = 0; i < kRegMaxProbe; ++i) {
+            const size_t idx = (h + i) & (kRegCap - 1);
+            uint64_t val = reg[idx].load(std::memory_order_acquire);
+            if (val == 0u) {
+                if (firstReuse == kRegCap) { firstReuse = idx; firstReuseVal = val; }
+                break;
+            }
+            const uint64_t tag = val & kRegTagMask;
+            if (tag != kRegTombTag && (val & kRegPtrMask) == key) {
+                reg[idx].store(newVal, std::memory_order_release);
+                return;
+            }
+            if (firstReuse == kRegCap && (tag == kRegTombTag || (uint16_t)(val >> 48) != ep)) {
+                firstReuse = idx;
+                firstReuseVal = val;
+            }
+        }
+        if (firstReuse != kRegCap) {
+            uint64_t expected = firstReuseVal;
+            if (reg[firstReuse].compare_exchange_strong(expected, newVal, std::memory_order_acq_rel, std::memory_order_acquire))
+                return;
+        }
+        for (size_t i = 0; i < kRegMaxProbe; ++i) {
+            const size_t idx = (h + i) & (kRegCap - 1);
+            uint64_t val = reg[idx].load(std::memory_order_acquire);
+            const uint64_t tag = val & kRegTagMask;
+            if (val == 0u || tag == kRegTombTag || (uint16_t)(val >> 48) != ep) {
+                if (reg[idx].compare_exchange_strong(val, newVal, std::memory_order_acq_rel, std::memory_order_acquire))
+                    return;
+            }
+        }
+    }
+
+    inline void reg_erase(const void* ptr)
+    {
+        if (!ptr || (((uintptr_t)ptr & 15u) != 0) || ((uintptr_t)ptr > kRegPtrMask)) return;
+        const uint64_t key = (uint64_t)(uintptr_t)ptr;
+        const size_t h = reg_hash(ptr);
+        for (size_t i = 0; i < kRegMaxProbe; ++i) {
+            const size_t idx = (h + i) & (kRegCap - 1);
+            uint64_t val = reg[idx].load(std::memory_order_acquire);
+            if (val == 0u) return;
+            const uint64_t tag = val & kRegTagMask;
+            if (tag == kRegTombTag) continue;
+            if ((val & kRegPtrMask) == key) {
+                reg[idx].compare_exchange_strong(val, kRegTombTag, std::memory_order_acq_rel, std::memory_order_relaxed);
+                return;
+            }
+        }
+    }
+
+    inline size_t fast_getsize(const uint8_t* alloc, const void* ptr)
+    {
+        if (const size_t rc = reg_lookup(ptr)) {
+            add_stat(S_REGHITS);
+            return rc;
+        }
+        return hybrid_safe_getsize(alloc, ptr);
+    }
+
+    inline void* alloc_block(void* alloc, size_t sz)
+    {
+        size_t allocSz = sz;
+        void* p = try_pop(sz, &allocSz);
+        if (!p) {
+            p = allocopt::vt_alloc(alloc, allocSz, 16);
+            if (p && allocSz <= kMaxSize) reg_insert(p, allocSz);
+        }
+        return p;
+    }
+
+    inline void free_block(void* alloc, void* ptr)
+    {
+        if (!ptr) return;
+        reg_erase(ptr);
+        if (alloc) allocopt::vt_free(alloc, ptr);
     }
 
     inline void flush_stat_array(const long long* c)
@@ -72,6 +210,7 @@ struct StagingPool {
         if (c[S_MISSES])    poolMisses.fetch_add(c[S_MISSES], std::memory_order_relaxed);
         if (c[S_PUSHES])    poolPushes.fetch_add(c[S_PUSHES], std::memory_order_relaxed);
         if (c[S_OVERFLOWS]) poolOverflows.fetch_add(c[S_OVERFLOWS], std::memory_order_relaxed);
+        if (c[S_REGHITS])   regHits.fetch_add(c[S_REGHITS], std::memory_order_relaxed);
     }
 
     inline void add_stat(StatIdx idx)
@@ -130,13 +269,14 @@ struct StagingPool {
     bool try_push(const uint8_t* alloc, void* ptr)
     {
         if (!ptr || (((uintptr_t)ptr & 15) != 0)) return false;
-        const size_t cap = hybrid_safe_getsize(alloc, ptr);
+        const size_t cap = fast_getsize(alloc, ptr);
         const int b = bucket_for_free(cap);
         if (b < 0) return false;
         if (QueryDepthSList(&buckets[b].head) >= kMaxPerBucket[b]) {
             add_stat(S_OVERFLOWS);
             return false;
         }
+        reg_insert(ptr, kSizes[b]);
         InterlockedPushEntrySList(&buckets[b].head, (PSLIST_ENTRY)ptr);
         add_stat(S_PUSHES);
         return true;
@@ -144,6 +284,7 @@ struct StagingPool {
 
     void drain(void* alloc)
     {
+        bump_epoch();
         if (!alloc) return;
         for (int i = 0; i < kBuckets; ++i) {
             PSLIST_ENTRY e = InterlockedFlushSList(&buckets[i].head);

@@ -225,18 +225,24 @@ static void log_stats()
     if (o_ICM) logf("stats ICM   batched, fallbacks=%lld", g_icmFallbacks.load());
     if (o_Q32C || o_Pose) logf("stats final q32 fallbacks=%lld pose fallbacks=%lld", g_q32Fallbacks.load(), g_poseFallbacks.load());
 #endif
-    if (o_WakeAll) logf("stats chainwake mainCalls=%lld mainEvents=%lld chainWakes=%lld", g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load());
-    if (o_UploadSrb) logf("stats staging reused=%lld hits=%lld misses=%lld pushes=%lld overflows=%lld",
+    if (o_WakeAll) logf("stats chainwake mainCalls=%lld mainEvents=%lld chainWakes=%lld spinReclaims=%lld skipScans=%lld",
+                        g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
+                        g_chainSpinReclaims.load(), g_chainSkipScans.load());
+    if (o_UploadSrb) logf("stats staging reused=%lld hits=%lld misses=%lld pushes=%lld overflows=%lld regHits=%lld",
                           g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
-                          g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load());
+                          g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
+                          g_stagingPool.regHits.load());
+    if (o_BoneSpinAcquire) logf("stats bonespin calls=%lld contended=%lld yields=%lld",
+                                g_boneSpinCalls.load(), g_boneSpinContended.load(), g_boneSpinYields.load());
     if (g_occlSnapOn) logf("stats occl snapshot: PrepareOcclusion calls=%lld", g_occlPrepCalls.load());
     if (g_gpuExecHooksInstalled || o_QueryRingPoll || g_gpuBatchInstalled) {
-        logf("stats gpu   copy=%lld (elided=%lld) shadowHits=%lld (zeroCopy=%lld restores=%lld allocs=%lld tiny=%lld) queryReady=%lld (deferred=%lld flushes=%lld) batchRt=%lld srvUnbinds=%lld uavCalls=%lld (saved=%lld)",
+        logf("stats gpu   copy=%lld (elided=%lld) shadowHits=%lld (zeroCopy=%lld swaps=%lld restores=%lld allocs=%lld tiny=%lld) queryReady=%lld (deferred=%lld flushes=%lld) batchRt=%lld srvUnbinds=%lld uavCalls=%lld (saved=%lld) vpSaved=%lld scSaved=%lld",
              g_gpuCopyCalls.load(), g_gpuCopyElided.load(),
-             g_gpuShadowHits.load(), g_gpuShadowZeroCopy.load(), g_gpuShadowRestores.load(),
-             g_gpuShadowAllocs.load(), g_gpuShadowSkippedTiny.load(),
+             g_gpuShadowHits.load(), g_gpuShadowZeroCopy.load(), g_gpuShadowSrvSwaps.load(),
+             g_gpuShadowRestores.load(), g_gpuShadowAllocs.load(), g_gpuShadowSkippedTiny.load(),
              g_gpuQueryReady.load(), g_gpuQueryDeferred.load(), g_gpuQueryFlushes.load(),
-             g_gpuBatchRtCalls.load(), g_gpuBatchSrvUnbinds.load(), g_gpuBatchUavCalls.load(), g_gpuBatchUavSaved.load());
+             g_gpuBatchRtCalls.load(), g_gpuBatchSrvUnbinds.load(), g_gpuBatchUavCalls.load(), g_gpuBatchUavSaved.load(),
+             g_gpuBatchVpSaved.load(), g_gpuBatchScissorSaved.load());
     }
     if (g_cfg.posttick) {
         const long long w = g_nt.walks.load(), nn = g_nt.nodes.load(), sw = g_nt.skipWalks.load(), sa = g_nt.skipActiveNodes.load();

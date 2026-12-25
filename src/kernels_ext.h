@@ -830,9 +830,53 @@ static inline void qs_to_mat4_sse(const float* qs, float* out4x4)
 }
 
 // ---------------------------------------------------------------------------------------------
+// C-C4: 2-bone 256-bit AVX2 qs_to_mat4 (two independent 128-bit lanes, bit-exact with qs_to_mat4_regs_vex).
+// ---------------------------------------------------------------------------------------------
+KERN_TARGET("avx2")
+static inline void qs_to_mat4_2x_avx2(__m256 a0, __m256 a1, __m256 a2, __m256 out[4])
+{
+    const __m256 oneZero = _mm256_set_ps(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    const __m256 neg0 = _mm256_castsi256_ps(_mm256_set_epi32(
+        int(0x80000000), int(0x80000000), int(0x80000000), 0,
+        int(0x80000000), int(0x80000000), int(0x80000000), 0));
+    const __m256 neg1 = _mm256_castsi256_ps(_mm256_set_epi32(
+        int(0x80000000), int(0x80000000), 0, int(0x80000000),
+        int(0x80000000), int(0x80000000), 0, int(0x80000000)));
+    const __m256 v3 = add_o256(a1, a1);
+    const __m256 v4_s = mul_o256(a1, v3); // lane 0 & 4 match _mm_mul_ss(a1, v3)
+    const __m256 v5 = mul_o256(_mm256_shuffle_ps(v3, v3, 165), _mm256_shuffle_ps(a1, a1, 65));
+    const __m256 diag2 = sub_o256(sub_o256(oneZero, v4_s), v5);
+    const __m256 v6 = _mm256_blend_ps(oneZero, diag2, 0x11);
+    __m256 v7 = _mm256_xor_ps(neg0, v5);
+    __m256 v8 = _mm256_xor_ps(mul_o256(_mm256_shuffle_ps(a1, a1, 254), _mm256_shuffle_ps(v3, v3, 26)), neg1);
+    v8 = _mm256_blend_ps(v8, add_o256(v8, oneZero), 0x11);
+    const __m256 r0 = sub_o256(v8, v7);
+    v7 = _mm256_blend_ps(v7, v4_s, 0x11);
+    const __m256 r1_sub = sub_o256(_mm256_xor_ps(neg0, v8), v7);
+    const __m256 r1 = _mm256_shuffle_ps(r1_sub, r1_sub, 177);
+    const __m256 hi = _mm256_shuffle_ps(r1, r1, 0xEE);
+    const __m256 r0_mod = _mm256_blend_ps(r0, hi, 0x33);
+    const __m256 r2 = _mm256_shuffle_ps(r0_mod, v6, 141);
+    const __m256 kM0 = _mm256_set_ps(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    const __m256 kM1 = _mm256_set_ps(0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    const __m256 kM2 = _mm256_set_ps(0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+    const __m256 s0 = mul_o256(a2, kM0);
+    const __m256 s1 = mul_o256(a2, kM1);
+    const __m256 s2 = mul_o256(a2, kM2);
+    const __m256 m0 = add_o256(add_o256(mul_o256(_mm256_shuffle_ps(s0, s0, 0x55), r1), mul_o256(_mm256_shuffle_ps(s0, s0, 0x00), r0)), mul_o256(_mm256_shuffle_ps(s0, s0, 0xAA), r2));
+    const __m256 m1 = add_o256(add_o256(mul_o256(_mm256_shuffle_ps(s1, s1, 0x55), r1), mul_o256(_mm256_shuffle_ps(s1, s1, 0x00), r0)), mul_o256(_mm256_shuffle_ps(s1, s1, 0xAA), r2));
+    const __m256 m2 = add_o256(add_o256(mul_o256(_mm256_shuffle_ps(s2, s2, 0x55), r1), mul_o256(_mm256_shuffle_ps(s2, s2, 0x00), r0)), mul_o256(_mm256_shuffle_ps(s2, s2, 0xAA), r2));
+    const __m256 ones = _mm256_set1_ps(1.0f);
+    out[0] = _mm256_castsi256_ps(_mm256_srli_si256(_mm256_slli_si256(_mm256_castps_si256(m0), 4), 4));
+    out[1] = _mm256_castsi256_ps(_mm256_srli_si256(_mm256_slli_si256(_mm256_castps_si256(m1), 4), 4));
+    out[2] = _mm256_castsi256_ps(_mm256_srli_si256(_mm256_slli_si256(_mm256_castps_si256(m2), 4), 4));
+    out[3] = _mm256_shuffle_ps(a0, _mm256_unpackhi_ps(a0, ones), 196);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Batched bone skinning loop (bench_sub_140271440 @ 0x140271753 / Retail 0x140268E30):
-// Replaces per-bone get4x4ColumnMajor call + 18 haddps + Retail's scalar 3x4->4x3 in-place transpose
-// with inlined SSE qs_to_mat4_regs + transpose-based matrix multiplies + direct packed SIMD store.
+// C-C4 v2: 2-bone 256-bit AVX2 fast path (qs_to_mat4_2x_avx2 + YMM world/invBind muls) with
+// hoisted world broadcasts, cached (poseIdx, pose, flags, ms), and software prefetch ahead.
 // Bit-exact IEEE-754 against original Bench (transpose4x3=0) and Retail (transpose4x3=1).
 // ---------------------------------------------------------------------------------------------
 struct SkinLoopArgs {
@@ -854,6 +898,20 @@ static inline void skinning_build_loop(const SkinLoopArgs* a)
     const __m128 zero = _mm_setzero_ps();
     const __m128 one0 = _mm_set_ss(1.0f);
     const __m128 ib3  = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+
+    const __m256 w0_256 = _mm256_set_m128(w0, w0);
+    const __m256 w1_256 = _mm256_set_m128(w1, w1);
+    const __m256 w2_256 = _mm256_set_m128(w2, w2);
+    const __m256 w0x = _mm256_shuffle_ps(w0_256, w0_256, 0x00), w0y = _mm256_shuffle_ps(w0_256, w0_256, 0x55);
+    const __m256 w0z = _mm256_shuffle_ps(w0_256, w0_256, 0xAA), w0w = _mm256_shuffle_ps(w0_256, w0_256, 0xFF);
+    const __m256 w1x = _mm256_shuffle_ps(w1_256, w1_256, 0x00), w1y = _mm256_shuffle_ps(w1_256, w1_256, 0x55);
+    const __m256 w1z = _mm256_shuffle_ps(w1_256, w1_256, 0xAA), w1w = _mm256_shuffle_ps(w1_256, w1_256, 0xFF);
+    const __m256 w2x = _mm256_shuffle_ps(w2_256, w2_256, 0x00), w2y = _mm256_shuffle_ps(w2_256, w2_256, 0x55);
+    const __m256 w2z = _mm256_shuffle_ps(w2_256, w2_256, 0xAA), w2w = _mm256_shuffle_ps(w2_256, w2_256, 0xFF);
+    const __m256 zero256 = _mm256_setzero_ps();
+    const __m256 one0_256 = _mm256_set_ps(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+    const __m256 ib3_256 = _mm256_set_m128(ib3, ib3);
+
     const uint16_t* bidx = a->boneIdx;
     const uint8_t* skel = a->skelObj;
     const float* inv = a->invBind;
@@ -861,25 +919,128 @@ static inline void skinning_build_loop(const SkinLoopArgs* a)
     const uint64_t count = a->count;
     const int transpose4x3 = a->transpose4x3;
 
-    for (uint64_t k = 0; k < count; ++k, ++bidx, inv += 12, dst += 12) {
-        const uint16_t packed = bidx[0];
-        const uint32_t poseIdx = packed >> 12;
-        const uint32_t bone = packed & 0xFFF;
-        uint8_t* pose = nullptr;
-        memcpy(&pose, skel + 560ULL * poseIdx + 328, 8);
-        const float* tf;
-        if (!pose) {
-            tf = a->defaultTf;
-        } else {
-            const uint8_t* flags = nullptr;
-            memcpy(&flags, pose + 40, 8);
-            if (flags[4ULL * bone] & 2) {
-                tf = a->calcBoneFn(pose, (int32_t)bone);
+    uint32_t cachedPoseIdx = 0xFFFFFFFFu;
+    uint8_t* cachedPose = nullptr;
+    const uint8_t* cachedFlags = nullptr;
+    const uint8_t* cachedMs = nullptr;
+
+    auto ensure_pose = [&](uint32_t poseIdx) {
+        if (poseIdx != cachedPoseIdx) {
+            cachedPoseIdx = poseIdx;
+            memcpy(&cachedPose, skel + 560ULL * poseIdx + 328, 8);
+            if (cachedPose) {
+                memcpy(&cachedFlags, cachedPose + 40, 8);
+                memcpy(&cachedMs, cachedPose + 24, 8);
             } else {
-                const uint8_t* ms = nullptr;
-                memcpy(&ms, pose + 24, 8);
-                tf = (const float*)(ms + 48ULL * bone);
+                cachedFlags = nullptr;
+                cachedMs = nullptr;
             }
+        }
+    };
+
+    auto store_1 = [&](float* outDst, __m128 r0, __m128 r1, __m128 r2) {
+        if (!transpose4x3) {
+            _mm_storeu_ps(outDst + 0, r0);
+            _mm_storeu_ps(outDst + 4, r1);
+            _mm_storeu_ps(outDst + 8, r2);
+        } else {
+            __m128 c0 = r0, c1 = r1, c2 = r2, c3 = zero;
+            _MM_TRANSPOSE4_PS(c0, c1, c2, c3);
+            const __m128 tA = _mm_shuffle_ps(c0, c1, _MM_SHUFFLE(0, 0, 2, 2));
+            const __m128 o0 = _mm_shuffle_ps(c0, tA, _MM_SHUFFLE(2, 0, 1, 0));
+            const __m128 o1 = _mm_shuffle_ps(c1, c2, _MM_SHUFFLE(1, 0, 2, 1));
+            const __m128 tB = _mm_shuffle_ps(c2, c3, _MM_SHUFFLE(0, 0, 2, 2));
+            const __m128 o2 = _mm_shuffle_ps(tB, c3, _MM_SHUFFLE(2, 1, 2, 0));
+            _mm_storeu_ps(outDst + 0, o0);
+            _mm_storeu_ps(outDst + 4, o1);
+            _mm_storeu_ps(outDst + 8, o2);
+        }
+    };
+
+    uint64_t k = 0;
+    while (k < count) {
+        if (k + 3 < count) {
+            _mm_prefetch((const char*)(inv + 36), _MM_HINT_T0);
+            if (cachedMs) {
+                const uint16_t pk = bidx[4];
+                if ((uint32_t)(pk >> 12) == cachedPoseIdx)
+                    _mm_prefetch((const char*)(cachedMs + 48ULL * (pk & 0xFFF)), _MM_HINT_T0);
+            }
+        }
+        const uint16_t pA = bidx[0];
+        const uint32_t piA = pA >> 12;
+        const uint32_t bA = pA & 0xFFF;
+        ensure_pose(piA);
+        const bool dirtyA = (cachedPose != nullptr) && ((cachedFlags[4ULL * bA] & 2u) != 0u);
+
+        if (k + 1 < count && !dirtyA) {
+            const float* tfA = cachedPose ? (const float*)(cachedMs + 48ULL * bA) : a->defaultTf;
+            const uint16_t pB = bidx[1];
+            const uint32_t piB = pB >> 12;
+            const uint32_t bB = pB & 0xFFF;
+            ensure_pose(piB);
+            const bool dirtyB = (cachedPose != nullptr) && ((cachedFlags[4ULL * bB] & 2u) != 0u);
+            if (!dirtyB) {
+                const float* tfB = cachedPose ? (const float*)(cachedMs + 48ULL * bB) : a->defaultTf;
+                const __m256 a0 = _mm256_set_m128(_mm_loadu_ps(tfB + 0), _mm_loadu_ps(tfA + 0));
+                const __m256 a1 = _mm256_set_m128(_mm_loadu_ps(tfB + 4), _mm_loadu_ps(tfA + 4));
+                const __m256 a2 = _mm256_set_m128(_mm_loadu_ps(tfB + 8), _mm_loadu_ps(tfA + 8));
+                __m256 col[4];
+                qs_to_mat4_2x_avx2(a0, a1, a2, col);
+
+                const __m256 t0a = _mm256_blend_ps(_mm256_shuffle_ps(col[0], col[0], 0x1B), zero256, 0x11);
+                const __m256 t1a = _mm256_blend_ps(_mm256_shuffle_ps(col[1], col[1], 0x1B), zero256, 0x11);
+                const __m256 t2a = _mm256_blend_ps(_mm256_shuffle_ps(col[2], col[2], 0x1B), zero256, 0x11);
+                const __m256 t3a = _mm256_blend_ps(_mm256_shuffle_ps(col[3], col[3], 0x1B), one0_256, 0x11);
+                const __m256 u0 = _mm256_unpacklo_ps(t0a, t1a);
+                const __m256 u1 = _mm256_unpackhi_ps(t0a, t1a);
+                const __m256 u2 = _mm256_unpacklo_ps(t2a, t3a);
+                const __m256 u3 = _mm256_unpackhi_ps(t2a, t3a);
+                const __m256 tr0 = _mm256_shuffle_ps(u0, u2, _MM_SHUFFLE(1, 0, 1, 0));
+                const __m256 tr1 = _mm256_shuffle_ps(u0, u2, _MM_SHUFFLE(3, 2, 3, 2));
+                const __m256 tr2 = _mm256_shuffle_ps(u1, u3, _MM_SHUFFLE(1, 0, 1, 0));
+                const __m256 tr3 = _mm256_shuffle_ps(u1, u3, _MM_SHUFFLE(3, 2, 3, 2));
+
+                const __m256 vr0 = add_o256(
+                    add_o256(mul_o256(tr0, w0x), mul_o256(tr1, w0y)),
+                    add_o256(mul_o256(tr2, w0z), mul_o256(tr3, w0w)));
+                const __m256 vr1 = add_o256(
+                    add_o256(mul_o256(tr0, w1x), mul_o256(tr1, w1y)),
+                    add_o256(mul_o256(tr2, w1z), mul_o256(tr3, w1w)));
+                const __m256 vr2 = add_o256(
+                    add_o256(mul_o256(tr0, w2x), mul_o256(tr1, w2y)),
+                    add_o256(mul_o256(tr2, w2z), mul_o256(tr3, w2w)));
+
+                const __m256 ib0 = _mm256_set_m128(_mm_loadu_ps(inv + 12), _mm_loadu_ps(inv + 0));
+                const __m256 ib1 = _mm256_set_m128(_mm_loadu_ps(inv + 16), _mm_loadu_ps(inv + 4));
+                const __m256 ib2 = _mm256_set_m128(_mm_loadu_ps(inv + 20), _mm_loadu_ps(inv + 8));
+                const __m256 r0 = add_o256(
+                    add_o256(mul_o256(ib0, _mm256_shuffle_ps(vr0, vr0, 0x00)), mul_o256(ib1, _mm256_shuffle_ps(vr0, vr0, 0x55))),
+                    add_o256(mul_o256(ib2, _mm256_shuffle_ps(vr0, vr0, 0xAA)), mul_o256(ib3_256, _mm256_shuffle_ps(vr0, vr0, 0xFF))));
+                const __m256 r1 = add_o256(
+                    add_o256(mul_o256(ib0, _mm256_shuffle_ps(vr1, vr1, 0x00)), mul_o256(ib1, _mm256_shuffle_ps(vr1, vr1, 0x55))),
+                    add_o256(mul_o256(ib2, _mm256_shuffle_ps(vr1, vr1, 0xAA)), mul_o256(ib3_256, _mm256_shuffle_ps(vr1, vr1, 0xFF))));
+                const __m256 r2 = add_o256(
+                    add_o256(mul_o256(ib0, _mm256_shuffle_ps(vr2, vr2, 0x00)), mul_o256(ib1, _mm256_shuffle_ps(vr2, vr2, 0x55))),
+                    add_o256(mul_o256(ib2, _mm256_shuffle_ps(vr2, vr2, 0xAA)), mul_o256(ib3_256, _mm256_shuffle_ps(vr2, vr2, 0xFF))));
+
+                store_1(dst + 0,  _mm256_castps256_ps128(r0), _mm256_castps256_ps128(r1), _mm256_castps256_ps128(r2));
+                store_1(dst + 12, _mm256_extractf128_ps(r0, 1), _mm256_extractf128_ps(r1, 1), _mm256_extractf128_ps(r2, 1));
+                k += 2; bidx += 2; inv += 24; dst += 24;
+                continue;
+            }
+            // Fall through: restore pose A for 1-bone path since ensure_pose switched to B
+            ensure_pose(piA);
+        }
+
+        const float* tf;
+        if (!cachedPose) {
+            tf = a->defaultTf;
+        } else if (cachedFlags[4ULL * bA] & 2u) {
+            tf = a->calcBoneFn(cachedPose, (int32_t)bA);
+            cachedPoseIdx = 0xFFFFFFFFu; // calcBoneFn may mutate flags/modelPose
+        } else {
+            tf = (const float*)(cachedMs + 48ULL * bA);
         }
         __m128 col[4];
         qs_to_mat4_regs_vex(_mm_loadu_ps(tf), _mm_loadu_ps(tf + 4), _mm_loadu_ps(tf + 8), col);
@@ -907,27 +1068,10 @@ static inline void skinning_build_loop(const SkinLoopArgs* a)
                 add_o128_vex(mul_o128_vex(ib0, _mm_shuffle_ps(vr, vr, 0x00)), mul_o128_vex(ib1, _mm_shuffle_ps(vr, vr, 0x55))),
                 add_o128_vex(mul_o128_vex(ib2, _mm_shuffle_ps(vr, vr, 0xAA)), mul_o128_vex(ib3, _mm_shuffle_ps(vr, vr, 0xFF))));
         };
-        const __m128 r0 = mul_inv(vr0);
-        const __m128 r1 = mul_inv(vr1);
-        const __m128 r2 = mul_inv(vr2);
-
-        if (!transpose4x3) {
-            _mm_storeu_ps(dst + 0, r0);
-            _mm_storeu_ps(dst + 4, r1);
-            _mm_storeu_ps(dst + 8, r2);
-        } else {
-            __m128 c0 = r0, c1 = r1, c2 = r2, c3 = zero;
-            _MM_TRANSPOSE4_PS(c0, c1, c2, c3);
-            const __m128 tA = _mm_shuffle_ps(c0, c1, _MM_SHUFFLE(0, 0, 2, 2));
-            const __m128 o0 = _mm_shuffle_ps(c0, tA, _MM_SHUFFLE(2, 0, 1, 0));
-            const __m128 o1 = _mm_shuffle_ps(c1, c2, _MM_SHUFFLE(1, 0, 2, 1));
-            const __m128 tB = _mm_shuffle_ps(c2, c3, _MM_SHUFFLE(0, 0, 2, 2));
-            const __m128 o2 = _mm_shuffle_ps(tB, c3, _MM_SHUFFLE(2, 1, 2, 0));
-            _mm_storeu_ps(dst + 0, o0);
-            _mm_storeu_ps(dst + 4, o1);
-            _mm_storeu_ps(dst + 8, o2);
-        }
+        store_1(dst, mul_inv(vr0), mul_inv(vr1), mul_inv(vr2));
+        ++k; ++bidx; inv += 12; dst += 12;
     }
+    _mm256_zeroupper();
 }
 
 } // namespace kern

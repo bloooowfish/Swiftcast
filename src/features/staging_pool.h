@@ -62,18 +62,16 @@ static void* buf_map_impl(uint8_t* a1, uint32_t off, uint32_t sz, uint8_t mapFla
     void** stSlot = (void**)(a1 + stOff);
     void* cur = *stSlot;
     if (cur) {
-        const size_t cap = staging::hybrid_safe_getsize((const uint8_t*)alloc, cur);
+        const size_t cap = g_stagingPool.fast_getsize((const uint8_t*)alloc, cur);
         if (cap >= (size_t)v6 && cap > 0) {
             g_stagingPool.record_reused();
             return cur;
         }
         if (!g_feat[F_STAGING].on.load(std::memory_order_acquire) || !g_stagingPool.try_push((const uint8_t*)alloc, cur))
-            allocopt::vt_free(alloc, cur);
+            g_stagingPool.free_block(alloc, cur);
         *stSlot = nullptr;
     }
-    size_t allocSz = (size_t)v6;
-    void* p = g_stagingPool.try_pop((size_t)v6, &allocSz);
-    if (!p) p = allocopt::vt_alloc(alloc, allocSz, 16);
+    void* p = g_stagingPool.alloc_block(alloc, (size_t)v6);
     *stSlot = p;
     return p;
 }
@@ -88,7 +86,7 @@ static void* upload_slot_impl(uint8_t* bufObj, uint32_t d3dOff, uint32_t stOff, 
     p = *stSlot;
     if (!p) return nullptr;
     if (!alloc || !g_feat[F_STAGING].on.load(std::memory_order_acquire) || !g_stagingPool.try_push((const uint8_t*)alloc, p)) {
-        if (alloc) allocopt::vt_free(alloc, p);
+        if (alloc) g_stagingPool.free_block(alloc, p);
     }
     *stSlot = nullptr;
     return p;
@@ -183,12 +181,13 @@ static void* map_verify_common(const char* kind, uint8_t* a1, uint32_t off, uint
     if (pooledPath && r && fin_verify(g_vStaging, idx)) {
         const size_t safeCap = staging::hybrid_safe_getsize((const uint8_t*)alloc, r);
         const size_t cap = safeCap ? safeCap : allocopt::vt_getsize(alloc, r);
-        bool ok = (((uintptr_t)r & 15) == 0) && cap >= (size_t)reqSz;
+        const size_t fastCap = g_stagingPool.reg_lookup(r);
+        bool ok = (((uintptr_t)r & 15) == 0) && cap >= (size_t)reqSz && (fastCap == 0 || fastCap <= cap);
 #ifdef SWIFTCAST_SELFTEST
         if (g_finTestCorrupt & 1024) ok = false;
 #endif
         g_vStaging.verified.fetch_add(1, std::memory_order_relaxed);
-        if (!ok) { if (fin_fail(g_vStaging)) logf("VERIFY MISMATCH staging_pool %sMap (ptr=%p cap=%zu req=%u)", kind, r, cap, reqSz); }
+        if (!ok) { if (fin_fail(g_vStaging)) logf("VERIFY MISMATCH staging_pool %sMap (ptr=%p cap=%zu fast=%zu req=%u)", kind, r, cap, fastCap, reqSz); }
         else g_vStaging.ok.fetch_add(1, std::memory_order_relaxed);
     }
     return r;

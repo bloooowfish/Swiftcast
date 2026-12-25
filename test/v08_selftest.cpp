@@ -722,6 +722,51 @@ static void test_skinning(uint8_t* base)
         check(dstZeroOn == dstZeroInit, "SkinLoop count==0 returns cleanly without writing dst");
     }
 
+    // C-C4 v2: 2-bone AVX2 fast-path + tail + mixed clean/dirty/nullPose + -0.0/NaN/Inf + FTZ|DAZ across counts 1,2,3,16,17,64
+    {
+        const uint64_t kCounts[] = {1, 2, 3, 16, 17, 64};
+        std::vector<uint16_t> bi64(64);
+        alignas(16) std::vector<float> ib64(64 * 12), dOff64(64 * 12), dOn64(64 * 12);
+        std::vector<float> local0Saved(local0, local0 + kBones * 12);
+        std::vector<float> model1Saved(model1, model1 + kBones * 12);
+        for (int k = 0; k < 64; ++k) {
+            const uint16_t pi = (k % 7 == 0) ? 2 : (k % 3 == 0 ? 0 : 1);
+            const uint16_t bi = (uint16_t)((k * 5 + 1) % kBones);
+            bi64[k] = (uint16_t)((pi << 12) | bi);
+            for (int j = 0; j < 12; ++j) ib64[k * 12 + j] = rf(-3.0f, 3.0f);
+        }
+        // Inject -0.0f, NaN, Inf into clean pose1 bones exercised by the 2-bone YMM path
+        model1[1 * 12 + 0] = -0.0f;
+        model1[1 * 12 + 5] = std::numeric_limits<float>::quiet_NaN();
+        model1[2 * 12 + 4] = std::numeric_limits<float>::infinity();
+        model1[2 * 12 + 8] = -0.0f;
+        ib64[3 * 12 + 2] = -0.0f;
+        std::vector<float> model1Edge(model1, model1 + kBones * 12);
+        int multiMm = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            _mm_setcsr(pass ? 0x9FC0u : 0x1F80u);
+            for (uint64_t cnt : kCounts) {
+                std::fill(dOff64.begin(), dOff64.end(), 0.0f);
+                std::fill(dOn64.begin(), dOn64.end(), 0.0f);
+                reset_poses();
+                memcpy(model1, model1Edge.data(), kBones * 48);
+                SkinCallParams pOff = spOff; pOff.boneIdx = bi64.data(); pOff.invBind = ib64.data(); pOff.dst = dOff64.data(); pOff.count = cnt;
+                SkinCallParams pOn  = spOn;  pOn.boneIdx  = bi64.data(); pOn.invBind  = ib64.data(); pOn.dst  = dOn64.data();  pOn.count  = cnt;
+                feature_set(F_SKINNING, false);
+                skinCall(&pOff);
+                reset_poses();
+                memcpy(model1, model1Edge.data(), kBones * 48);
+                feature_set(F_SKINNING, true);
+                skinCall(&pOn);
+                if (memcmp(dOff64.data(), dOn64.data(), (size_t)cnt * 48) != 0) ++multiMm;
+            }
+        }
+        _mm_setcsr(oldMxcsr);
+        memcpy(local0, local0Saved.data(), kBones * 48);
+        memcpy(model1, model1Saved.data(), kBones * 48);
+        check(multiMm == 0, "C-C4 v2 2-bone AVX2 counts {1,2,3,16,17,64} (mixed/edge/-0.0/NaN/Inf + FTZ|DAZ): %d mismatches", multiMm);
+    }
+
 #ifdef VERIFY_EQUIVALENCE
     const long long sv0 = g_vSkinning.verified.load(), so0 = g_vSkinning.ok.load(), sm0 = g_vSkinning.mismatches.load();
     g_finTestCorrupt = 8192;
