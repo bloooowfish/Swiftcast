@@ -3,6 +3,7 @@
 #pragma once
 #include <d3d11.h>
 #include <stdint.h>
+#include <string.h>
 #include "gpu_dlss_rcas_cs.h"
 
 struct RcasCBData {
@@ -14,13 +15,34 @@ struct RcasState {
     SRWLOCK                   lock = SRWLOCK_INIT;
     ID3D11Device*             dev = nullptr;
     ID3D11ComputeShader*      cs = nullptr;
+    ID3D11ComputeShader*      csNoMotion = nullptr;
     ID3D11Buffer*             cb = nullptr;
     ID3D11Texture2D*          scratchTex = nullptr;
     ID3D11ShaderResourceView* scratchSrv = nullptr;
+    ID3D11UnorderedAccessView* cachedOutUav = nullptr;
+    uintptr_t                 cachedOutResKey = 0;
+    uint32_t                  cachedOutW = 0;
+    uint32_t                  cachedOutH = 0;
+    DXGI_FORMAT               cachedOutFmt = DXGI_FORMAT_UNKNOWN;
+    ID3D11ShaderResourceView* cachedMvSrv = nullptr;
+    uintptr_t                 cachedMvResKey = 0;
+    uint32_t                  cachedMvW = 0;
+    uint32_t                  cachedMvH = 0;
+    DXGI_FORMAT               cachedMvFmt = DXGI_FORMAT_UNKNOWN;
+    RcasCBData                lastCb = {};
+    bool                      cbValid = false;
     uint32_t                  w = 0;
     uint32_t                  h = 0;
     DXGI_FORMAT               fmt = DXGI_FORMAT_UNKNOWN;
     std::atomic<bool>         hasRes{false};
+    std::atomic<uint64_t>     uavCreates{0};
+    std::atomic<uint64_t>     srvCreates{0};
+    std::atomic<uint64_t>     cbMaps{0};
+    std::atomic<uint64_t>     noMotionDispatches{0};
+    std::atomic<uint64_t>     motionDispatches{0};
+    DXGI_FORMAT               lastLoggedFmt = DXGI_FORMAT_UNKNOWN;
+    uint32_t                  lastLoggedW = 0;
+    uint32_t                  lastLoggedH = 0;
 };
 
 static RcasState g_rcas;
@@ -64,13 +86,40 @@ static inline void rcas_rel(T*& p)
     if (p) { p->Release(); p = nullptr; }
 }
 
+static inline void gpu_dlss_rcas_reset_stats()
+{
+    g_rcas.uavCreates.store(0, std::memory_order_relaxed);
+    g_rcas.srvCreates.store(0, std::memory_order_relaxed);
+    g_rcas.cbMaps.store(0, std::memory_order_relaxed);
+    g_rcas.noMotionDispatches.store(0, std::memory_order_relaxed);
+    g_rcas.motionDispatches.store(0, std::memory_order_relaxed);
+}
+
+static inline void gpu_dlss_rcas_release_views_locked()
+{
+    rcas_rel(g_rcas.cachedMvSrv);
+    g_rcas.cachedMvResKey = 0;
+    g_rcas.cachedMvW = 0;
+    g_rcas.cachedMvH = 0;
+    g_rcas.cachedMvFmt = DXGI_FORMAT_UNKNOWN;
+    rcas_rel(g_rcas.cachedOutUav);
+    g_rcas.cachedOutResKey = 0;
+    g_rcas.cachedOutW = 0;
+    g_rcas.cachedOutH = 0;
+    g_rcas.cachedOutFmt = DXGI_FORMAT_UNKNOWN;
+}
+
 static inline void gpu_dlss_rcas_release_locked()
 {
+    gpu_dlss_rcas_release_views_locked();
     rcas_rel(g_rcas.scratchSrv);
     rcas_rel(g_rcas.scratchTex);
     rcas_rel(g_rcas.cb);
+    rcas_rel(g_rcas.csNoMotion);
     rcas_rel(g_rcas.cs);
     rcas_rel(g_rcas.dev);
+    g_rcas.lastCb = {};
+    g_rcas.cbValid = false;
     g_rcas.w = 0;
     g_rcas.h = 0;
     g_rcas.fmt = DXGI_FORMAT_UNKNOWN;
@@ -98,7 +147,9 @@ static inline bool gpu_dlss_rcas_has_resources()
 }
 
 static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes, ID3D11Resource* mvRes,
-                                float sharpness, float motionBoost, float mvScaleX, float mvScaleY)
+                                float sharpness, float motionBoost, float mvScaleX, float mvScaleY,
+                                DXGI_FORMAT* outLoggedRawFmt = nullptr, DXGI_FORMAT* outLoggedTypedFmt = nullptr,
+                                uint32_t* outLoggedW = nullptr, uint32_t* outLoggedH = nullptr)
 {
     if (!ctx || !outRes) return false;
     if (sharpness < 0.0f) sharpness = 0.0f;
@@ -142,6 +193,16 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
         }
         g_rcas.hasRes.store(true, std::memory_order_release);
     }
+    if (!g_rcas.csNoMotion) {
+        if (FAILED(dev->CreateComputeShader(kRcasCsNoMotionBytecode, sizeof(kRcasCsNoMotionBytecode), nullptr, &g_rcas.csNoMotion)) ||
+            !g_rcas.csNoMotion) {
+            gpu_dlss_rcas_release_locked();
+            ReleaseSRWLockExclusive(&g_rcas.lock);
+            dev->Release();
+            outTex->Release();
+            return false;
+        }
+    }
     if (!g_rcas.cb) {
         D3D11_BUFFER_DESC cbd = {};
         cbd.ByteWidth = sizeof(RcasCBData);
@@ -155,6 +216,7 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
             outTex->Release();
             return false;
         }
+        g_rcas.cbValid = false;
     }
     if (!g_rcas.scratchTex || !g_rcas.scratchSrv ||
         g_rcas.w != td.Width || g_rcas.h != td.Height || g_rcas.fmt != td.Format) {
@@ -185,20 +247,30 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
         g_rcas.fmt = td.Format;
     }
 
-    // Transient UAV on game's DLSS output (released before returning)
-    D3D11_UNORDERED_ACCESS_VIEW_DESC uavd = {};
-    uavd.Format = typedFmt;
-    uavd.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-    uavd.Texture2D.MipSlice = 0;
-    ID3D11UnorderedAccessView* outUav = nullptr;
-    if (FAILED(dev->CreateUnorderedAccessView(outTex, &uavd, &outUav)) || !outUav) {
-        ReleaseSRWLockExclusive(&g_rcas.lock);
-        dev->Release();
-        outTex->Release();
-        return false;
+    // Cached UAV on game's DLSS output (invalidated by hk_DlssReleaseFeat / resize / toggle OFF)
+    const uintptr_t outKey = (uintptr_t)outRes;
+    if (!g_rcas.cachedOutUav || g_rcas.cachedOutResKey != outKey ||
+        g_rcas.cachedOutW != td.Width || g_rcas.cachedOutH != td.Height || g_rcas.cachedOutFmt != typedFmt) {
+        rcas_rel(g_rcas.cachedOutUav);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uavd = {};
+        uavd.Format = typedFmt;
+        uavd.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        uavd.Texture2D.MipSlice = 0;
+        if (FAILED(dev->CreateUnorderedAccessView(outTex, &uavd, &g_rcas.cachedOutUav)) || !g_rcas.cachedOutUav) {
+            g_rcas.cachedOutResKey = 0;
+            ReleaseSRWLockExclusive(&g_rcas.lock);
+            dev->Release();
+            outTex->Release();
+            return false;
+        }
+        g_rcas.cachedOutResKey = outKey;
+        g_rcas.cachedOutW = td.Width;
+        g_rcas.cachedOutH = td.Height;
+        g_rcas.cachedOutFmt = typedFmt;
+        g_rcas.uavCreates.fetch_add(1, std::memory_order_relaxed);
     }
 
-    // Optional transient SRV on DLSS motion vector texture
+    // Optional cached SRV on DLSS motion vector texture (only touched when motionBoost > 0)
     ID3D11ShaderResourceView* mvSrv = nullptr;
     uint32_t mvW = 0, mvH = 0;
     if (motionBoost > 1e-4f && mvRes) {
@@ -211,11 +283,26 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
                 mvTex->GetDesc(&md);
                 const DXGI_FORMAT mvFmt = rcas_typed_mv_fmt(md.Format);
                 if (mvFmt != DXGI_FORMAT_UNKNOWN && md.SampleDesc.Count == 1 && (md.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC msd = {};
-                    msd.Format = mvFmt;
-                    msd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    msd.Texture2D.MipLevels = 1;
-                    if (SUCCEEDED(dev->CreateShaderResourceView(mvTex, &msd, &mvSrv)) && mvSrv) {
+                    const uintptr_t mvKey = (uintptr_t)mvRes;
+                    if (!g_rcas.cachedMvSrv || g_rcas.cachedMvResKey != mvKey ||
+                        g_rcas.cachedMvW != md.Width || g_rcas.cachedMvH != md.Height || g_rcas.cachedMvFmt != mvFmt) {
+                        rcas_rel(g_rcas.cachedMvSrv);
+                        D3D11_SHADER_RESOURCE_VIEW_DESC msd = {};
+                        msd.Format = mvFmt;
+                        msd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                        msd.Texture2D.MipLevels = 1;
+                        if (SUCCEEDED(dev->CreateShaderResourceView(mvTex, &msd, &g_rcas.cachedMvSrv)) && g_rcas.cachedMvSrv) {
+                            g_rcas.cachedMvResKey = mvKey;
+                            g_rcas.cachedMvW = md.Width;
+                            g_rcas.cachedMvH = md.Height;
+                            g_rcas.cachedMvFmt = mvFmt;
+                            g_rcas.srvCreates.fetch_add(1, std::memory_order_relaxed);
+                        } else {
+                            g_rcas.cachedMvResKey = 0;
+                        }
+                    }
+                    if (g_rcas.cachedMvSrv) {
+                        mvSrv = g_rcas.cachedMvSrv;
                         mvW = md.Width;
                         mvH = md.Height;
                     }
@@ -225,50 +312,75 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
         }
     }
 
+    const float effMotion = (mvSrv && mvW > 0 && mvH > 0) ? motionBoost : 0.0f;
+    const bool useMotionCs = (effMotion > 1e-4f);
+
+    if (outLoggedRawFmt && outLoggedTypedFmt && outLoggedW && outLoggedH) {
+        if (g_rcas.lastLoggedFmt != td.Format || g_rcas.lastLoggedW != td.Width || g_rcas.lastLoggedH != td.Height) {
+            g_rcas.lastLoggedFmt = td.Format;
+            g_rcas.lastLoggedW = td.Width;
+            g_rcas.lastLoggedH = td.Height;
+            *outLoggedRawFmt = td.Format;
+            *outLoggedTypedFmt = typedFmt;
+            *outLoggedW = td.Width;
+            *outLoggedH = td.Height;
+        }
+    }
+
     // Snapshot minimal CS pipeline state and restore cleanly
+    const UINT nSrvBind = useMotionCs ? 2u : 1u;
     ID3D11ComputeShader* oldCs = nullptr;
     ID3D11ShaderResourceView* oldSrvs[2] = {};
     ID3D11UnorderedAccessView* oldUavs[1] = {};
     ID3D11Buffer* oldCbs[1] = {};
     ctx->CSGetShader(&oldCs, nullptr, nullptr);
-    ctx->CSGetShaderResources(0, 2, oldSrvs);
+    ctx->CSGetShaderResources(0, nSrvBind, oldSrvs);
     ctx->CSGetUnorderedAccessViews(0, 1, oldUavs);
     ctx->CSGetConstantBuffers(0, 1, oldCbs);
 
     ctx->CopySubresourceRegion(g_rcas.scratchTex, 0, 0, 0, 0, outTex, 0, nullptr);
 
-    D3D11_MAPPED_SUBRESOURCE ms = {};
-    if (SUCCEEDED(ctx->Map(g_rcas.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {
-        RcasCBData* cb = (RcasCBData*)ms.pData;
-        cb->outW = td.Width;
-        cb->outH = td.Height;
-        cb->mvW = mvW;
-        cb->mvH = mvH;
-        cb->sharpness = sharpness;
-        cb->motionBoost = (mvSrv && mvW > 0 && mvH > 0) ? motionBoost : 0.0f;
-        cb->mvScaleX = mvScaleX;
-        cb->mvScaleY = mvScaleY;
-        ctx->Unmap(g_rcas.cb, 0);
+    RcasCBData wantCb = {};
+    wantCb.outW = td.Width;
+    wantCb.outH = td.Height;
+    wantCb.mvW = useMotionCs ? mvW : 0u;
+    wantCb.mvH = useMotionCs ? mvH : 0u;
+    wantCb.sharpness = sharpness;
+    wantCb.motionBoost = useMotionCs ? effMotion : 0.0f;
+    wantCb.mvScaleX = useMotionCs ? mvScaleX : 0.0f;
+    wantCb.mvScaleY = useMotionCs ? mvScaleY : 0.0f;
+
+    if (!g_rcas.cbValid || memcmp(&wantCb, &g_rcas.lastCb, sizeof(RcasCBData)) != 0) {
+        D3D11_MAPPED_SUBRESOURCE ms = {};
+        if (SUCCEEDED(ctx->Map(g_rcas.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {
+            memcpy(ms.pData, &wantCb, sizeof(RcasCBData));
+            ctx->Unmap(g_rcas.cb, 0);
+            g_rcas.lastCb = wantCb;
+            g_rcas.cbValid = true;
+            g_rcas.cbMaps.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 
     ID3D11UnorderedAccessView* nullUav[1] = {nullptr};
     ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
-    ID3D11ShaderResourceView* bindSrvs[2] = {g_rcas.scratchSrv, mvSrv};
-    ID3D11UnorderedAccessView* bindUavs[1] = {outUav};
+    ID3D11ShaderResourceView* bindSrvs[2] = {g_rcas.scratchSrv, useMotionCs ? mvSrv : nullptr};
+    ID3D11UnorderedAccessView* bindUavs[1] = {g_rcas.cachedOutUav};
     ID3D11Buffer* bindCbs[1] = {g_rcas.cb};
 
-    ctx->CSSetShader(g_rcas.cs, nullptr, 0);
+    ctx->CSSetShader(useMotionCs ? g_rcas.cs : g_rcas.csNoMotion, nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, bindCbs);
-    ctx->CSSetShaderResources(0, 2, bindSrvs);
+    ctx->CSSetShaderResources(0, nSrvBind, bindSrvs);
     ctx->CSSetUnorderedAccessViews(0, 1, bindUavs, nullptr);
     ctx->Dispatch((td.Width + 15u) / 16u, (td.Height + 15u) / 16u, 1u);
+    if (useMotionCs) g_rcas.motionDispatches.fetch_add(1, std::memory_order_relaxed);
+    else g_rcas.noMotionDispatches.fetch_add(1, std::memory_order_relaxed);
 
     // Clear our transient bindings first, then restore the game's previous CS state
     ctx->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
-    ctx->CSSetShaderResources(0, 2, nullSrvs);
+    ctx->CSSetShaderResources(0, nSrvBind, nullSrvs);
     ctx->CSSetShader(oldCs, nullptr, 0);
     ctx->CSSetConstantBuffers(0, 1, oldCbs);
-    ctx->CSSetShaderResources(0, 2, oldSrvs);
+    ctx->CSSetShaderResources(0, nSrvBind, oldSrvs);
     ctx->CSSetUnorderedAccessViews(0, 1, oldUavs, nullptr);
 
     rcas_rel(oldCs);
@@ -276,8 +388,6 @@ static bool gpu_dlss_rcas_apply(ID3D11DeviceContext* ctx, ID3D11Resource* outRes
     rcas_rel(oldSrvs[1]);
     rcas_rel(oldUavs[0]);
     rcas_rel(oldCbs[0]);
-    rcas_rel(mvSrv);
-    rcas_rel(outUav);
 
     ReleaseSRWLockExclusive(&g_rcas.lock);
     dev->Release();

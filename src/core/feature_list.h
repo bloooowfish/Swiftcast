@@ -33,4 +33,5 @@
     X(F_GPU_COPY,   gpuCopy,     "gpu_copy_dedup",     T_GPU_EXEC,  T_COUNT,    1, 1, 0, kOps_GpuCopy)   \
     X(F_GPU_SHADOW, gpuShadow,   "gpu_shadow_cache",   T_GPU_EXEC,  T_COUNT,    1, 1, 1, kOps_GpuShadow) \
     X(F_GPU_QUERY,  gpuQuery,    "gpu_query_dnf",      T_GPU_QUERY, T_COUNT,    1, 1, 2, kOps_GpuQuery)  \
-    X(F_GPU_BATCH,  gpuBatch,    "gpu_cmd_batch",      T_GPU_BATCH, T_GPU_EXEC, 1, 1, 3, kOps_GpuBatch)
+    X(F_GPU_BATCH,  gpuBatch,    "gpu_cmd_batch",      T_GPU_BATCH, T_GPU_EXEC, 1, 1, 3, kOps_GpuBatch)  \
+    X(F_BONESPIN,   boneSpin,    "bone_spinlock",      T_BONESPIN,  T_COUNT,    1, 2, 2, kOps_BoneSpin)

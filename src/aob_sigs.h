@@ -20,4 +20,6 @@
 #include "sigs/cull_opt.h"
 #include "sigs/skinning.h"
 #include "sigs/gpu_opt.h"
+#include "sigs/gpu_perceptual.h"
 #include "sigs/dlss.h"
+#include "sigs/bone_spin.h"

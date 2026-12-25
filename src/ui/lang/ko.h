@@ -47,6 +47,7 @@ static constexpr LangStrings kLangKo = {
     // 탭
     .tabGeneral             = L"기본",
     .tabDetails             = L"세부 항목",
+    .tabBoost               = L"추가 가속",
     .tabDlss                = L"DLSS",
     .tabInfo                = L"정보",
 
@@ -175,6 +176,29 @@ static constexpr LangStrings kLangKo = {
     .msgDlssCustomFmt       = L"DLSS 파일 선택됨: %s",
     .msgDlssBadDll          = L"올바른 64비트 DLSS 파일(nvngx_dlss.dll)이 아닙니다",
 
+    // 추가 가속 (선택적 체감 최적화) 탭
+    .boostTitle             = L"추가 프레임 가속 (선택 사항)",
+    .boostPillProtected     = L"원본 화질 보호 중",
+    .boostDesc              = L"하우징 실내처럼 주변 조명이 많아 그래픽 카드 부하가 큰 곳에서 추가 프레임을 확보합니다.",
+    .boostHint              = L"도시 광장 같은 CPU 병목 구간에서는 체감 차이가 적습니다. 컷신, /gpose, 고해상도 촬영 시 자동 복원됩니다.",
+    .boostV28Title          = L"주변 조명 그림자 간격 조절",
+    .boostV28Desc           = L"변화가 없는 실내나 주변 조명의 그림자 재그리기를 건너뛰고, 움직임이 있을 때는 주기에 맞춰 갱신합니다.",
+    .boostV28IvTitle        = L"움직임 갱신 주기",
+    .boostV28IvLabels       = {L"2프레임 (권장)", L"3프레임", L"4프레임"},
+    .boostGtaoTitle         = L"환경 음영(GTAO) 경량 계산",
+    .boostGtaoDesc          = L"게임에 내장된 경량 GTAO 계산을 사용하되 노이즈 제거와 시간축 보정은 그대로 유지합니다.",
+    .boostProtectTitle      = L"자동 원본 화질 보호 및 실시간 상태",
+    .boostProtectModes      = L"자동 보호: 컷신  |  단체 자세(/gpose)  |  고해상도 촬영  |  카메라 전환",
+    .boostStatsFmt          = L"그림자 생략: %lld  |  GTAO 전환: %lld  |  보호된 프레임: %lld",
+    .boostStateReady        = L"준비됨",
+    .boostStateOn           = L"켜짐",
+    .boostStateOff          = L"꺼짐",
+    .boostStateSkipped      = L"버전 불일치",
+    .boostStateOverwritten  = L"덮어씀",
+    .boostStateStandby      = L"재시작 필요",
+    .msgBoostSaved          = L"추가 가속 설정을 적용하고 저장했습니다",
+    .msgBoostUnavailable    = L"현재 게임 버전에서는 이 옵션을 사용할 수 없습니다",
+
     // 기능별 이름 및 설명
     .feat = {
         .sst         = {L"먼 지형 충돌 미리 제외", L"캐릭터와 닿을 수 없는 거리의 지형 조각을 정밀 계산 전에 바로 걸러냅니다."},
@@ -201,6 +225,7 @@ static constexpr LangStrings kLangKo = {
         .gpuShadow   = {L"주변 조명 그림자 재사용", L"같은 프레임 안에서 변화가 없는 주변 조명의 그림자를 다시 그리지 않고 재사용합니다."},
         .gpuQuery    = {L"그래픽 완료 대기 줄이기", L"그래픽 카드의 작업 완료 여부를 확인할 때 아직 진행 중이면 억지로 멈춰 기다리지 않습니다."},
         .gpuBatch    = {L"그래픽 자원 정리 묶음", L"그리기 단계가 바뀔 때 하나씩 해제하던 그래픽 자원을 한 번에 묶어 정리합니다."},
+        .boneSpin    = {L"관절 잠금 대기 최적화", L"애니메이션 작업이 잠금을 공유할 때 가볍게 대기해 CPU 캐시 충돌을 줄입니다."},
     },
 };
 

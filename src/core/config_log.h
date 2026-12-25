@@ -52,6 +52,7 @@ struct Config {
     int dlssOverride, dlssDllSource, dlssMode, dlssCustomScale, dlssPreset, dlssDrsLock;
     int dlssRcas, dlssRcasSharpness, dlssRcasMotion;
     wchar_t dlssCustomDll[MAX_PATH];
+    int gpuV28, gpuV28Interval, gpuGtao, gpuAutoBypass;
     int ui;                                                                  // ui_tray: tray icon + control window
     int uiToast;                                                             // ui_toast: startup & hotkey toast popups (default 1)
     int statsSec;
@@ -350,11 +351,11 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
         "; Setting a feature to 0 skips patching it at startup (takes effect on next launch),\r\n"
         "; as do dxgi_max_latency and dxgi_flip.\r\n"
         "[swiftcast]\r\n"
-        "cfg_ver=2\r\n"
+        "cfg_ver=3\r\n"
         "log_dir=swiftcast_logs\r\n");
     for (int f = 0; f < F_COUNT && o > 0 && o < (int)sizeof(buf) - 64; ++f)
         o += snprintf(buf + o, sizeof(buf) - o, "%s=%u\r\n", kFeat[f].key, (unsigned)kFeat[f].iniOnVal);
-    if (o > 0 && o < (int)sizeof(buf) - 512) {
+    if (o > 0 && o < (int)sizeof(buf) - 640) {
         o += snprintf(buf + o, sizeof(buf) - o,
             "occl_avx=1\r\n"
             "posttick_pf_dist=16\r\n"
@@ -375,6 +376,10 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
             "dlss_rcas=0\r\n"
             "dlss_rcas_sharpness=20\r\n"
             "dlss_rcas_motion=0\r\n"
+            "gpu_v28_shadow_throttle=0\r\n"
+            "gpu_v28_moving_interval=2\r\n"
+            "gpu_gtao_standard=0\r\n"
+            "gpu_perceptual_auto_bypass=1\r\n"
             "ui_tray=1\r\n"
             "ui_toast=1\r\n"
             "ui_lang=auto\r\n"
@@ -445,7 +450,8 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
 
     // If the ini was just missing, enable recommended defaults.
     // For upgrading v1.1.0 full user INIs (all 20 CPU keys present, cfg_ver < 2), default only the 4 new GPU keys ON;
-    // partial profiling/benchmark INIs keep all omitted keys OFF (0) to preserve their exact scope.
+    // for upgrading v1.2.0 full user INIs (all 24 keys present, cfg_ver < 3), default bone_spinlock ON.
+    // Partial profiling/benchmark INIs keep all omitted keys OFF (0) to preserve their exact scope.
     auto ini_has_key = [&](const wchar_t* k) -> bool {
         wchar_t t[16] = {};
         return GetPrivateProfileStringW(L"swiftcast", k, L"", t, _countof(t), g_cfg.iniPath) > 0;
@@ -456,10 +462,16 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
         wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
         if (!ini_has_key(key)) hasAllV11CpuKeys = false;
     }
+    bool hasAllV12Keys = hasAllV11CpuKeys;
+    for (int f = F_GPU_COPY; f < F_BONESPIN && hasAllV12Keys; ++f) {
+        wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
+        if (!ini_has_key(key)) hasAllV12Keys = false;
+    }
     const bool upgradeFromV11 = !iniMissing && cfgVer < 2 && hasAllV11CpuKeys;
+    const bool upgradeFromV12 = !iniMissing && cfgVer < 3 && hasAllV12Keys;
     for (int f = 0; f < F_COUNT; ++f) {
         wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
-        const bool defaultOn = iniMissing || (upgradeFromV11 && f >= F_GPU_COPY);
+        const bool defaultOn = iniMissing || (upgradeFromV11 && f >= F_GPU_COPY) || (upgradeFromV12 && f >= F_BONESPIN);
         g_cfg.feat[f] = ini_int(key, defaultOn ? kFeat[f].iniOnVal : 0);
     }
     g_cfg.occlAvx = ini_int(L"occl_avx", 1);
@@ -470,6 +482,8 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.flipTearing = ini_int(L"dxgi_tearing", 1);
     g_cfg.flipBuffers = ini_int(L"dxgi_buffers", 2);
     g_cfg.flipRebind = ini_int(L"dxgi_rebind_rtv", 1);
+    // D-LAT: intentionally keep omitted dxgi_max_latency at 0 for partial profiling/benchmark INIs (default 2 when INI is missing).
+    // Retail Blt (dxgi_flip=0) latency sweep (3 vs 2 vs 1) is measured separately before changing any Retail default.
     g_cfg.maxLatency = ini_int(L"dxgi_max_latency", iniMissing ? 2 : 0);
     g_cfg.dlssOverride = ini_int(L"dlss_override", 0) != 0 ? 1 : 0;
     g_cfg.dlssDllSource = ini_int(L"dlss_dll_source", 0);
@@ -493,6 +507,12 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.dlssRcasMotion = ini_int(L"dlss_rcas_motion", 0);
     if (g_cfg.dlssRcasMotion < 0) g_cfg.dlssRcasMotion = 0;
     if (g_cfg.dlssRcasMotion > 100) g_cfg.dlssRcasMotion = 100;
+    g_cfg.gpuV28 = ini_int(L"gpu_v28_shadow_throttle", 0) != 0 ? 1 : 0;
+    g_cfg.gpuV28Interval = ini_int(L"gpu_v28_moving_interval", 2);
+    if (g_cfg.gpuV28Interval < 2) g_cfg.gpuV28Interval = 2;
+    if (g_cfg.gpuV28Interval > 4) g_cfg.gpuV28Interval = 4;
+    g_cfg.gpuGtao = ini_int(L"gpu_gtao_standard", 0) != 0 ? 1 : 0;
+    g_cfg.gpuAutoBypass = ini_int(L"gpu_perceptual_auto_bypass", 1) != 0 ? 1 : 0;
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
     g_cfg.uiToast = ini_int(L"ui_toast", 1);
     g_cfg.statsSec = ini_int(L"stats_sec", 10);

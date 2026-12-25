@@ -33,6 +33,7 @@ static std::atomic<long long> g_gpuCopyCalls{0};
 static std::atomic<long long> g_gpuCopyElided{0};
 static std::atomic<long long> g_gpuShadowHits{0};
 static std::atomic<long long> g_gpuShadowZeroCopy{0};
+static std::atomic<long long> g_gpuShadowSrvSwaps{0};
 static std::atomic<long long> g_gpuShadowRestores{0};
 static std::atomic<long long> g_gpuShadowAllocs{0};
 static std::atomic<long long> g_gpuShadowSkippedTiny{0};
@@ -57,8 +58,21 @@ struct GpuCopyEntry {
 
 struct GpuShadowPoolTex {
     ID3D11Texture2D* tex = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+    DXGI_FORMAT srvFmt = DXGI_FORMAT_UNKNOWN;
+    D3D11_SRV_DIMENSION srvDim = D3D11_SRV_DIMENSION_UNKNOWN;
     D3D11_TEXTURE2D_DESC desc = {};
     bool inUse = false;
+};
+
+struct GpuShadowSrvSwap {
+    bool active = false;
+    uint8_t* texWrap = nullptr;
+    ID3D11Resource* dsvRes = nullptr;
+    ID3D11ShaderResourceView* origSrv = nullptr;
+    ID3D11ShaderResourceView* poolSrv = nullptr;
+    ID3D11Texture2D* poolTex = nullptr;
+    int slotIdx = -1;
 };
 
 struct GpuShadowSlot {
@@ -75,8 +89,10 @@ struct GpuShadowSlot {
 struct GpuRtShadowState {
     ID3D11Resource* rtv[5] = {};
     ID3D11Resource* dsv = nullptr;
+    uint8_t* dsvTexWrap = nullptr;
     ID3D11Resource* stackRtv[5] = {};
     ID3D11Resource* stackDsv = nullptr;
+    uint8_t* stackDsvTexWrap = nullptr;
     uint8_t stackDepth = 0;
     uint64_t vpHash = 0;
 };
@@ -88,6 +104,7 @@ static uint32_t g_shPoolCount = 0;
 static GpuShadowSlot g_shSlots[kGpuShadowSlots];
 static int g_shResidentSlot = -1;
 static ID3D11Resource* g_shActiveDsv = nullptr;
+static GpuShadowSrvSwap g_shSrvSwap;
 static GpuRtShadowState g_rtShadow;
 
 static std::atomic<uint8_t> g_gpuExecNeedReset{0};
@@ -136,9 +153,99 @@ static inline void gpu_copy_record(ID3D11Resource* dst, uint32_t dstSub, ID3D11R
     }
 }
 
+static inline void gpu_srv_cache_invalidate_wrap(uint8_t* immCtx, ID3D11DeviceContext* d3dCtx, const uint8_t* texWrap)
+{
+    if (!immCtx || !texWrap) return;
+    const uint64_t key = (uint64_t)texWrap;
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    auto clear_stage = [&](size_t cacheOff, size_t maskOff, uint32_t maxSlots, int stageKind) {
+        uint32_t clearedMask = 0;
+        for (uint32_t s = 0; s < maxSlots; ++s) {
+            uint64_t* entry = (uint64_t*)(immCtx + cacheOff + (size_t)s * 24u);
+            if (entry[0] == key) {
+                entry[0] = 0;
+                clearedMask |= (1u << s);
+                if (d3dCtx) {
+                    if (stageKind == 0) d3dCtx->VSSetShaderResources((UINT)s, 1u, &nullSrv);
+                    else if (stageKind == 1) d3dCtx->PSSetShaderResources((UINT)s, 1u, &nullSrv);
+                    else d3dCtx->CSSetShaderResources((UINT)s, 1u, &nullSrv);
+                }
+            }
+        }
+        if (clearedMask) *(uint32_t*)(immCtx + maskOff) &= ~clearedMask;
+    };
+    clear_stage(808, 992, 8, 0);     // VS SRV cache
+    clear_stage(1008, 1768, 32, 1);  // PS SRV cache
+    clear_stage(5104, 6056, 32, 2);  // CS SRV cache
+}
+
+static void gpu_shadow_ensure_saved(ID3D11DeviceContext* d3dCtx,
+                                    void* immCtx, uint32_t viewId, int* cmdCounter,
+                                    const GpuCmdEntry* entries, uint32_t& batchStart, uint32_t flushEnd);
+
+static inline void gpu_shadow_end_srv_swap(ID3D11DeviceContext* d3dCtx, uint8_t* immCtx,
+                                           void* immCtxPtr, uint32_t viewId, int* cmdCounter,
+                                           const GpuCmdEntry* entries, uint32_t& batchStart, uint32_t flushEnd,
+                                           bool needCopyBack)
+{
+    if (!g_shSrvSwap.active) return;
+    if (flushEnd > batchStart && o_GpuExecCmd) {
+        o_GpuExecCmd(immCtxPtr, viewId, cmdCounter, entries + batchStart, flushEnd - batchStart);
+        batchStart = flushEnd;
+    }
+    if (g_shSrvSwap.texWrap) {
+        *(ID3D11ShaderResourceView**)(g_shSrvSwap.texWrap + 0x70) = g_shSrvSwap.origSrv;
+        if (immCtx) gpu_srv_cache_invalidate_wrap(immCtx, d3dCtx, g_shSrvSwap.texWrap);
+    }
+    if (needCopyBack && d3dCtx && g_shSrvSwap.dsvRes && g_shSrvSwap.poolTex) {
+        if (g_shResidentSlot >= 0 && g_shActiveDsv == g_shSrvSwap.dsvRes) {
+            gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, flushEnd);
+        }
+        d3dCtx->CopyResource(g_shSrvSwap.dsvRes, g_shSrvSwap.poolTex);
+        if (g_copyTabCount) gpu_copy_invalidate_res(g_shSrvSwap.dsvRes);
+        g_shResidentSlot = g_shSrvSwap.slotIdx;
+        g_shActiveDsv = g_shSrvSwap.dsvRes;
+        nt_add(g_gpuShadowRestores, 1);
+    }
+    g_shSrvSwap = {};
+}
+
+static inline ID3D11ShaderResourceView* gpu_shadow_ensure_pool_srv(ID3D11DeviceContext* d3dCtx,
+                                                                   GpuShadowPoolTex& pt,
+                                                                   ID3D11ShaderResourceView* origSrv)
+{
+    if (!d3dCtx || !pt.tex || !origSrv) return nullptr;
+    if ((pt.desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0) return nullptr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+    origSrv->GetDesc(&desc);
+    if (pt.srv && pt.srvFmt == desc.Format && pt.srvDim == desc.ViewDimension) return pt.srv;
+    if (pt.srv) { pt.srv->Release(); pt.srv = nullptr; }
+    ID3D11Device* dev = nullptr;
+    d3dCtx->GetDevice(&dev);
+    if (!dev) return nullptr;
+    ID3D11ShaderResourceView* created = nullptr;
+    const HRESULT hr = dev->CreateShaderResourceView(pt.tex, &desc, &created);
+    dev->Release();
+    if (FAILED(hr) || !created) return nullptr;
+    pt.srv = created;
+    pt.srvFmt = desc.Format;
+    pt.srvDim = desc.ViewDimension;
+    return pt.srv;
+}
+
 static inline void gpu_release_shadow_textures()
 {
+    if (g_shSrvSwap.active && g_shSrvSwap.texWrap) {
+        *(ID3D11ShaderResourceView**)(g_shSrvSwap.texWrap + 0x70) = g_shSrvSwap.origSrv;
+    }
+    g_shSrvSwap = {};
     for (uint32_t i = 0; i < g_shPoolCount; ++i) {
+        if (g_shPool[i].srv) {
+            g_shPool[i].srv->Release();
+            g_shPool[i].srv = nullptr;
+        }
+        g_shPool[i].srvFmt = DXGI_FORMAT_UNKNOWN;
+        g_shPool[i].srvDim = D3D11_SRV_DIMENSION_UNKNOWN;
         if (g_shPool[i].tex) {
             g_shPool[i].tex->Release();
             g_shPool[i].tex = nullptr;
@@ -171,6 +278,10 @@ static inline void gpu_release_shadow_textures()
 
 static inline void gpu_exec_reset_frame()
 {
+    if (g_shSrvSwap.active && g_shSrvSwap.texWrap) {
+        *(ID3D11ShaderResourceView**)(g_shSrvSwap.texWrap + 0x70) = g_shSrvSwap.origSrv;
+    }
+    g_shSrvSwap = {};
     g_copyTabCount = 0;
     g_shResidentSlot = -1;
     g_shActiveDsv = nullptr;
@@ -236,7 +347,8 @@ static inline void gpu_sync_rt_shadow(const uint8_t* immCtx)
         const void* tw = *(const void* const*)(immCtx + 40 + (size_t)i * 8u);
         g_rtShadow.rtv[i] = gpu_tex_d3d_res(tw);
     }
-    const void* dw = *(const void* const*)(immCtx + 80);
+    uint8_t* dw = *(uint8_t* const*)(immCtx + 80);
+    g_rtShadow.dsvTexWrap = dw;
     g_rtShadow.dsv = gpu_tex_d3d_res(dw);
     g_rtShadow.stackDepth = *(const uint8_t*)(immCtx + 6065);
     if (g_rtShadow.stackDepth > 0) {
@@ -244,7 +356,9 @@ static inline void gpu_sync_rt_shadow(const uint8_t* immCtx)
             const void* tw = *(const void* const*)(immCtx + 88 + (size_t)i * 8u);
             g_rtShadow.stackRtv[i] = gpu_tex_d3d_res(tw);
         }
-        g_rtShadow.stackDsv = gpu_tex_d3d_res(*(const void* const*)(immCtx + 128));
+        uint8_t* sdw = *(uint8_t* const*)(immCtx + 128);
+        g_rtShadow.stackDsvTexWrap = sdw;
+        g_rtShadow.stackDsv = gpu_tex_d3d_res(sdw);
     }
 }
 
@@ -327,8 +441,16 @@ static int gpu_shadow_pool_acquire(ID3D11DeviceContext* d3dCtx, ID3D11Texture2D*
     if (FAILED(hr) || !created) return -1;
     if (slot == (int)g_shPoolCount) {
         ++g_shPoolCount;
-    } else if (g_shPool[slot].tex) {
-        g_shPool[slot].tex->Release();
+    } else {
+        if (g_shPool[slot].srv) {
+            g_shPool[slot].srv->Release();
+            g_shPool[slot].srv = nullptr;
+        }
+        g_shPool[slot].srvFmt = DXGI_FORMAT_UNKNOWN;
+        g_shPool[slot].srvDim = D3D11_SRV_DIMENSION_UNKNOWN;
+        if (g_shPool[slot].tex) {
+            g_shPool[slot].tex->Release();
+        }
     }
     g_shPool[slot].tex = created;
     g_shPool[slot].desc = d;
@@ -619,7 +741,9 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             const uint8_t* rtv0 = *(const uint8_t* const*)(cmd + 8);
             for (int r = 0; r < 5; ++r)
                 g_rtShadow.rtv[r] = gpu_tex_d3d_res(*(const void* const*)(cmd + 8 + (size_t)r * 8u));
-            g_rtShadow.dsv = gpu_tex_d3d_res(*(const void* const*)(cmd + 48));
+            uint8_t* dw = *(uint8_t* const*)(cmd + 48);
+            g_rtShadow.dsvTexWrap = dw;
+            g_rtShadow.dsv = gpu_tex_d3d_res(dw);
             if (rtv0) {
                 uint32_t dims[2] = {*(const uint32_t*)(rtv0 + 72) >> rtvMip, *(const uint32_t*)(rtv0 + 76) >> rtvMip};
                 g_rtShadow.vpHash = gpu_hash_bytes(dims, sizeof(dims), 0xCBF29CE484222325ull);
@@ -681,10 +805,10 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                             feat_seen(F_GPU_SHADOW);
                             nt_add(g_gpuShadowHits, 1);
                             flush_before(i);
+#ifdef VERIFY_EQUIVALENCE
                             if (!isRes && g_shResidentSlot >= 0 && g_rtShadow.dsv == g_shActiveDsv) {
                                 gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                             }
-#ifdef VERIFY_EQUIVALENCE
                             const long long vIdx = g_vGpuShadow.calls.fetch_add(1, std::memory_order_relaxed);
                             const bool doVer = fin_verify(g_vGpuShadow, vIdx);
                             ID3D11Resource* snapRes = nullptr;
@@ -744,12 +868,40 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                             }
                             g_rtShadow.vpHash = expectVpHash;
                             if (!isRes) {
-                                d3dCtx->CopyResource(g_rtShadow.dsv, poolTex);
-                                if (g_copyTabCount) gpu_copy_invalidate_res(g_rtShadow.dsv);
-                                g_shResidentSlot = (int)slotIdx;
-                                g_shActiveDsv = g_rtShadow.dsv;
-                                nt_add(g_gpuShadowRestores, 1);
+                                // G-P4: prefer zero-copy SRV-swap on texWrap+0x70 when DSV already exposes a compatible SRV.
+                                bool swapped = false;
+                                if (g_shSrvSwap.active) {
+                                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter,
+                                                            entries, batchStart, i, false);
+                                }
+                                uint8_t* dsvWrap = g_rtShadow.dsvTexWrap;
+                                ID3D11ShaderResourceView* origSrv = dsvWrap
+                                    ? *(ID3D11ShaderResourceView**)(dsvWrap + 0x70) : nullptr;
+                                ID3D11ShaderResourceView* poolSrv = (dsvWrap && origSrv && sl.poolIdx >= 0)
+                                    ? gpu_shadow_ensure_pool_srv(d3dCtx, g_shPool[sl.poolIdx], origSrv) : nullptr;
+                                if (poolSrv) {
+                                    *(ID3D11ShaderResourceView**)(dsvWrap + 0x70) = poolSrv;
+                                    gpu_srv_cache_invalidate_wrap(immCtx, d3dCtx, dsvWrap);
+                                    g_shSrvSwap = {true, dsvWrap, g_rtShadow.dsv, origSrv, poolSrv, poolTex, (int)slotIdx};
+                                    nt_add(g_gpuShadowSrvSwaps, 1);
+                                    nt_add(g_gpuShadowZeroCopy, 1);
+                                    swapped = true;
+                                }
+                                if (!swapped) {
+                                    if (g_shResidentSlot >= 0 && g_rtShadow.dsv == g_shActiveDsv) {
+                                        gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
+                                    }
+                                    d3dCtx->CopyResource(g_rtShadow.dsv, poolTex);
+                                    if (g_copyTabCount) gpu_copy_invalidate_res(g_rtShadow.dsv);
+                                    g_shResidentSlot = (int)slotIdx;
+                                    g_shActiveDsv = g_rtShadow.dsv;
+                                    nt_add(g_gpuShadowRestores, 1);
+                                }
                             } else {
+                                if (g_shSrvSwap.active) {
+                                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter,
+                                                            entries, batchStart, i, false);
+                                }
                                 nt_add(g_gpuShadowZeroCopy, 1);
                             }
                             if (cmdCounter) *cmdCounter += 2; // skipped op 4 + op 0x13
@@ -765,6 +917,11 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                 for (int r = 0; r < 5; ++r) gpu_copy_invalidate_res(g_rtShadow.rtv[r]);
             }
             if ((flags & 6u) != 0 && g_rtShadow.dsv) {
+                if (g_shSrvSwap.active && g_rtShadow.dsv == g_shSrvSwap.dsvRes) {
+                    const bool fullDepthClear = gpu_is_depth_clear_1(cmd);
+                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter,
+                                            entries, batchStart, i, !fullDepthClear);
+                }
                 if (g_shResidentSlot >= 0 && g_rtShadow.dsv == g_shActiveDsv)
                     gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                 if (g_copyTabCount) gpu_copy_invalidate_res(g_rtShadow.dsv);
@@ -785,6 +942,10 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             const bool writesDepth = (dsLo & 2u) != 0;
             const bool writesStencil = ((dsHi & 0x2000000ull) != 0) && ((dsHi >> 56) != 0);
             if ((writesDepth || writesStencil) && g_rtShadow.dsv) {
+                if (g_shSrvSwap.active && g_rtShadow.dsv == g_shSrvSwap.dsvRes) {
+                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter,
+                                            entries, batchStart, i, true);
+                }
                 if (g_shResidentSlot >= 0 && g_rtShadow.dsv == g_shActiveDsv)
                     gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                 if (g_copyTabCount) gpu_copy_invalidate_res(g_rtShadow.dsv);
@@ -794,11 +955,16 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
         case 8: case 9: { // Dispatch / DispatchIndirect
             for (int r = 0; r < 5; ++r) g_rtShadow.rtv[r] = nullptr;
             g_rtShadow.dsv = nullptr;
+            g_rtShadow.dsvTexWrap = nullptr;
             const uint8_t* shader = *(const uint8_t* const*)(cmd + 8);
             const uint8_t* uavs = *(const uint8_t* const*)(cmd + 32);
-            if (shader && uavs) {
+            if (shader) {
                 const uint32_t nUav = *(const uint32_t*)(shader + 76);
-                if (nUav > 8u) {
+                if (nUav == 0u) {
+                    // no UAV writes -> keep caches intact
+                } else if (!uavs || nUav > 8u) {
+                    if (g_shSrvSwap.active)
+                        gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, true);
                     if (g_shResidentSlot >= 0)
                         gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                     if (g_copyTabCount) gpu_copy_invalidate_all();
@@ -807,6 +973,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                         const void* tw = *(const void* const*)(uavs + (size_t)u * 24u + 8u);
                         ID3D11Resource* uRes = gpu_tex_d3d_res(tw);
                         if (uRes) {
+                            if (g_shSrvSwap.active && uRes == g_shSrvSwap.dsvRes)
+                                gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, true);
                             if (g_shResidentSlot >= 0 && uRes == g_shActiveDsv)
                                 gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                             if (g_copyTabCount) gpu_copy_invalidate_res(uRes);
@@ -814,6 +982,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                     }
                 }
             } else {
+                if (g_shSrvSwap.active)
+                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, true);
                 if (g_shResidentSlot >= 0)
                     gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                 if (g_copyTabCount) gpu_copy_invalidate_all();
@@ -824,6 +994,10 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             ID3D11Resource* dstRes = nullptr; uint32_t dstSub = 0;
             ID3D11Resource* srcRes = nullptr; uint32_t srcSub = 0;
             if (gpu_is_fast_full_copy(cmd, &dstRes, &dstSub, &srcRes, &srcSub)) {
+                if (g_shSrvSwap.active && (dstRes == g_shSrvSwap.dsvRes || srcRes == g_shSrvSwap.dsvRes)) {
+                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter,
+                                            entries, batchStart, i, srcRes == g_shSrvSwap.dsvRes);
+                }
                 if (g_shResidentSlot >= 0 && dstRes == g_shActiveDsv)
                     gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                 if (copyOn) {
@@ -875,6 +1049,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             } else {
                 const void* dstTw = *(const void* const*)(cmd + 8);
                 ID3D11Resource* d = gpu_tex_d3d_res(dstTw);
+                if (g_shSrvSwap.active)
+                    gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, true);
                 if (g_shResidentSlot >= 0 && d == g_shActiveDsv)
                     gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                 if (g_copyTabCount) {
@@ -886,7 +1062,13 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
         }
         case 0xC: { // Stretch / Resolve
             const void* dstTw = *(const void* const*)(cmd + 8);
+            const void* srcTw = *(const void* const*)(cmd + 32);
             ID3D11Resource* d = gpu_tex_d3d_res(dstTw);
+            ID3D11Resource* s = gpu_tex_d3d_res(srcTw);
+            if (g_shSrvSwap.active && (d == g_shSrvSwap.dsvRes || s == g_shSrvSwap.dsvRes)) {
+                gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter,
+                                        entries, batchStart, i, s == g_shSrvSwap.dsvRes);
+            }
             if (g_shResidentSlot >= 0 && d == g_shActiveDsv)
                 gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
             if (g_copyTabCount) {
@@ -898,6 +1080,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             break;
         }
         case 0xE: { // External callback (DLSS / ImGui / etc.)
+            if (g_shSrvSwap.active)
+                gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, true);
             if (g_shResidentSlot >= 0)
                 gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
             flush_before(i + 1u);
@@ -922,6 +1106,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             if (!isLocalShadow) {
                 const uint32_t fx = (subViewId < 87u) ? gpu_scan_subview_effects(subEntries, subCount) : 3u;
                 if (fx & 1u) {
+                    if (g_shSrvSwap.active)
+                        gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, true);
                     if (g_shResidentSlot >= 0)
                         gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
                     if (g_copyTabCount) gpu_copy_invalidate_all();
@@ -938,6 +1124,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                 if (safeForCache && draws == 0u) nt_add(g_gpuShadowSkippedTiny, 1);
                 const uint32_t fx = gpu_scan_subview_effects(subEntries, subCount);
                 if (fx & 1u) {
+                    if (g_shSrvSwap.active)
+                        gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, false);
                     if (g_shResidentSlot >= 0) {
                         if (g_shResidentSlot != (int)(subViewId - 32u))
                             gpu_shadow_ensure_saved(d3dCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i);
@@ -953,6 +1141,9 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                     gpu_sync_rt_shadow(immCtx);
                 }
                 break;
+            }
+            if (g_shSrvSwap.active) {
+                gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, i, false);
             }
             if (g_shResidentSlot >= 0) {
                 if (g_shResidentSlot != (int)(subViewId - 32u))
@@ -995,6 +1186,7 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
             if (g_rtShadow.stackDepth == 0) {
                 for (int r = 0; r < 5; ++r) g_rtShadow.stackRtv[r] = g_rtShadow.rtv[r];
                 g_rtShadow.stackDsv = g_rtShadow.dsv;
+                g_rtShadow.stackDsvTexWrap = g_rtShadow.dsvTexWrap;
             }
             g_rtShadow.stackDepth++;
             break;
@@ -1005,6 +1197,7 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
                 if (g_rtShadow.stackDepth == 0 && g_rtShadow.stackRtv[0]) {
                     for (int r = 0; r < 5; ++r) g_rtShadow.rtv[r] = g_rtShadow.stackRtv[r];
                     g_rtShadow.dsv = g_rtShadow.stackDsv;
+                    g_rtShadow.dsvTexWrap = g_rtShadow.stackDsvTexWrap;
                 }
             }
             break;
@@ -1014,10 +1207,15 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
         }
     }
 
+    int64_t retVal = (int64_t)entries;
     if (batchStart < count) {
-        return o_GpuExecCmd(immCtxPtr, viewId, cmdCounter, entries + batchStart, count - batchStart);
+        retVal = o_GpuExecCmd(immCtxPtr, viewId, cmdCounter, entries + batchStart, count - batchStart);
+        batchStart = count;
     }
-    return (int64_t)entries;
+    if (g_shSrvSwap.active) {
+        gpu_shadow_end_srv_swap(d3dCtx, immCtx, immCtxPtr, viewId, cmdCounter, entries, batchStart, count, false);
+    }
+    return retVal;
 }
 
 static bool gpu_exec_install_one(uint8_t* base, uint32_t rva, uint8_t steal, aob::PatId pat,
@@ -1147,9 +1345,10 @@ static int gpu_copy_extra_json(char* dst, size_t cap)
 
 static int gpu_shadow_extra_json(char* dst, size_t cap)
 {
-    return snprintf(dst, cap, ", \"gpu_shadow_hits\": %lld, \"gpu_shadow_zero_copy\": %lld, \"gpu_shadow_restores\": %lld, \"gpu_shadow_allocs\": %lld, \"gpu_shadow_skipped_tiny\": %lld",
+    return snprintf(dst, cap, ", \"gpu_shadow_hits\": %lld, \"gpu_shadow_zero_copy\": %lld, \"gpu_shadow_srv_swaps\": %lld, \"gpu_shadow_restores\": %lld, \"gpu_shadow_allocs\": %lld, \"gpu_shadow_skipped_tiny\": %lld",
                     g_gpuShadowHits.load(std::memory_order_relaxed),
                     g_gpuShadowZeroCopy.load(std::memory_order_relaxed),
+                    g_gpuShadowSrvSwaps.load(std::memory_order_relaxed),
                     g_gpuShadowRestores.load(std::memory_order_relaxed),
                     g_gpuShadowAllocs.load(std::memory_order_relaxed),
                     g_gpuShadowSkippedTiny.load(std::memory_order_relaxed));

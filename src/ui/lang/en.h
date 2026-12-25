@@ -47,6 +47,7 @@ static constexpr LangStrings kLangEn = {
     // Tabs
     .tabGeneral             = L"General",
     .tabDetails             = L"Details",
+    .tabBoost               = L"Extra Boost",
     .tabDlss                = L"DLSS",
     .tabInfo                = L"Info",
 
@@ -175,6 +176,29 @@ static constexpr LangStrings kLangEn = {
     .msgDlssCustomFmt       = L"Custom DLSS file selected: %s",
     .msgDlssBadDll          = L"Selected file is not a valid 64-bit DLSS file (nvngx_dlss.dll)",
 
+    // Extra Boost (opt-in perceptual GPU) tab
+    .boostTitle             = L"Extra FPS Boost (Optional)",
+    .boostPillProtected     = L"Full Quality Active",
+    .boostDesc              = L"Gains extra FPS in GPU-heavy scenes such as indoor housing or areas dense with local lights.",
+    .boostHint              = L"Little effect in CPU-bound city crowds. Auto-restores full quality in cutscenes, /gpose, and captures.",
+    .boostV28Title          = L"Smart Local Light Shadows",
+    .boostV28Desc           = L"Skips redrawing unchanged local lamp and indoor shadows, and spaces out refreshes while objects move nearby.",
+    .boostV28IvTitle        = L"Moving Refresh",
+    .boostV28IvLabels       = {L"2 Frames (Rec.)", L"3 Frames", L"4 Frames"},
+    .boostGtaoTitle         = L"Lighter Ambient Shading (GTAO)",
+    .boostGtaoDesc          = L"Uses the lighter built-in GTAO main pass while keeping the game's denoising and temporal smoothing active.",
+    .boostProtectTitle      = L"Automatic Quality Protection & Live Status",
+    .boostProtectModes      = L"Auto-bypass: Cutscenes  |  Group Pose (/gpose)  |  High-Res Capture  |  Camera Cuts",
+    .boostStatsFmt          = L"Shadows skipped: %lld  |  GTAO swapped: %lld  |  Protected frames: %lld",
+    .boostStateReady        = L"Ready",
+    .boostStateOn           = L"On",
+    .boostStateOff          = L"Off",
+    .boostStateSkipped      = L"Outdated",
+    .boostStateOverwritten  = L"Overwritten",
+    .boostStateStandby      = L"Restart needed",
+    .msgBoostSaved          = L"Extra Boost setting applied and saved",
+    .msgBoostUnavailable    = L"This option is not available in the current game build",
+
     // Per-feature labels & descriptions
     .feat = {
         .sst         = {L"Early Terrain Filter",  L"Quickly skips terrain surfaces too far away to touch before running full collision checks."},
@@ -201,6 +225,7 @@ static constexpr LangStrings kLangEn = {
         .gpuShadow   = {L"Reuse Light Shadows",   L"Reuses unchanged nearby light shadows within the same frame instead of redrawing them."},
         .gpuQuery    = {L"Skip GPU Check Waits",  L"Checks graphics card progress without forcing unfinished work to flush and stall."},
         .gpuBatch    = {L"Batch Slot Cleanup",    L"Clears used graphics slots in grouped calls instead of one by one between render passes."},
+        .boneSpin    = {L"Smoother Bone Locks",   L"Waits lightly when animation threads share a lock instead of hammering CPU cache lines."},
     },
 };
 

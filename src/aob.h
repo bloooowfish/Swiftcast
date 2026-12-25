@@ -55,7 +55,10 @@ namespace aob {
     X(T_GPU_EXEC,  "gpu_exec",   "ExecuteCommands copy dedup & shadow cache") \
     X(T_GPU_QUERY, "gpu_query",  "QueryRingPoll GetData DONOTFLUSH") \
     X(T_GPU_BATCH, "gpu_batch",  "CommandSetRenderTarget + CS UAV batch") \
-    X(T_GPU_DLSS,  "gpu_dlss",   "NVIDIA NGX DLSS bridge & RCAS")
+    X(T_GPU_DLSS,  "gpu_dlss",   "NVIDIA NGX DLSS bridge & RCAS") \
+    X(T_BONESPIN,  "bonespin",   "BoneSimulatorTask TTAS spinlock") \
+    X(T_GPU_V28,   "gpu_v28",    "VIEW_28 local-light shadow throttle") \
+    X(T_GPU_GTAO,  "gpu_gtao",   "GTAO main pass shader select")
 
 #define SWIFTCAST_TARGET_ENUM(e, n, d) e,
 enum Target { SWIFTCAST_TARGETS(SWIFTCAST_TARGET_ENUM) T_COUNT };
@@ -407,8 +410,10 @@ enum PatId { P_SST2, P_ICM, P_ICM_THUNK, P_ICM_CB0, P_ICM_CB1, P_ICM_CB2, P_ICM_
              P_NOTIF_LINK, P_NOTIF_UNLINK, P_TEX_MAP, P_BUF_MAP, P_IB_MAP, P_CB_UPLOAD,
              P_WAKE_ALL, P_INNER_RUN, P_DYNBUF_MAP, P_DYNBUF_UPLOAD, P_VTXBUF_MAP, P_IDXBUF_MAP, P_UPLOAD_DRAW, P_UPLOAD_SRB, P_FRUSTUM_B,
              P_FRUSTUM_SPHERE, P_FRUSTUM_AABB, P_FRUSTUM_CHUNK, P_POSE_MODEL, P_POSE_CALCBONE, P_CULL_TRIM, P_CULL_SCAN,
-             P_QS_TO_MAT4, P_SKIN_LOOP, P_GPU_RT_FRAME, P_GPU_EXEC_CMD, P_GPU_QUERY_RING, P_GPU_SET_RT,
-             P_DLSS_UPDATE, P_DLSS_INIT, P_DLSS_OPT_SET, P_DLSS_QUEUE_CRT, P_DLSS_CRT_CB, P_NGX_INIT, P_NGX_EVAL_EXT, P_COUNT };
+             P_QS_TO_MAT4, P_SKIN_LOOP, P_GPU_RT_FRAME, P_GPU_EXEC_CMD, P_GPU_QUERY_RING, P_GPU_SET_RT, P_GPU_SET_VP,
+             P_DLSS_UPDATE, P_DLSS_INIT, P_DLSS_OPT_SET, P_DLSS_QUEUE_CRT, P_DLSS_CRT_CB, P_NGX_INIT, P_NGX_EVAL_EXT,
+             P_BONE_SPIN, P_OCCL_X48, P_OCCL_X4C,
+             P_SHADOW_CS_GPOSE, P_SHADOW_V28_DISP, P_GTAO_SWITCH, P_COUNT };
 static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kSst2, &aobsig::kIcm, &aobsig::kIcmThunk, &aobsig::kIcmCb0, &aobsig::kIcmCb1, &aobsig::kIcmCb2, &aobsig::kIcmCb3,
     &aobsig::kPtLoopA, &aobsig::kPtLoopC, &aobsig::kPtLoopB, &aobsig::kQ40, &aobsig::kQ32K, &aobsig::kQ32C, &aobsig::kOccl,
@@ -420,9 +425,11 @@ static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kVtxbufMap, &aobsig::kIdxbufMap, &aobsig::kUploadDraw, &aobsig::kUploadSrb, &aobsig::kFrustumB,
     &aobsig::kFrustumSphere, &aobsig::kFrustumAabb, &aobsig::kFrustumChunk, &aobsig::kPoseModel, &aobsig::kPoseCalcbone,
     &aobsig::kCullTrim, &aobsig::kCullScan, &aobsig::kQsToMat4, &aobsig::kSkinLoop,
-    &aobsig::kGpuRtFrame, &aobsig::kGpuExecCmd, &aobsig::kGpuQueryRing, &aobsig::kGpuSetRt,
+    &aobsig::kGpuRtFrame, &aobsig::kGpuExecCmd, &aobsig::kGpuQueryRing, &aobsig::kGpuSetRt, &aobsig::kGpuSetVp,
     &aobsig::kDlssUpdate, &aobsig::kDlssInit, &aobsig::kDlssOptSet, &aobsig::kDlssQueueCrt, &aobsig::kDlssCrtCb,
-    &aobsig::kNgxInit, &aobsig::kNgxEvalExt};
+    &aobsig::kNgxInit, &aobsig::kNgxEvalExt,
+    &aobsig::kBoneSpin, &aobsig::kOcclXadd48, &aobsig::kOcclXadd4C,
+    &aobsig::kShadowCsGpose, &aobsig::kShadowV28Disp, &aobsig::kGtaoSwitch};
 
 struct Result {
     bool compiled = false;
@@ -453,10 +460,19 @@ struct Result {
     uint8_t skinRegLayout = 0, skinTranspose4x3 = 0;
     uint32_t gpuRtFrame = 0, gpuExecCmd = 0, gpuDevicePtr = 0, gpuUavLoop8 = 0, gpuUavLoop9 = 0, gpuUavExit = 0;
     uint32_t gpuQueryRing = 0, gpuQueryDevPtr = 0;
-    uint32_t gpuSetRt = 0, gpuSetScissor = 0;
+    uint32_t gpuSetRt = 0, gpuSetScissor = 0, gpuSetVp = 0;
     uint32_t dlssUpdate = 0, dlssInit = 0, dlssOptSet = 0, dlssQueueCrt = 0, dlssCrtCb = 0;
     uint32_t dlssReleaseFeat = 0, ngxInit = 0, ngxEvalExt = 0;
     uint32_t dlssRmPtr = 0, dlssRmMinHOff = 0;
+    uint32_t boneSpin = 0, boneSpinYield = 0;
+    uint32_t occlXaddSites[4] = {};
+    bool occlXaddOk = false;
+    bool evBypassOk = false;
+    char evBypassWhy[160] = {};
+    uint32_t evGetFramework = 0, evFrameworkPtr = 0, evIsInCutscene = 0, evIsInGPose = 0;
+    uint32_t v28Dispatch = 0, v28RenderSlot = 0, v28ShadowMgrPtr = 0, v28RtMgrPtr = 0, v28ShadowCfgPtr = 0;
+    uint8_t v28PerSlotDsvOff = 0;
+    uint32_t gtaoExecFn = 0, gtaoSwitch = 0, gtaoResume = 0;
     int resolved() const { int n = 0; for (int i = 0; i < T_COUNT; ++i) n += ok[i]; return n; }
 };
 
@@ -574,12 +590,46 @@ static inline void resolve_occl(const Image& im, Result* r)
     r->rva[T_OCCL] = fn; r->ok[T_OCCL] = true; snprintf(r->why[T_OCCL], 160, "OK");
 }
 
-static inline void resolve_prep(Result* r)
+static inline void resolve_prep(const Image& im, Result* r)
 {
     uint32_t fn;
     if (!hit_one(P_PREP, &fn, r->why[T_PREP])) return;
     r->prepMatrix = fn + kPrepMatrixOff;
-    r->rva[T_PREP] = fn; r->ok[T_PREP] = true; snprintf(r->why[T_PREP], 160, "OK (matrix stores at +0x%X)", kPrepMatrixOff);
+    r->rva[T_PREP] = fn; r->ok[T_PREP] = true;
+    // C-C8: optionally validate the 4 dead write-only lock xadd sites on CullingManager +0x2648/+0x264C
+    const Pat& p48 = g_pats[P_OCCL_X48];
+    const Pat& p4C = g_pats[P_OCCL_X4C];
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if (p48.nhits == 2 && p4C.nhits == 2) {
+        uint32_t h48[2] = {p48.hits[0], p48.hits[1]};
+        uint32_t h4C[2] = {p4C.hits[0], p4C.hits[1]};
+        if (h48[0] > h48[1]) { uint32_t t = h48[0]; h48[0] = h48[1]; h48[1] = t; }
+        if (h4C[0] > h4C[1]) { uint32_t t = h4C[0]; h4C[0] = h4C[1]; h4C[1] = t; }
+        const uint32_t c0 = ((uint64_t)h48[0] + 0x4Cu <= textEnd) ? rel32_target(im, h48[0] + 0x47u) : 0u;
+        const uint32_t c1 = ((uint64_t)h48[1] + 0x4Cu <= textEnd) ? rel32_target(im, h48[1] + 0x47u) : 0u;
+        static const uint8_t kXorR8[3] = {0x45, 0x33, 0xC0};
+        static const uint8_t kMovRdi[5] = {0x48, 0x8B, 0x7C, 0x24, 0x70};
+        static const uint8_t kFunc2Dead[13] = {0x48, 0x8B, 0x43, 0x20, 0x81, 0xE6, 0xFF, 0xFF, 0xFF, 0xFC, 0x89, 0x34, 0xA8};
+        const bool pairOk = (h4C[0] == h48[0] + 0x50u) && (h4C[1] == h48[1] + 0x50u) &&
+                            pdata_primary(im, h48[0]) == pdata_primary(im, h4C[0]) &&
+                            pdata_primary(im, h48[1]) == pdata_primary(im, h4C[1]) &&
+                            c0 != 0 && c0 == c1 &&
+                            (uint64_t)h4C[0] + 13u <= textEnd &&
+                            (uint64_t)h4C[1] + 0x1Au <= textEnd &&
+                            memcmp(im.base + h48[0] + 8u, kXorR8, 3) == 0 &&
+                            memcmp(im.base + h48[1] + 8u, kXorR8, 3) == 0 &&
+                            memcmp(im.base + h4C[0] + 8u, kMovRdi, 5) == 0 &&
+                            memcmp(im.base + h4C[1] + 8u, kFunc2Dead, 13) == 0 &&
+                            memcmp(im.base + h4C[1] + 0x15u, kMovRdi, 5) == 0;
+        if (pairOk) {
+            r->occlXaddSites[0] = h48[0];
+            r->occlXaddSites[1] = h4C[0];
+            r->occlXaddSites[2] = h48[1];
+            r->occlXaddSites[3] = h4C[1];
+            r->occlXaddOk = true;
+        }
+    }
+    snprintf(r->why[T_PREP], 160, "OK (matrix stores at +0x%X%s)", kPrepMatrixOff, r->occlXaddOk ? ", 4 xadd bypass" : "");
 }
 
 static inline void resolve_pcb(const Image& im, Result* r)
@@ -1025,6 +1075,14 @@ static inline void resolve_gpu_batch(const Image& im, Result* r)
     const uint32_t scis = rel32_target(im, fn + 0x557u);
     if (!scis || pdata_primary(im, scis) != scis)
         AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetScissorRects target 0x%X invalid", scis);
+    uint32_t vp = 0;
+    if (hit_one(P_GPU_SET_VP, &vp, r->why[T_GPU_BATCH])) {
+        if (pdata_primary(im, vp) != vp || rel32_target(im, r->gpuExecCmd + 0x102u) != vp ||
+            rel32_target(im, r->gpuExecCmd + 0x133u) != scis)
+            AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetViewport/Scissor ExecuteCommands call targets disagree");
+    } else {
+        return;
+    }
     static const uint8_t kOmSetRt[9] = {0x48, 0x8B, 0x01, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00};
     static const uint8_t kRsSetVp[9] = {0x48, 0x8B, 0x01, 0xFF, 0x90, 0x60, 0x01, 0x00, 0x00};
     if (memcmp(im.base + fn + 0x50Eu, kOmSetRt, sizeof(kOmSetRt)) != 0 ||
@@ -1032,9 +1090,10 @@ static inline void resolve_gpu_batch(const Image& im, Result* r)
         AOB_FAIL(T_GPU_BATCH, "SKIPPED: CommandSetRenderTarget OMSetRT/RSSetVP bytes differ");
     r->gpuSetRt = fn;
     r->gpuSetScissor = scis;
+    r->gpuSetVp = vp;
     r->rva[T_GPU_BATCH] = fn;
     r->ok[T_GPU_BATCH] = true;
-    snprintf(r->why[T_GPU_BATCH], 160, "OK (SetRT +0x%X, Scissor +0x%X)", fn, scis);
+    snprintf(r->why[T_GPU_BATCH], 160, "OK (SetRT +0x%X, Scissor +0x%X, VP +0x%X)", fn, scis, vp);
 }
 
 static inline void resolve_gpu_dlss(const Image& im, Result* r)
@@ -1062,7 +1121,9 @@ static inline void resolve_gpu_dlss(const Image& im, Result* r)
     if (rel32_target(im, ini + 0x032u) != nini)
         AOB_FAIL(T_GPU_DLSS, "SKIPPED: Dlss_init +0x32 does not call NGX_Init");
     const uint32_t relFeat = rel32_target(im, upd + 0x238u);
-    if (!relFeat || pdata_primary(im, relFeat) != relFeat)
+    static const uint8_t kProRel[6] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20};
+    if (!relFeat || pdata_primary(im, relFeat) != relFeat || (uint64_t)relFeat + 6u > textEnd ||
+        memcmp(im.base + relFeat, kProRel, 6) != 0)
         AOB_FAIL(T_GPU_DLSS, "SKIPPED: Dlss_update +0x238 ReleaseFeature target +0x%X invalid", relFeat);
     static const uint8_t kProUpd[8]   = {0x40, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x38};
     static const uint8_t kProNini[5]  = {0x48, 0x89, 0x5C, 0x24, 0x10};
@@ -1104,6 +1165,171 @@ static inline void resolve_gpu_dlss(const Image& im, Result* r)
              upd, nini, neval, rmPtr, rmMinHOff);
 }
 
+static inline void resolve_bonespin(const Image& im, Result* r)
+{
+    uint32_t fn = 0;
+    if (!hit_one(P_BONE_SPIN, &fn, r->why[T_BONESPIN])) return;
+    if (pdata_primary(im, fn) != fn)
+        AOB_FAIL(T_BONESPIN, "SKIPPED: BoneSpinlock 0x%X is not a function entry", fn);
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)fn + 0x5Fu > textEnd)
+        AOB_FAIL(T_BONESPIN, "SKIPPED: BoneSpinlock extends past .text");
+    static const uint8_t kCmpLimit[6] = {0x81, 0xF9, 0xA0, 0x86, 0x01, 0x00};
+    if (memcmp(im.base + fn + 0x20u, kCmpLimit, sizeof(kCmpLimit)) != 0 || im.base[fn + 0x47u] != 0xE8)
+        AOB_FAIL(T_BONESPIN, "SKIPPED: BoneSpinlock body bytes differ");
+    const uint32_t yt = rel32_target(im, fn + 0x47u);
+    static const uint8_t kYieldThunk[5] = {0x33, 0xD2, 0x48, 0xFF, 0x25}; // xor edx, edx; jmp qword ptr [rip+disp32]
+    if (!yt || !in_text(im, yt) || (uint64_t)yt + 9u > textEnd ||
+        memcmp(im.base + yt, kYieldThunk, sizeof(kYieldThunk)) != 0)
+        AOB_FAIL(T_BONESPIN, "SKIPPED: BoneSpinlock yield thunk 0x%X invalid", yt);
+    r->boneSpin = fn;
+    r->boneSpinYield = yt;
+    r->rva[T_BONESPIN] = fn;
+    r->ok[T_BONESPIN] = true;
+    snprintf(r->why[T_BONESPIN], 160, "OK (spin +0x%X, yield +0x%X)", fn, yt);
+}
+
+static inline void resolve_perceptual_bypass(const Image& im, Result* r)
+{
+    uint32_t site = 0;
+    if (!hit_one(P_SHADOW_CS_GPOSE, &site, r->evBypassWhy)) return;
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)site + 45u > textEnd) {
+        snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "SKIPPED: SHADOW_CS_GPOSE extends past .text");
+        return;
+    }
+    const uint32_t ef1 = rel32_target(im, site + 0x00u);
+    const uint32_t cs  = rel32_target(im, site + 0x0Au);
+    const uint32_t ef2 = rel32_target(im, site + 0x13u);
+    const uint32_t gp  = rel32_target(im, site + 0x1Fu);
+    if (!ef1 || ef1 != ef2 || !in_text(im, ef1 + 7u)) {
+        snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "SKIPPED: get_EventFramework calls disagree (0x%X vs 0x%X)", ef1, ef2);
+        return;
+    }
+    if (im.base[ef1] != 0x48 || im.base[ef1 + 1] != 0x8B || im.base[ef1 + 2] != 0x05 || im.base[ef1 + 7] != 0xC3) {
+        snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "SKIPPED: get_EventFramework body differs at 0x%X", ef1);
+        return;
+    }
+    const uint32_t efPtr = rip_target(im, ef1, 3, 7);
+    if (!efPtr || !data_ok(im, efPtr, 8, true)) {
+        snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "SKIPPED: EventFramework* global 0x%X invalid", efPtr);
+        return;
+    }
+    if (!cs || pdata_primary(im, cs) != cs || !gp || pdata_primary(im, gp) != gp) {
+        snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "SKIPPED: IsInCutscene/IsInGPose not function entries (0x%X / 0x%X)", cs, gp);
+        return;
+    }
+    static const uint8_t kCmpGpose[5] = {0x3D, 0x29, 0x01, 0x0B, 0x00}; // cmp eax, 0x000B0129
+    bool foundGposeId = false;
+    const uint32_t gpEnd = ((uint64_t)gp + 0x30u <= textEnd) ? (gp + 0x30u) : (uint32_t)textEnd;
+    for (uint32_t a = gp; a + sizeof(kCmpGpose) <= gpEnd; ++a) {
+        if (memcmp(im.base + a, kCmpGpose, sizeof(kCmpGpose)) == 0) {
+            foundGposeId = true;
+            break;
+        }
+    }
+    if (!foundGposeId) {
+        snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "SKIPPED: GPose handler ID 0x000B0129 missing in 0x%X", gp);
+        return;
+    }
+    r->evGetFramework = ef1;
+    r->evFrameworkPtr = efPtr;
+    r->evIsInCutscene = cs;
+    r->evIsInGPose = gp;
+    r->evBypassOk = true;
+    snprintf(r->evBypassWhy, sizeof(r->evBypassWhy), "OK (ef +0x%X, cs +0x%X, gp +0x%X)", efPtr, cs, gp);
+}
+
+static inline void resolve_gpu_v28(const Image& im, Result* r)
+{
+    if (!r->evBypassOk) AOB_FAIL(T_GPU_V28, "SKIPPED: auto-bypass unresolved (%s)", r->evBypassWhy);
+    uint32_t disp = 0;
+    if (!hit_one(P_SHADOW_V28_DISP, &disp, r->why[T_GPU_V28])) return;
+    if (pdata_primary(im, disp) != disp)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: ShadowView28_Dispatch 0x%X is not a function entry", disp);
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)disp + 0xC0u > textEnd)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: ShadowView28_Dispatch extends past .text");
+    const uint32_t smPtr = rip_target(im, disp + 0x20u, 3, 7);
+    if (!smPtr || !data_ok(im, smPtr, 8, true))
+        AOB_FAIL(T_GPU_V28, "SKIPPED: ShadowManager* global 0x%X invalid or not writable", smPtr);
+    const uint32_t slotFn = rel32_target(im, disp + 0xAFu);
+    if (!slotFn || pdata_primary(im, slotFn) != slotFn || (uint64_t)slotFn + 0x90u > textEnd)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: ShadowView28_RenderSlot 0x%X invalid", slotFn);
+    static const uint8_t kSlotPro[15] = {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+        0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
+    };
+    if (memcmp(im.base + slotFn, kSlotPro, sizeof(kSlotPro)) != 0)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: ShadowView28_RenderSlot prologue differs at 0x%X", slotFn);
+    if (im.base[slotFn + 0x45u] != 0x48 || im.base[slotFn + 0x46u] != 0x8B || im.base[slotFn + 0x47u] != 0x0D)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: RenderTargetManager load missing at RenderSlot+0x45");
+    const uint32_t rtMgr = rip_target(im, slotFn + 0x45u, 3, 7);
+    if (!rtMgr || !data_ok(im, rtMgr, 8, true))
+        AOB_FAIL(T_GPU_V28, "SKIPPED: RenderTargetManager* global 0x%X invalid", rtMgr);
+    if (r->ok[T_GPU_DLSS] && rtMgr != r->dlssRmPtr)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: RenderTargetManager* (0x%X) != DLSS RenderManager* (0x%X)", rtMgr, r->dlssRmPtr);
+    const uint32_t scanEnd = slotFn + 0x90u;
+    uint32_t foundCfg = 0, foundCnt = 0;
+    uint8_t foundOff = 0;
+    for (uint32_t a = slotFn + 0x4Cu; a + 12u <= scanEnd; ++a) {
+        if (im.base[a] == 0x48 && im.base[a + 1] == 0x8B && im.base[a + 2] == 0x05) {
+            const uint32_t cfgRva = rip_target(im, a, 3, 7);
+            if (!cfgRva || !data_ok(im, cfgRva, 8, true)) continue;
+            const uint32_t winEnd = (a + 23u < scanEnd) ? (a + 23u) : scanEnd;
+            for (uint32_t b = a + 7u; b + 5u <= winEnd; ++b) {
+                if (im.base[b] == 0x44 && im.base[b + 1] == 0x0F &&
+                    im.base[b + 2] == 0xB6 && im.base[b + 3] == 0x70) {
+                    const uint8_t d8 = im.base[b + 4];
+                    if (d8 >= 0x40u && d8 <= 0x80u) {
+                        foundCfg = cfgRva;
+                        foundOff = d8;
+                        ++foundCnt;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (foundCnt != 1 || !foundCfg || !foundOff)
+        AOB_FAIL(T_GPU_V28, "SKIPPED: shadowConfig/perSlotDsvOff decode failed (cnt=%u)", foundCnt);
+    r->v28Dispatch = disp;
+    r->v28RenderSlot = slotFn;
+    r->v28ShadowMgrPtr = smPtr;
+    r->v28RtMgrPtr = rtMgr;
+    r->v28ShadowCfgPtr = foundCfg;
+    r->v28PerSlotDsvOff = foundOff;
+    r->rva[T_GPU_V28] = disp;
+    r->ok[T_GPU_V28] = true;
+    snprintf(r->why[T_GPU_V28], 160, "OK (SlotFn +0x%X, sm +0x%X, rt +0x%X, cfg +0x%X/+0x%X)",
+             slotFn, smPtr, rtMgr, foundCfg, foundOff);
+}
+
+static inline void resolve_gpu_gtao(const Image& im, Result* r)
+{
+    if (!r->evBypassOk) AOB_FAIL(T_GPU_GTAO, "SKIPPED: auto-bypass unresolved (%s)", r->evBypassWhy);
+    uint32_t sw = 0;
+    if (!hit_one(P_GTAO_SWITCH, &sw, r->why[T_GPU_GTAO])) return;
+    const uint32_t fn = pdata_primary(im, sw);
+    if (!fn || sw <= fn + 0x100u || sw >= fn + 0x1000u)
+        AOB_FAIL(T_GPU_GTAO, "SKIPPED: GtaoExecute primary 0x%X invalid for switch 0x%X", fn, sw);
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)fn + 0x20u > textEnd || (uint64_t)sw + 26u > textEnd || sw < im.textRva + 5u)
+        AOB_FAIL(T_GPU_GTAO, "SKIPPED: GtaoExecute range extends past .text");
+    static const uint8_t kPro[11] = {0x4C, 0x8B, 0xDC, 0x57, 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00};
+    static const uint8_t kChk[10] = {0x80, 0xB9, 0x25, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xF9};
+    if (memcmp(im.base + fn, kPro, sizeof(kPro)) != 0 || memcmp(im.base + fn + 0x0Bu, kChk, sizeof(kChk)) != 0)
+        AOB_FAIL(T_GPU_GTAO, "SKIPPED: GtaoExecute entry prologue differs at 0x%X", fn);
+    if (im.base[sw - 5u] != 0xE8)
+        AOB_FAIL(T_GPU_GTAO, "SKIPPED: expected call instruction immediately before switch at 0x%X", sw);
+    r->gtaoExecFn = fn;
+    r->gtaoSwitch = sw;
+    r->gtaoResume = sw + 19u;
+    r->rva[T_GPU_GTAO] = sw;
+    r->ok[T_GPU_GTAO] = true;
+    snprintf(r->why[T_GPU_GTAO], 160, "OK (GtaoExec +0x%X, switch +0x%X, resume +0x%X)", fn, sw, sw + 19u);
+}
+
 #undef AOB_FAIL
 
 static inline bool resolve(const uint8_t* base, Result* r)
@@ -1129,7 +1355,7 @@ static inline bool resolve(const uint8_t* base, Result* r)
     resolve_q32k(im, r);
     resolve_q32c(im, r);
     resolve_occl(im, r);
-    resolve_prep(r);
+    resolve_prep(im, r);
     resolve_pcb(im, r);
     resolve_raysphere(im, r);
     resolve_pose(im, r);
@@ -1146,6 +1372,10 @@ static inline bool resolve(const uint8_t* base, Result* r)
     resolve_gpu_query(im, r);
     resolve_gpu_batch(im, r);
     resolve_gpu_dlss(im, r);
+    resolve_bonespin(im, r);
+    resolve_perceptual_bypass(im, r);
+    resolve_gpu_v28(im, r);
+    resolve_gpu_gtao(im, r);
     return r->resolved() == T_COUNT;
 }
 

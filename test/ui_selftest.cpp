@@ -191,11 +191,21 @@ static void cycle(int n, bool verbose)
     check(wr1.left == wr0.left && wr1.top == wr0.top && rc1.right == rc0.right && rc1.bottom == rc0.bottom,
           "cycle %d: TAB_BASIC -> TAB_DETAIL keeps exact window position and size", n);
     bool grpOk = (ui::GRP_COUNT == 5) &&
-                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 4 && ui::g_grpCount[2] == 2 && ui::g_grpCount[3] == 4 && ui::g_grpCount[4] == 6) &&
-                 (ui::g_grpHdrR[2].l > ui::g_grpHdrR[0].r);
+                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 4 && ui::g_grpCount[2] == 3 && ui::g_grpCount[3] == 4 && ui::g_grpCount[4] == 6) &&
+                 (ui::g_grpHdrR[2].l > ui::g_grpHdrR[0].r) &&
+                 (ui::g_detailHintY + 20.0f <= ui::kWinH - 34.0f);
     for (int g = 0; g < ui::GRP_COUNT && grpOk; ++g)
         grpOk = ui::g_grpHdrR[g].r > ui::g_grpHdrR[g].l && ui::g_grpHdrR[g].b > ui::g_grpHdrR[g].t;
-    check(grpOk, "cycle %d: TAB_DETAIL has 5 group headers (8/4/2/4/6 features across 2 columns)", n);
+    check(grpOk, "cycle %d: TAB_DETAIL has 5 group headers (8/4/3/4/6 features across 2 columns, hintY=%.1f)", n, ui::g_detailHintY);
+    {
+        const int prevW = ui::g_warnCount;
+        ui::g_warnCount = 1;
+        ui::layout();
+        const bool warnFitOk = (ui::g_detailHintY + 20.0f <= ui::kWinH - 34.0f);
+        ui::g_warnCount = prevW;
+        ui::layout();
+        check(warnFitOk, "cycle %d: TAB_DETAIL fits inside 680x628 with mismatch banner active (no footer overlap)", n);
+    }
     // hover tooltip popover on a tile, then clear via WM_MOUSELEAVE (avoid TrackMouseEvent racing physical cursor)
     POINT sstPt = {};
     const bool hasSstPt = ui::hit_point(ui::H_TILE, F_SST, &sstPt);
@@ -440,7 +450,8 @@ int wmain(int argc, wchar_t** argv)
         swprintf_s(cfgIni, L"%s\\swiftcast_cfg_test.ini", tmpDir);
         DeleteFileW(cfgIni);
         load_config_from(cfgIni, tmpDir);
-        bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.uiToast == 1) && (g_cfg.firstRun == 1);
+        bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.uiToast == 1) && (g_cfg.firstRun == 1) &&
+                     (g_cfg.gpuV28 == 0) && (g_cfg.gpuV28Interval == 2) && (g_cfg.gpuGtao == 0) && (g_cfg.gpuAutoBypass == 1);
         for (int f = 0; f < F_COUNT && defOk; ++f) defOk = (g_cfg.feat[f] == kFeat[f].iniOnVal);
         wchar_t expLog[MAX_PATH]; swprintf_s(expLog, L"%s\\swiftcast_logs", tmpDir);
         wchar_t hkDef[64] = {}; GetPrivateProfileStringW(L"swiftcast", L"ui_hotkey", L"", hkDef, ARRAYSIZE(hkDef), cfgIni);
@@ -472,8 +483,24 @@ int wmain(int argc, wchar_t** argv)
             DWORD vw = 0;
             if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v11, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
             load_config_from(cfgIni, tmpDir);
-            check(g_cfg.occl == 0 && g_cfg.gpuCopy == 1 && g_cfg.gpuShadow == 1 && g_cfg.gpuQuery == 1 && g_cfg.gpuBatch == 1,
-                  "Q-1: full v1.1.0 INI upgrade enables 4 new GPU features while keeping occl=0");
+            check(g_cfg.occl == 0 && g_cfg.gpuCopy == 1 && g_cfg.gpuShadow == 1 && g_cfg.gpuQuery == 1 && g_cfg.gpuBatch == 1 &&
+                  g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
+                  "Q-1: full v1.1.0 INI upgrade enables GPU 4 + bone_spinlock while keeping occl=0 and perceptual=0");
+        }
+
+        // Q-2: full v1.2.0 INI (cfg_ver=2, all 24 keys present, gpu_copy_dedup=0, omitting bone_spinlock)
+        // auto-enables bone_spinlock=1 while preserving explicit overrides and perceptual=0
+        {
+            HANDLE hv = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            char v12[2048];
+            int vo = snprintf(v12, sizeof(v12), "[swiftcast]\r\ncfg_ver=2\r\n");
+            for (int f = 0; f < F_BONESPIN; ++f)
+                vo += snprintf(v12 + vo, sizeof(v12) - vo, "%s=%u\r\n", kFeat[f].key, f == F_GPU_COPY ? 0u : (unsigned)kFeat[f].iniOnVal);
+            DWORD vw = 0;
+            if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v12, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
+            load_config_from(cfgIni, tmpDir);
+            check(g_cfg.gpuCopy == 0 && g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
+                  "Q-2: full v1.2.0 INI upgrade enables bone_spinlock while keeping gpu_copy_dedup=0 and perceptual=0");
         }
 
         // L-1: save_ini() upgrades ANSI INI to UTF-16LE BOM so mixed Unicode paths round-trip losslessly
@@ -487,9 +514,10 @@ int wmain(int argc, wchar_t** argv)
             const wchar_t* uniPath = L"C:\\Mods\\한글_テストー_测试_é.dll";
             dlss_bridge::set_custom_dll(uniPath);
             const bool savedUni = ui::save_ini();
+            const int savedVer = GetPrivateProfileIntW(L"swiftcast", L"cfg_ver", 0, cfgIni);
             load_config_from(cfgIni, tmpDir);
-            check(savedUni && _wcsicmp(g_cfg.dlssCustomDll, uniPath) == 0,
-                  "L-1: UTF-16LE BOM INI preserves mixed Unicode custom DLL path");
+            check(savedUni && savedVer == 3 && _wcsicmp(g_cfg.dlssCustomDll, uniPath) == 0,
+                  "L-1: UTF-16LE BOM INI writes cfg_ver=3 and preserves mixed Unicode custom DLL path");
             dlss_bridge::set_custom_dll(L"");
         }
         DeleteFileW(cfgIni);
@@ -610,8 +638,10 @@ int wmain(int argc, wchar_t** argv)
     g_latBefore = 3; g_latApplied = 2;
     sim_mixed();
     char st[8192]; status_json(st, sizeof(st));
-    if (!noGame)
-        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, "\"resolved\": 25"), "status json: Retail, 25 resolved (%zu bytes)", strlen(st));
+    if (!noGame) {
+        char wantRes[32]; snprintf(wantRes, sizeof(wantRes), "\"resolved\": %d", (int)aob::T_COUNT);
+        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, wantRes), "status json: Retail, %d resolved (%zu bytes)", (int)aob::T_COUNT, strlen(st));
+    }
     else {
         check(strstr(st, "\"resolved\": 0") != nullptr, "status json (--no-game): 0 resolved (%zu bytes)", strlen(st));
         for (int t = 0; t < aob::T_COUNT; ++t) {
@@ -1023,7 +1053,9 @@ int wmain(int argc, wchar_t** argv)
         // 2) subsequent launch: active (no issues)
         g_cfg.firstRun = 0;
         ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
-        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, L"24/24") != nullptr;
+        wchar_t wantActive[16] = {};
+        swprintf_s(wantActive, L"%d/%d", (int)F_COUNT, (int)F_COUNT);
+        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, wantActive) != nullptr;
 
         // 3) subsequent launch: all off (no issues)
         for (int f = 0; f < F_COUNT; ++f) g_feat[f].on.store(0);
@@ -1087,6 +1119,39 @@ int wmain(int argc, wchar_t** argv)
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_info") && ui::g_paintErrors.load() == 0, "TAB_INFO (KO) rendered and captured");
+    // Extra Boost tab (KO): test opt-in toggle, interval selection, persistence, master isolation, and reset
+    {
+        gpu_perceptual::g_p.v28Resolved = true;
+        gpu_perceptual::g_p.gtaoResolved = true;
+        gpu_perceptual::g_p.v28Installed = false;
+        gpu_perceptual::g_p.gtaoInstalled = false;
+        ui::g_wantV28 = 0; ui::g_wantV28Iv = 2; ui::g_wantGtao = 0;
+        click(ui::H_TAB, ui::TAB_BOOST);
+        SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
+        const bool v28OnOk = click(ui::H_BOOST_V28, 0) && ui::g_wantV28 == 1;
+        const bool iv3Ok = click(ui::H_BOOST_V28_IV, 1) && ui::g_wantV28Iv == 3;
+        const bool gtaoOnOk = click(ui::H_BOOST_GTAO, 0) && ui::g_wantGtao == 1;
+        const bool iniSaved = GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 1 &&
+                              GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_moving_interval", -1, ui::g_iniPath) == 3 &&
+                              GetPrivateProfileIntW(L"swiftcast", L"gpu_gtao_standard", -1, ui::g_iniPath) == 1;
+        // Verify lossless master toggle / B_ALL do NOT flip perceptual opt-ins
+        ui::toggle_master("test isolation");
+        const bool isoOk = (ui::g_wantV28 == 1 && ui::g_wantGtao == 1);
+        ui::toggle_master("test isolation restore");
+        gpu_perceptual::g_p.v28Skips.store(1420);
+        gpu_perceptual::g_p.gtaoSwaps.store(380);
+        gpu_perceptual::g_p.bypassFrames.store(42);
+        Sleep(250); redraw(); Sleep(150);
+        check(v28OnOk && iv3Ok && gtaoOnOk && iniSaved && isoOk && shot(dir, L"ui_boost") && ui::g_paintErrors.load() == 0,
+              "TAB_BOOST (KO): toggles, interval=3, INI save, master isolation, screenshot ok");
+        // Verify two-step Reset Defaults clears perceptual opt-ins back to 0/2/0
+        click(ui::H_TAB, ui::TAB_INFO);
+        click(ui::H_BTN, ui::B_RESET);
+        const bool rstOk = click(ui::H_BTN, ui::B_RESET) && ui::g_wantV28 == 0 && ui::g_wantV28Iv == 2 && ui::g_wantGtao == 0 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 0 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"gpu_gtao_standard", -1, ui::g_iniPath) == 0;
+        check(rstOk, "TAB_BOOST: Reset Defaults resets perceptual opt-ins to 0/2/0");
+    }
     // DLSS tab (KO): enabled with active 310.9.16 status + Custom mode + RCAS ON
     dlss_bridge::g_dlss.resolved.store(true);
     dlss_bridge::g_dlss.conflictOptiScaler.store(false);
@@ -1133,6 +1198,10 @@ int wmain(int argc, wchar_t** argv)
     feat_seen(F_POSTTICK); feat_seen(F_STAGING); feat_seen(F_ALLOC); feat_seen(F_POSE); feat_seen(F_SST);
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_detail_en") && ui::g_paintErrors.load() == 0, "TAB_DETAIL (EN) rendered and captured");
+    click(ui::H_TAB, ui::TAB_BOOST);
+    SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
+    Sleep(200); redraw(); Sleep(150);
+    check(ui::g_win && shot(dir, L"ui_boost_en") && ui::g_paintErrors.load() == 0, "TAB_BOOST (EN) rendered and captured");
     click(ui::H_TAB, ui::TAB_DLSS);
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);

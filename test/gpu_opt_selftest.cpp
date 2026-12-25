@@ -37,6 +37,8 @@ struct FakeTex {
         views[0] = rtvOrDsv;
         *(uint32_t*)(raw + 56) = w;
         *(uint32_t*)(raw + 60) = h;
+        *(uint32_t*)(raw + 64) = w;
+        *(uint32_t*)(raw + 68) = h;
         *(uint32_t*)(raw + 72) = w;
         *(uint32_t*)(raw + 76) = h;
         *(uint32_t*)(raw + 88) = fmt;
@@ -483,6 +485,41 @@ static void test_gpu_batch(uint8_t* base)
     bool stub9Ok = (*(uint32_t*)(g_fakeImm + 0x17AC) == 0);
     check(stub8Ok && stub9Ok, "real patched ExecuteCommands +0x4E9 (case 8) and +0x5F2 (case 9) UAV stubs executed cleanly");
 
+    // G-P2 quick subset: Viewport & Scissor dirty filtering, external mutation, multi-VP reset, and +0x17B0 flag
+    {
+        auto fnSetVp = (PFN_CommandSetViewport)(base + g_res.gpuSetVp);
+        auto fnSetSc = (PFN_CommandSetScissorRects)(base + g_res.gpuSetScissor);
+        const long long vp0 = g_gpuBatchVpSaved.load();
+        const long long sc0 = g_gpuBatchScissorSaved.load();
+        const int32_t r1[4] = {0, 0, 16, 16};
+        fnSetVp(g_fakeImm, r1, 0.0f, 1.0f);
+        fnSetVp(g_fakeImm, r1, 0.0f, 1.0f); // redundant -> saved
+        // External mutation (simulating Dalamud ImGui) must NOT stay stale
+        D3D11_VIEWPORT extVp = {1.5f, 1.5f, 8.0f, 8.0f, 0.0f, 1.0f};
+        g_d3dCtx->RSSetViewports(1, &extVp);
+        fnSetVp(g_fakeImm, r1, 0.0f, 1.0f); // must re-apply r1!
+        UINT nVp = 2; D3D11_VIEWPORT gotVp[2] = {};
+        g_d3dCtx->RSGetViewports(&nVp, gotVp);
+        // Multi-viewport (nVp == 2) must re-apply single VP cleanly
+        D3D11_VIEWPORT twoVp[2] = {{0.5f, 0.5f, 16.0f, 16.0f, 0.0f, 1.0f}, {0.5f, 0.5f, 8.0f, 8.0f, 0.0f, 1.0f}};
+        g_d3dCtx->RSSetViewports(2, twoVp);
+        fnSetVp(g_fakeImm, r1, 0.0f, 1.0f);
+        struct ScCmd { uint32_t op; int32_t l, t, r, b; } scNeg = {3u, -5, -3, 100, 100};
+        fnSetSc(g_fakeImm, &scNeg);
+        fnSetSc(g_fakeImm, &scNeg); // redundant after clamp -> saved
+        D3D11_RECT clamped = *(D3D11_RECT*)(g_fakeImm + 8);
+        // All-null SetRT sets immCtx+0x17B0 = 1
+        FakeCmdRt nullRt; nullRt.numRtv = 0;
+        fnSetRt(g_fakeImm, &nullRt);
+        // Note: preceding SetRT already applied {0,0,16,16} VP & scissor, so both calls match and are deduped.
+        const bool nullFlag = (*(uint8_t*)(g_fakeImm + 0x17B0) == 1u);
+        check(g_gpuBatchVpSaved.load() == vp0 + 2 && nVp == 1 && gotVp[0].TopLeftX == 0.5f && gotVp[0].Width == 16.0f &&
+              g_gpuBatchScissorSaved.load() == sc0 + 2 && clamped.left == 0 && clamped.top == 0 && clamped.right == 16 && clamped.bottom == 16 &&
+              nullFlag,
+              "G-P2 quick subset: VP/scissor dedup (vp+%lld sc+%lld), external/multi-VP safe, clamp ok, +0x17B0=%d",
+              g_gpuBatchVpSaved.load() - vp0, g_gpuBatchScissorSaved.load() - sc0, nullFlag ? 1 : 0);
+    }
+
 #ifdef VERIFY_EQUIVALENCE
     const long long bv0 = g_vGpuBatch.verified.load(), bo0 = g_vGpuBatch.ok.load(), bm0 = g_vGpuBatch.mismatches.load();
     *(uint32_t*)(g_fakeImm + 0x17AC) = 0x01u;
@@ -512,16 +549,16 @@ static void test_gpu_batch(uint8_t* base)
     }
 #endif
 
-    // Patch integrity across all 3 sites
-    bool allDet = true;
-    for (int pi = 0; pi < 3; ++pi) {
+    // Patch integrity across all 5 sites
+    bool allDet = (g_feat[F_GPU_BATCH].npatch == 5);
+    for (int pi = 0; pi < g_feat[F_GPU_BATCH].npatch; ++pi) {
         uint8_t* pAt = g_feat[F_GPU_BATCH].patchAt[pi];
         uint8_t sv = *pAt;
         DWORD op = 0; VirtualProtect(pAt, 1, PAGE_EXECUTE_READWRITE, &op); *pAt ^= 0x5A;
         if (feat_intact(F_GPU_BATCH) || strcmp(feat_state(F_GPU_BATCH), "OVERWRITTEN") != 0) allDet = false;
         *pAt = sv; VirtualProtect(pAt, 1, op, &op);
     }
-    check(allDet && feat_intact(F_GPU_BATCH), "gpu_cmd_batch all 3 patch sites detect overwrite -> OVERWRITTEN, restore");
+    check(allDet && feat_intact(F_GPU_BATCH), "gpu_cmd_batch all 5 patch sites detect overwrite -> OVERWRITTEN, restore");
 
     uav->Release();
     srv->Release();
@@ -881,6 +918,81 @@ static void test_gpu_shadow(uint8_t* base)
           g_gpuShadowAllocs.load() - alHeavy0);
 #endif
 
+    // G-P4: 2-light shared-DSV with live SRV on texWrap+0x70 -> zero CopyResource restores, 2 SRV-swaps, origSrv restored!
+#ifndef VERIFY_EQUIVALENCE
+    {
+        D3D11_TEXTURE2D_DESC ddSrv = dd;
+        ddSrv.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Texture2D* shTexSrv = nullptr;
+        ID3D11DepthStencilView* shDsvSrv = nullptr;
+        ID3D11ShaderResourceView* shOrigSrv = nullptr;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {};
+        srvd.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvd.Texture2D.MipLevels = 1;
+        g_d3dDev->CreateTexture2D(&ddSrv, nullptr, &shTexSrv);
+        g_d3dDev->CreateDepthStencilView(shTexSrv, &dsvd, &shDsvSrv);
+        g_d3dDev->CreateShaderResourceView(shTexSrv, &srvd, &shOrigSrv);
+        g_shTestDsv = shDsvSrv;
+        FakeTex fShSrv;
+        fShSrv.init(16, 16, 33360, 0, shTexSrv, shDsvSrv);
+        *(ID3D11ShaderResourceView**)(fShSrv.raw + 0x70) = shOrigSrv;
+        FakeCmdRt bindSrv; bindSrv.numRtv = 1; bindSrv.rtv[0] = &fDummyRtv; bindSrv.dsv = &fShSrv;
+        FakeCmdCb dummyCb; dummyCb.fn = &dummy_ext_cb;
+        GpuCmdEntry listTwoSrv[] = {
+            {0xC3000032u, 0, &bindSrv}, {0xC3000033u, 0, &clrD1}, {0xC3000034u, 0, &sv32},
+            {0xC3000040u, 0, &bindSrv}, {0xC3000041u, 0, &clrD1}, {0xC3000042u, 0, &sv33},
+            {0xC5000032u, 0, &bindSrv}, {0xC5000033u, 0, &clrD1}, {0xC5000034u, 0, &sv32},
+            {0xC5000040u, 0, &bindSrv}, {0xC5000041u, 0, &clrD1}, {0xC5000042u, 0, &sv33},
+        };
+        GpuCmdEntry listTwoSrvCb[] = {
+            {0xC3000032u, 0, &bindSrv}, {0xC3000033u, 0, &clrD1}, {0xC3000034u, 0, &sv32},
+            {0xC3000040u, 0, &bindSrv}, {0xC3000041u, 0, &clrD1}, {0xC3000042u, 0, &sv33},
+            {0xC5000032u, 0, &bindSrv}, {0xC5000033u, 0, &clrD1}, {0xC5000034u, 0, &sv32},
+            {0xC5000040u, 0, &bindSrv}, {0xC5000041u, 0, &clrD1}, {0xC5000042u, 0, &sv33},
+            {0xC5000050u, 0, &dummyCb},
+        };
+        gpu_release_shadow_textures();
+        const long long alSrv0 = g_gpuShadowAllocs.load();
+        const long long sw0 = g_gpuShadowSrvSwaps.load();
+        const long long zcSrv0 = g_gpuShadowZeroCopy.load();
+        const long long rsSrv0 = g_gpuShadowRestores.load();
+        g_subViewLog.clear();
+        *(uint64_t*)(g_fakeImm + 1008 + 2 * 24) = (uint64_t)&fShSrv;
+        *(uint32_t*)(g_fakeImm + 1768) |= (1u << 2);
+        g_d3dCtx->PSSetShaderResources(2, 1, &shOrigSrv);
+        hk_GpuRtFrame(g_fakeImm, listTwoSrv, _countof(listTwoSrv));
+        const bool restoredPtr = (*(ID3D11ShaderResourceView**)(fShSrv.raw + 0x70) == shOrigSrv);
+        const bool cacheCleared = (*(uint64_t*)(g_fakeImm + 1008 + 2 * 24) == 0) &&
+                                  ((*(uint32_t*)(g_fakeImm + 1768) & (1u << 2)) == 0);
+        check(g_gpuShadowAllocs.load() == alSrv0 + 1 &&
+              g_gpuShadowSrvSwaps.load() == sw0 + 1 &&
+              g_gpuShadowZeroCopy.load() == zcSrv0 + 2 &&
+              g_gpuShadowRestores.load() == rsSrv0 &&
+              g_subViewLog.size() == 2 && restoredPtr && cacheCleared && !g_shSrvSwap.active,
+              "G-P4 SRV-swap 2-light shared DSV: allocs=%lld swaps=%lld zeroCopy=%lld restores=%lld origSrv=%d cacheCleared=%d",
+              g_gpuShadowAllocs.load() - alSrv0, g_gpuShadowSrvSwaps.load() - sw0,
+              g_gpuShadowZeroCopy.load() - zcSrv0, g_gpuShadowRestores.load() - rsSrv0,
+              restoredPtr ? 1 : 0, cacheCleared ? 1 : 0);
+        const long long sw1 = g_gpuShadowSrvSwaps.load();
+        const long long zcSrv1 = g_gpuShadowZeroCopy.load();
+        const long long rsSrv1 = g_gpuShadowRestores.load();
+        const int cb0 = g_extCbCalls;
+        hk_GpuRtFrame(g_fakeImm, listTwoSrvCb, _countof(listTwoSrvCb));
+        check(g_gpuShadowSrvSwaps.load() == sw1 + 1 &&
+              g_gpuShadowZeroCopy.load() == zcSrv1 + 2 &&
+              g_gpuShadowRestores.load() == rsSrv1 &&
+              g_extCbCalls == cb0 + 1 && !g_shSrvSwap.active,
+              "G-P4 SRV-swap 2-light + trailing op 0xE: swaps=%lld zeroCopy=%lld restores=%lld cb=%d",
+              g_gpuShadowSrvSwaps.load() - sw1, g_gpuShadowZeroCopy.load() - zcSrv1,
+              g_gpuShadowRestores.load() - rsSrv1, g_extCbCalls - cb0);
+        g_shTestDsv = shDsv;
+        shOrigSrv->Release();
+        shDsvSrv->Release();
+        shTexSrv->Release();
+    }
+#endif
+
     // M-3: Runtime OFF of BOTH copy & shadow keeps RtFrame relay active for 1 cleanup frame, frees pool, then detaches
     feature_set(F_GPU_COPY, false);
     feature_set(F_GPU_SHADOW, false);
@@ -929,9 +1041,10 @@ int main(int argc, char** argv)
     test_gpu_shadow(base);
 
     char js[12288]; status_json(js, sizeof(js));
-    check(strstr(js, "\"resolved\": 25") && strstr(js, "gpu_copy_dedup") &&
+    char wantRes[32]; snprintf(wantRes, sizeof(wantRes), "\"resolved\": %d", (int)aob::T_COUNT);
+    check(strstr(js, wantRes) && strstr(js, "gpu_copy_dedup") &&
           strstr(js, "gpu_shadow_cache") && strstr(js, "gpu_query_dnf") && strstr(js, "gpu_cmd_batch"),
-          "status_json reports resolved=25 and all 4 GPU features");
+          "status_json reports resolved=%d and all 4 GPU features", (int)aob::T_COUNT);
 
     gpu_exec_shutdown();
     g_d3dCtx->Release();

@@ -162,7 +162,7 @@ Invoke-Native $clang ($common + @("$root\test\equiv_harness.cpp", "/Fo$out\obj_t
 Invoke-Native $clang ($common + @("$root\test\icm_hook_selftest.cpp", "/Fo$out\obj_test\", "/Fe$out\icm_hook_selftest.exe", "/Fd$out\obj_test\",
     '/link', '/INCREMENTAL:NO'))
 # retail port: AOB resolver (bench + retail), version.dll proxy, tray UI
-foreach ($t in @('aob_selftest', 'version_proxy_selftest', 'dlss_selftest')) {
+foreach ($t in @('aob_selftest', 'version_proxy_selftest', 'dlss_selftest', 'perceptual_selftest')) {
     Invoke-Native $clang ($common + @("$root\test\$t.cpp", "/Fo$out\obj_test\", "/Fe$out\$t.exe", "/Fd$out\obj_test\", '/link', '/INCREMENTAL:NO'))
 }
 Invoke-Native $clang ($common + @("$root\test\ui_selftest.cpp", "$out\res_perf_version.res", "/Fo$out\obj_test\", "/Fe$out\ui_selftest.exe", "/Fd$out\obj_test\", '/link', '/INCREMENTAL:NO'))
@@ -184,7 +184,7 @@ Get-ChildItem -LiteralPath "$out\perf\dinput8.dll", "$out\verify\dinput8.dll", "
 Get-ChildItem -LiteralPath "$out\equiv_harness.exe", "$out\hook_selftest.exe", "$out\icm_hook_selftest.exe", "$out\final_selftest_perf.exe",
     "$out\final_selftest_verify.exe", "$out\o4_selftest_perf.exe", "$out\o4_selftest_verify.exe", "$out\v04_selftest_perf.exe",
     "$out\v04_selftest_verify.exe", "$out\v05_selftest_perf.exe", "$out\v05_selftest_verify.exe", "$out\v08_selftest_perf.exe",
-    "$out\v08_selftest_verify.exe", "$out\gpu_opt_selftest_perf.exe", "$out\gpu_opt_selftest_verify.exe", "$out\dxgi_selftest.exe", "$out\aob_selftest.exe", "$out\dlss_selftest.exe", "$out\ui_selftest.exe",
+    "$out\v08_selftest_verify.exe", "$out\gpu_opt_selftest_perf.exe", "$out\gpu_opt_selftest_verify.exe", "$out\dxgi_selftest.exe", "$out\aob_selftest.exe", "$out\dlss_selftest.exe", "$out\perceptual_selftest.exe", "$out\ui_selftest.exe",
     "$out\version_proxy_selftest.exe" | ForEach-Object {
     '{0,-40} {1,9:N0} bytes  sha256 {2}' -f $_.FullName.Substring($root.Length + 1), $_.Length, (Get-FileHash -LiteralPath $_.FullName).Hash.Substring(0, 16)
 }

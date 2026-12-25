@@ -4,7 +4,7 @@
 //   Present / ResizeBuffers / WndProc hook, no overlay.
 // * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
 //   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed-size
-//   dark Windows 11 settings style with 4 tabs ("기본 / General", "세부 항목 / Details", "DLSS", "정보 / Info"), Korean/English
+//   dark Windows 11 settings style with 5 tabs ("기본 / General", "세부 항목 / Details", "추가 가속 / Extra Boost", "DLSS", "정보 / Info"), Korean/English
 //   language selection (auto = Korean on Korean Windows, English otherwise), fixed 680 x 628 DIP layout, and immediate
 //   auto-save to swiftcast.ini.
 // * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the
@@ -99,6 +99,7 @@ static void switch_tab(HWND h, int t)
     const int k = g_focus >= 0 ? g_focus / 100 : -1;
     if (k == H_MASTER || k == H_SEG || k == H_TILE || k == H_LANG ||
         k == H_GRP || k == H_BASIC_GRP || k == H_BASIC_DLSS || k == H_BASIC_GO ||
+        (k >= H_BOOST_V28 && k <= H_BOOST_GTAO) ||
         (k >= H_DLSS_MASTER && k <= H_DLSS_MOTION) ||
         (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET ||
                         g_focus % 100 == B_WEB || g_focus % 100 == B_RELEASE)))
@@ -218,6 +219,36 @@ static void activate(HWND h, int id)
     } else if (kind == H_BASIC_GO) {
         switch_tab(h, idx == 0 ? TAB_DETAIL : TAB_DLSS);
         return;
+    } else if (kind == H_BOOST_V28) {
+        const bool ctrl = gpu_perceptual::g_p.v28Resolved &&
+                          (!gpu_perceptual::g_p.v28Installed || gpu_perceptual::v28_intact());
+        if (!ctrl) {
+            set_msg(S().msgBoostUnavailable);
+        } else {
+            g_wantV28 = g_wantV28 ? 0 : 1;
+            if (gpu_perceptual::g_p.v28Installed) gpu_perceptual_set_v28(g_wantV28 != 0);
+            anim_start(h);
+            auto_save(S().msgBoostSaved);
+        }
+    } else if (kind == H_BOOST_V28_IV) {
+        const bool ctrl = gpu_perceptual::g_p.v28Resolved &&
+                          (!gpu_perceptual::g_p.v28Installed || gpu_perceptual::v28_intact());
+        if (ctrl && g_wantV28 != 0 && idx >= 0 && idx < 3) {
+            g_wantV28Iv = idx + 2;
+            gpu_perceptual::set_moving_interval(g_wantV28Iv);
+            auto_save(S().msgBoostSaved);
+        }
+    } else if (kind == H_BOOST_GTAO) {
+        const bool ctrl = gpu_perceptual::g_p.gtaoResolved &&
+                          (!gpu_perceptual::g_p.gtaoInstalled || gpu_perceptual::gtao_intact());
+        if (!ctrl) {
+            set_msg(S().msgBoostUnavailable);
+        } else {
+            g_wantGtao = g_wantGtao ? 0 : 1;
+            if (gpu_perceptual::g_p.gtaoInstalled) gpu_perceptual_set_gtao(g_wantGtao != 0);
+            anim_start(h);
+            auto_save(S().msgBoostSaved);
+        }
     } else if (kind == H_BASIC_DLSS || kind == H_DLSS_MASTER) {
         if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load()) {
             const int nv = dlss_bridge::g_dlss.overrideOn.load() ? 0 : 1;
@@ -345,6 +376,13 @@ static void activate(HWND h, int id)
             dlss_bridge::g_dlss.rcasSharpPct.store(20);
             dlss_bridge::g_dlss.rcasMotionPct.store(0);
             dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
+            g_wantV28 = 0;
+            g_wantV28Iv = 2;
+            g_wantGtao = 0;
+            gpu_perceptual::set_moving_interval(2);
+            gpu_perceptual::g_p.autoBypass.store(1, std::memory_order_relaxed);
+            if (gpu_perceptual::g_p.v28Installed) gpu_perceptual_set_v28(false);
+            if (gpu_perceptual::g_p.gtaoInstalled) gpu_perceptual_set_gtao(false);
             layout();
             anim_start(h);
             logf("ui: reset to defaults");
@@ -403,6 +441,17 @@ static int focus_list(int* out)
                 for (int r = 0; r < g_grpCount[g]; ++r) out[n++] = H_TILE * 100 + g_grpFeat[g][r];
             }
         }
+    } else if (g_tab == TAB_BOOST) {
+        const bool v28Ctrl = gpu_perceptual::g_p.v28Resolved &&
+                             (!gpu_perceptual::g_p.v28Installed || gpu_perceptual::v28_intact());
+        const bool gtaoCtrl = gpu_perceptual::g_p.gtaoResolved &&
+                              (!gpu_perceptual::g_p.gtaoInstalled || gpu_perceptual::gtao_intact());
+        if (v28Ctrl) {
+            out[n++] = H_BOOST_V28 * 100;
+            if (g_wantV28 != 0)
+                for (int i = 0; i < 3; ++i) out[n++] = H_BOOST_V28_IV * 100 + i;
+        }
+        if (gtaoCtrl) out[n++] = H_BOOST_GTAO * 100;
     } else if (g_tab == TAB_DLSS) {
         const bool ctrlOn = !dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load();
         if (ctrlOn) {
@@ -648,7 +697,7 @@ static LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             return 0;
         }
         if (w == 'T' && ctrlDown) { activate(h, H_BTN * 100 + B_ALL); return 0; }
-        if ((w == '1' || w == '2' || w == '3' || w == '4') && ctrlDown) {
+        if (w >= '1' && w < (WPARAM)('1' + TAB_COUNT) && ctrlDown) {
             activate(h, H_TAB * 100 + (int)(w - '1'));
             return 0;
         }
@@ -697,6 +746,10 @@ static void open_window()
     } else {
         for (int f = 0; f < F_COUNT; ++f) g_want[f] = g_feat[f].installed ? g_feat[f].on.load() : (g_feat[f].requested ? 1 : 0);
         g_wantLat = g_cfg.maxLatency;
+        g_wantV28 = gpu_perceptual::g_p.v28On.load() != 0 ? 1 : 0;
+        g_wantV28Iv = gpu_perceptual::g_p.movingInterval.load();
+        if (g_wantV28Iv < 2 || g_wantV28Iv > 4) g_wantV28Iv = 2;
+        g_wantGtao = gpu_perceptual::g_p.gtaoOn.load() != 0 ? 1 : 0;
     }
     g_dirty = false; g_msg[0] = 0; g_resetArmUntil = 0; g_tab = TAB_BASIC;
     g_flashTile = -1; g_flashUntil = 0; g_tooltipTile = -1; g_tooltipR = {};
@@ -711,6 +764,8 @@ static void open_window()
     g_masterKnob = master_state().toggleOn ? 1.0f : 0.0f;
     g_dlssKnob = dlss_bridge::g_dlss.overrideOn.load() != 0 ? 1.0f : 0.0f;
     g_rcasKnob = dlss_bridge::g_dlss.rcasOn.load() != 0 ? 1.0f : 0.0f;
+    g_boostV28Knob = g_wantV28 != 0 ? 1.0f : 0.0f;
+    g_boostGtaoKnob = g_wantGtao != 0 ? 1.0f : 0.0f;
 
     int posX = CW_USEDEFAULT, posY = CW_USEDEFAULT;
     const bool hasPos = load_win_pos(&posX, &posY);
@@ -759,7 +814,11 @@ static BOOL CALLBACK find_game(HWND h, LPARAM)
 {
     DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
     wchar_t cls[32];
-    if (pid == GetCurrentProcessId() && GetClassNameW(h, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"FFXIVGAME") == 0) { g_gameWnd = h; return FALSE; }
+    if (pid == GetCurrentProcessId() && GetClassNameW(h, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"FFXIVGAME") == 0) {
+        g_gameWnd = h;
+        gpu_perceptual::set_shared_game_hwnd(h);
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -827,6 +886,7 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (!g_gameWnd) EnumWindows(find_game, 0);
             else if (!IsWindow(g_gameWnd)) {
                 g_gameWnd = nullptr;
+                gpu_perceptual::set_shared_game_hwnd(nullptr);
                 EnumWindows(find_game, 0);
                 if (!g_gameWnd) { logf("ui: game window closed - tray icon removed"); shutdown(h); return 0; }
             }

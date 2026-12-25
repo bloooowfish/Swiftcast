@@ -23,4 +23,9 @@ static const Sig kGpuQueryRing = {"GPU_QUERY_RING", 1,
 static const Sig kGpuSetRt = {"GPU_SET_RT", 1,
     "40 55 53 57 41 55 48 8D 6C 24 C1 48 81 EC B8 00 00 00 48 8B 05 ?? ?? ?? "
     "?? 48 33 C4"};
+
+// ImmediateContextDX11.CommandSetViewport entry (bench 0x14022cc70 / retail 0x14022bc90, 35 B, expectHits=1)
+static const Sig kGpuSetVp = {"GPU_SET_VP", 1,
+    "48 83 EC 48 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 38 44 8B 02 4C 8B "
+    "CA 8B 52 04 48 8B 89 B8 17 00 00"};
 } // namespace aobsig

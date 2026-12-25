@@ -722,6 +722,51 @@ static void test_skinning(uint8_t* base)
         check(dstZeroOn == dstZeroInit, "SkinLoop count==0 returns cleanly without writing dst");
     }
 
+    // C-C4 v2: 2-bone AVX2 fast-path + tail + mixed clean/dirty/nullPose + -0.0/NaN/Inf + FTZ|DAZ across counts 1,2,3,16,17,64
+    {
+        const uint64_t kCounts[] = {1, 2, 3, 16, 17, 64};
+        std::vector<uint16_t> bi64(64);
+        alignas(16) std::vector<float> ib64(64 * 12), dOff64(64 * 12), dOn64(64 * 12);
+        std::vector<float> local0Saved(local0, local0 + kBones * 12);
+        std::vector<float> model1Saved(model1, model1 + kBones * 12);
+        for (int k = 0; k < 64; ++k) {
+            const uint16_t pi = (k % 7 == 0) ? 2 : (k % 3 == 0 ? 0 : 1);
+            const uint16_t bi = (uint16_t)((k * 5 + 1) % kBones);
+            bi64[k] = (uint16_t)((pi << 12) | bi);
+            for (int j = 0; j < 12; ++j) ib64[k * 12 + j] = rf(-3.0f, 3.0f);
+        }
+        // Inject -0.0f, NaN, Inf into clean pose1 bones exercised by the 2-bone YMM path
+        model1[1 * 12 + 0] = -0.0f;
+        model1[1 * 12 + 5] = std::numeric_limits<float>::quiet_NaN();
+        model1[2 * 12 + 4] = std::numeric_limits<float>::infinity();
+        model1[2 * 12 + 8] = -0.0f;
+        ib64[3 * 12 + 2] = -0.0f;
+        std::vector<float> model1Edge(model1, model1 + kBones * 12);
+        int multiMm = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            _mm_setcsr(pass ? 0x9FC0u : 0x1F80u);
+            for (uint64_t cnt : kCounts) {
+                std::fill(dOff64.begin(), dOff64.end(), 0.0f);
+                std::fill(dOn64.begin(), dOn64.end(), 0.0f);
+                reset_poses();
+                memcpy(model1, model1Edge.data(), kBones * 48);
+                SkinCallParams pOff = spOff; pOff.boneIdx = bi64.data(); pOff.invBind = ib64.data(); pOff.dst = dOff64.data(); pOff.count = cnt;
+                SkinCallParams pOn  = spOn;  pOn.boneIdx  = bi64.data(); pOn.invBind  = ib64.data(); pOn.dst  = dOn64.data();  pOn.count  = cnt;
+                feature_set(F_SKINNING, false);
+                skinCall(&pOff);
+                reset_poses();
+                memcpy(model1, model1Edge.data(), kBones * 48);
+                feature_set(F_SKINNING, true);
+                skinCall(&pOn);
+                if (memcmp(dOff64.data(), dOn64.data(), (size_t)cnt * 48) != 0) ++multiMm;
+            }
+        }
+        _mm_setcsr(oldMxcsr);
+        memcpy(local0, local0Saved.data(), kBones * 48);
+        memcpy(model1, model1Saved.data(), kBones * 48);
+        check(multiMm == 0, "C-C4 v2 2-bone AVX2 counts {1,2,3,16,17,64} (mixed/edge/-0.0/NaN/Inf + FTZ|DAZ): %d mismatches", multiMm);
+    }
+
 #ifdef VERIFY_EQUIVALENCE
     const long long sv0 = g_vSkinning.verified.load(), so0 = g_vSkinning.ok.load(), sm0 = g_vSkinning.mismatches.load();
     g_finTestCorrupt = 8192;
@@ -793,9 +838,78 @@ int main(int argc, char** argv)
     }
 #endif
 
+    // C-C3: BoneSpinlock multi-threaded contention + runtime toggle + VERIFY check
+    {
+        g_feat[F_BONESPIN].requested = 1;
+        check(bone_spin_install(base, {true, true, true, true}), "bone_spin_install succeeded");
+        // DONT_RESOLVE_DLL_REFERENCES leaves the game's IAT unresolved, so exercise SwitchToThread fallback offline.
+        o_BoneYieldThunk = nullptr;
+        auto fnSpin = (PFN_BoneSpinAcquire)(base + kHookBoneSpin.rva);
+        volatile long lock = 0;
+        long long sharedCounter = 0;
+        auto worker = [&](int iters) {
+            for (int i = 0; i < iters; ++i) {
+                fnSpin(&lock);
+                ++sharedCounter;
+                _InterlockedExchange(&lock, 0L);
+            }
+        };
+        std::vector<HANDLE> ths;
+        struct SpinCtx { PFN_BoneSpinAcquire fn; volatile long* lock; long long* ctr; };
+        SpinCtx sc = {fnSpin, &lock, &sharedCounter};
+        auto tproc = [](LPVOID p) -> DWORD {
+            auto* c = (SpinCtx*)p;
+            for (int i = 0; i < 5000; ++i) {
+                c->fn(c->lock);
+                ++(*c->ctr);
+                _InterlockedExchange(c->lock, 0L);
+            }
+            return 0;
+        };
+        for (int t = 0; t < 4; ++t) ths.push_back(CreateThread(nullptr, 0, tproc, &sc, 0, nullptr));
+        for (HANDLE h : ths) { WaitForSingleObject(h, INFINITE); CloseHandle(h); }
+        (void)worker;
+        check(sharedCounter == 20000 && lock == 0L, "C-C3 bone_spinlock 4-thread contention: counter=%lld/20000", sharedCounter);
+#ifdef VERIFY_EQUIVALENCE
+        const long long bsV0 = g_vBoneSpin.verified.load(), bsOk0 = g_vBoneSpin.ok.load(), bsMm0 = g_vBoneSpin.mismatches.load();
+        g_finTestCorrupt = 4194304u;
+        fnSpin(&lock);
+        _InterlockedExchange(&lock, 0L);
+        g_finTestCorrupt = 0;
+        check(bsV0 > 0 && bsOk0 == bsV0 && bsMm0 == 0 && g_vBoneSpin.mismatches.load() >= 1,
+              "VERIFY bone_spinlock: clean %lld/%lld mm=%lld, negative corrupt caught", bsOk0, bsV0, bsMm0);
+        g_vBoneSpin.mismatches.store(0);
+        g_verifyFail.store(false);
+#endif
+        check(feature_set(F_BONESPIN, false) == 1 && feature_set(F_BONESPIN, true) == 1,
+              "C-C3 bone_spinlock runtime OFF/ON toggle");
+    }
+
+    // C-C8: Occlusion 4 write-only lock xadd switch relays
+    {
+        g_cfg.occlSnap = 1;
+        g_feat[F_OCCLSNAP].requested = 1;
+        const bool snapOk = occl_snapshot_setup(base);
+        check(snapOk && g_occlXaddPatched == 4 && g_feat[F_OCCLSNAP].nslot == 4,
+              "C-C8 occl_snapshot installed 4 runtime-switchable lock xadd bypass relays (%d)", g_occlXaddPatched);
+        // Verify ON state jumps to site+8, OFF state jumps to relocated og stub with F0 0F C1
+        bool onOk = true, offOk = true;
+        for (int i = 0; i < 4; ++i) {
+            onOk = onOk && (*g_feat[F_OCCLSNAP].slot[i] == (void*)(base + g_res.occlXaddSites[i] + 8));
+        }
+        feature_set(F_OCCLSNAP, false);
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t* og = (const uint8_t*)*g_feat[F_OCCLSNAP].slot[i];
+            offOk = offOk && og && og[0] == 0xF0 && og[1] == 0x0F && og[2] == 0xC1;
+        }
+        feature_set(F_OCCLSNAP, true);
+        check(onOk && offOk, "C-C8 runtime toggle switches all 4 sites between skip (ON) and original lock xadd (OFF)");
+    }
+
     char js[12288]; status_json(js, sizeof(js));
-    check(strstr(js, "\"resolved\": 25") && strstr(js, "cull_opt") && strstr(js, "skinning_avx2"),
-          "status_json reports resolved=25, cull_opt, skinning_avx2");
+    char wantRes[32]; snprintf(wantRes, sizeof(wantRes), "\"resolved\": %d", (int)aob::T_COUNT);
+    check(strstr(js, wantRes) && strstr(js, "cull_opt") && strstr(js, "skinning_avx2") && strstr(js, "bone_spinlock"),
+          "status_json reports resolved=%d, cull_opt, skinning_avx2, bone_spinlock", (int)aob::T_COUNT);
 
     printf("\nv08_selftest (%s %s): %s (%d failed checks)\n",
            argc > 1 && _stricmp(argv[1], "retail") == 0 ? "retail" : "bench", BUILD_KIND, g_fail ? "FAIL" : "PASS", g_fail);

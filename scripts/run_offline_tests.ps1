@@ -44,6 +44,8 @@ $tests = @(
     @{ exe = 'aob_selftest';           args = @() },
     @{ exe = 'dlss_selftest';          args = @('bench') },
     @{ exe = 'dlss_selftest';          args = @('retail') },
+    @{ exe = 'perceptual_selftest';    args = @('bench') },
+    @{ exe = 'perceptual_selftest';    args = @('retail') },
     @{ exe = 'version_proxy_selftest'; args = @("$out\perf\version.dll") },
     @{ exe = 'version_proxy_selftest'; args = @("$out\verify\version.dll") },
     @{ exe = 'version_proxy_selftest'; args = @('--dinput8', "$out\perf\dinput8.dll") },

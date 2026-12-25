@@ -1,7 +1,9 @@
 // tools/rcas.hlsl - FidelityFX RCAS + optional motion-adaptive boost (CS 5.0).
 // Precompiled offline by tools/compile_rcas.ps1 into src/features/gpu_dlss_rcas_cs.h.
 Texture2D<float4> g_inColor  : register(t0);
+#ifndef RCAS_NO_MOTION
 Texture2D<float2> g_inMV     : register(t1);
+#endif
 RWTexture2D<float4> g_outColor : register(u0);
 
 cbuffer RcasCB : register(b0)
@@ -37,6 +39,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float  alpha = cSample.a;
 
     float effSharp = saturate(g_sharpness);
+#ifndef RCAS_NO_MOTION
     if (g_motionBoost > 0.0f && g_mvW > 0 && g_mvH > 0)
     {
         int2 mp = int2(
@@ -46,6 +49,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float mvLen = isfinite(mv.x) && isfinite(mv.y) ? length(mv) : 0.0f;
         effSharp = saturate(g_sharpness + g_motionBoost * saturate(mvLen));
     }
+#endif
 
     if (effSharp <= 1e-4f || !is_finite3(c))
     {
@@ -90,12 +94,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float3 mn4C = min(mn4, c);
     float3 mx4C = max(mx4, c);
 
-    // Peak limiters matching AMD FidelityFX RCAS
+    // Peak limiters matching AMD FidelityFX RCAS (HDR-safe upper bound >= 1.0)
     float3 hitMin = mn4C / max(4.0f * mx4, 1e-5f);
-    float3 hitMax = (1.0f - mx4C) / min(4.0f * mn4 - 4.0f, -1e-5f);
-    // For HDR values > 1.0f, fall back to upper bound derived from mx4C instead of clamping to 1.0
     float3 peakMax = max(mx4C, 1.0f);
-    hitMax = (peakMax - mx4C) / min(4.0f * mn4 - 4.0f * peakMax, -1e-5f);
+    float3 hitMax = (peakMax - mx4C) / min(4.0f * mn4 - 4.0f * peakMax, -1e-5f);
     float3 lobeRGB = max(-hitMin, hitMax);
     float lobe = max(-kRcasLimit, min(max(max(lobeRGB.r, lobeRGB.g), lobeRGB.b), 0.0f));
 

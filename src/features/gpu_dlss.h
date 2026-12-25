@@ -821,11 +821,17 @@ static void compute_override_cfg(DlssObj* self, const uint32_t outDims[2], const
         }
     };
 
+    // D-FIX2: match FF14 Upscaler_2DB7D0 exact integer truncation (renderH * outW) / outH (no align2 on W)
+    auto upscaler_w = [&](uint32_t h) -> uint32_t {
+        if (oh == 0 || h >= oh) return ow;
+        return clamp_u32((uint32_t)(((uint64_t)h * (uint64_t)ow) / (uint64_t)oh), 64u, ow);
+    };
+
     auto apply_scaled = [&](float frac, int pq) {
         if (frac < 0.33f) frac = 0.33f;
         if (frac > 1.0f) frac = 1.0f;
-        const uint32_t rw = clamp_u32(align2((uint32_t)lroundf((float)ow * frac)), 64u, ow);
         const uint32_t rh = clamp_u32(align2((uint32_t)lroundf((float)oh * frac)), 64u, oh);
+        const uint32_t rw = upscaler_w(rh);
         cfg.renderW = rw; cfg.renderH = rh;
         cfg.minW = rw;    cfg.minH = rh;
         cfg.maxW = rw;    cfg.maxH = rh;
@@ -880,12 +886,21 @@ static void compute_override_cfg(DlssObj* self, const uint32_t outDims[2], const
         break;
     }
 
+    if (ow > 0 && oh > 0) {
+        cfg.renderW = upscaler_w(cfg.renderH);
+    }
     if (drsLock) {
         cfg.minW = cfg.renderW; cfg.minH = cfg.renderH;
         cfg.maxW = cfg.renderW; cfg.maxH = cfg.renderH;
-    } else if (cfg.minW > cfg.renderW || cfg.minH > cfg.renderH || cfg.maxW < cfg.renderW || cfg.maxH < cfg.renderH) {
-        cfg.minW = cfg.renderW; cfg.minH = cfg.renderH;
-        cfg.maxW = cfg.renderW; cfg.maxH = cfg.renderH;
+    } else {
+        if (ow > 0 && oh > 0) {
+            cfg.minW = upscaler_w(cfg.minH);
+            cfg.maxW = upscaler_w(cfg.maxH);
+        }
+        if (cfg.minW > cfg.renderW || cfg.minH > cfg.renderH || cfg.maxW < cfg.renderW || cfg.maxH < cfg.renderH) {
+            cfg.minW = cfg.renderW; cfg.minH = cfg.renderH;
+            cfg.maxW = cfg.renderW; cfg.maxH = cfg.renderH;
+        }
     }
 
     bool clamped = false;
@@ -1046,6 +1061,12 @@ static uint32_t hk_NgxInit(uint64_t appId, const wchar_t* dataPath, ID3D11Device
     return res;
 }
 
+static void hk_DlssReleaseFeat(DlssObj* self)
+{
+    gpu_dlss_rcas_release();
+    if (o_DlssReleaseFeat) o_DlssReleaseFeat(self);
+}
+
 static uint8_t hk_DlssUpdate(DlssObj* self, const uint32_t* outDims, uint8_t arg3)
 {
     if (!self || !outDims) return o_DlssUpdate(self, outDims, arg3);
@@ -1090,6 +1111,7 @@ static uint8_t hk_DlssUpdate(DlssObj* self, const uint32_t* outDims, uint8_t arg
 
     bool recreated = false;
     if ((self->flags & 0x30u) == 0 && memcmp(&self->active, &self->desired, 0x2C) != 0) {
+        gpu_dlss_rcas_release();
         if (o_DlssReleaseFeat) o_DlssReleaseFeat(self);
         self->flags = (uint8_t)((self->flags & ~0x20u) | 0x10u);
         self->active = self->desired;
@@ -1153,9 +1175,15 @@ static uint32_t hk_NgxEvalExt(ID3D11DeviceContext* ctx, void* handle, void* para
         if (wantRcas && ctx && evalParams && evalParams->pInOutput) {
             const float sh = (float)g_dlss.rcasSharpPct.load(std::memory_order_relaxed) / 100.0f;
             const float mb = (float)g_dlss.rcasMotionPct.load(std::memory_order_relaxed) / 100.0f;
+            DXGI_FORMAT rawFmt = DXGI_FORMAT_UNKNOWN, typedFmt = DXGI_FORMAT_UNKNOWN;
+            uint32_t rW = 0, rH = 0;
             if (gpu_dlss_rcas_apply(ctx, evalParams->pInOutput, evalParams->pInMotionVectors,
-                                    sh, mb, evalParams->InMVScaleX, evalParams->InMVScaleY)) {
+                                    sh, mb, evalParams->InMVScaleX, evalParams->InMVScaleY,
+                                    &rawFmt, &typedFmt, &rW, &rH)) {
                 g_dlss.rcasDispatches.fetch_add(1, std::memory_order_relaxed);
+                if (rawFmt != DXGI_FORMAT_UNKNOWN) {
+                    logf("dlss: RCAS target %ux%u fmt=%u (typed=%u)", rW, rH, (unsigned)rawFmt, (unsigned)typedFmt);
+                }
             }
         } else if (gpu_dlss_rcas_has_resources()) {
             gpu_dlss_rcas_release();
@@ -1255,6 +1283,32 @@ static void gpu_dlss_install(uint8_t* base)
     dlss_bridge::o_DlssCrtCb  = (dlss_bridge::PFN_DlssCrtCb)tramps[1];
     dlss_bridge::o_NgxInit    = (dlss_bridge::PFN_NgxInit)tramps[2];
     dlss_bridge::o_NgxEvalExt = (dlss_bridge::PFN_NgxEvalExt)tramps[3];
+    // Optional safe hook on Dlss_ReleaseFeature so cached RCAS views release before NVIDIA destroys output/MV textures.
+    if (g_res.dlssReleaseFeat) {
+        static const uint8_t kRelPro[6] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20};
+        uint8_t* relTgt = base + g_res.dlssReleaseFeat;
+        if (memcmp(relTgt, kRelPro, 6) == 0) {
+            uint8_t* relTramp = stub_alloc(base, 64);
+            if (relTramp) {
+                memcpy(relTramp, relTgt, 6);
+                write_abs_jmp(relTramp + 6, relTgt + 6);
+                size_t ro = 20;
+                while (((uintptr_t)(relTramp + ro + 6)) & 7) relTramp[ro++] = 0xCC;
+                uint8_t* relRelay = relTramp + ro;
+                write_abs_jmp(relRelay, (void*)&dlss_bridge::hk_DlssReleaseFeat);
+                int32_t d = 0;
+                if (rel32(relTgt + 5, relRelay, &d)) {
+                    uint8_t p[6] = {0xE9, 0, 0, 0, 0, 0xCC};
+                    memcpy(p + 1, &d, 4);
+                    FlushInstructionCache(GetCurrentProcess(), relTramp, ro + 14);
+                    if (patch_code(relTgt, p, 6)) {
+                        dlss_bridge::o_DlssReleaseFeat = (dlss_bridge::PFN_DlssReleaseFeat)relTramp;
+                        logf("dlss: hooked Dlss_ReleaseFeature (+0x%X) for cached RCAS view release", g_res.dlssReleaseFeat);
+                    }
+                }
+            }
+        }
+    }
     dlss_bridge::g_dlss.installed.store(true, std::memory_order_release);
     logf("dlss: bridge installed (override=%d src=%s mode=%d scale=%d%% preset=%s drsLock=%d rcas=%d sharp=%d motion=%d)",
          g_cfg.dlssOverride, dlss_bridge::src_name_a(g_cfg.dlssDllSource),
