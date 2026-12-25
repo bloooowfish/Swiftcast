@@ -18,9 +18,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "bloooowfish"
       VALUE "FileDescription", "Swiftcast (" PROXY_NAME_STR ", " BUILD_KIND_STR ")"
-      VALUE "FileVersion", "1.2.0-" BUILD_KIND_STR // x-release-please-version
+      VALUE "FileVersion", "1.3.0-" BUILD_KIND_STR // x-release-please-version
       VALUE "ProductName", "Swiftcast-" BUILD_KIND_STR
-      VALUE "ProductVersion", "1.2.0" // x-release-please-version
+      VALUE "ProductVersion", "1.3.0" // x-release-please-version
       VALUE "OriginalFilename", PROXY_NAME_STR ".dll"
     END
   END

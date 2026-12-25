@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.0](https://github.com/bloooowfish/Swiftcast/compare/v1.2.0...v1.3.0) (2026-12-25)
+
+
+### Features
+
+* add 25th lossless optimization, opt-in Extra Boost GPU mode, and 5-tab UI ([#7](https://github.com/bloooowfish/Swiftcast/issues/7)) ([8dd149b](https://github.com/bloooowfish/Swiftcast/commit/8dd149b899e4f79b61a7abbf634c3b2346e89b58))
+* **cpu:** add bone_spinlock TTAS spinlock, lock-free staging capacity registry, epoch chain-wake throttle, and 2-bone AVX2 skinning ([8dd149b](https://github.com/bloooowfish/Swiftcast/commit/8dd149b899e4f79b61a7abbf634c3b2346e89b58))
+* **dlss:** match stock integer-truncated render width, cache RCAS views/CB, and add 1-SRV no-motion RCAS shader ([8dd149b](https://github.com/bloooowfish/Swiftcast/commit/8dd149b899e4f79b61a7abbf634c3b2346e89b58))
+* **gpu:** add zero-restore shadow SRV swap, user-mode viewport/scissor dirty filtering, and opt-in Extra Boost (VIEW_28 shadow throttle + standard GTAO) with 4-way auto-bypass ([8dd149b](https://github.com/bloooowfish/Swiftcast/commit/8dd149b899e4f79b61a7abbf634c3b2346e89b58))
+* **ui:** expand Direct2D tray UI to 5 tabs with Extra Boost controls and cfg_ver=3 INI upgrade migration ([8dd149b](https://github.com/bloooowfish/Swiftcast/commit/8dd149b899e4f79b61a7abbf634c3b2346e89b58))
+
 ## [1.2.0](https://github.com/bloooowfish/Swiftcast/compare/v1.1.0...v1.2.0) (2026-12-24)
 
 
