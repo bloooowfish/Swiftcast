@@ -47,6 +47,7 @@ static constexpr LangStrings kLangEn = {
     // Tabs
     .tabGeneral             = L"General",
     .tabDetails             = L"Details",
+    .tabBoost               = L"Extra Boost",
     .tabDlss                = L"DLSS",
     .tabInfo                = L"Info",
 
@@ -174,6 +175,31 @@ static constexpr LangStrings kLangEn = {
     .msgDlssRestart         = L"Saved (new DLSS version applies on next launch)",
     .msgDlssCustomFmt       = L"Custom DLSS file selected: %s",
     .msgDlssBadDll          = L"Selected file is not a valid 64-bit DLSS file (nvngx_dlss.dll)",
+
+    // Extra Boost (opt-in perceptual GPU) tab
+    .boostTitle             = L"Extra FPS Boost (Optional)",
+    .boostPillOff           = L"Off",
+    .boostPillActive        = L"Active",
+    .boostPillProtected     = L"Full Quality Active",
+    .boostDesc              = L"Optional graphics savings that may slightly trade subtle lighting or shadow freshness for higher FPS.",
+    .boostHint              = L"Off by default. Restores full original quality automatically during cutscenes, /gpose, high-res captures, and camera cuts.",
+    .boostV28Title          = L"Smart Local Light Shadows",
+    .boostV28Desc           = L"Skips redrawing unchanged local lamp and indoor shadows, and spaces out refreshes while objects move nearby.",
+    .boostV28IvTitle        = L"Moving Refresh",
+    .boostV28IvLabels       = {L"2 Frames (Rec.)", L"3 Frames", L"4 Frames"},
+    .boostGtaoTitle         = L"Lighter Ambient Shading (GTAO)",
+    .boostGtaoDesc          = L"Uses the lighter built-in GTAO main pass while keeping the game's denoising and temporal smoothing active.",
+    .boostProtectTitle      = L"Automatic Quality Protection & Live Status",
+    .boostProtectModes      = L"Auto-bypass: Cutscenes  |  Group Pose (/gpose)  |  High-Res Capture  |  Camera Cuts",
+    .boostStatsFmt          = L"Shadows skipped: %lld  |  GTAO swapped: %lld  |  Protected frames: %lld",
+    .boostStateReady        = L"Ready",
+    .boostStateOn           = L"On",
+    .boostStateOff          = L"Off",
+    .boostStateSkipped      = L"Outdated",
+    .boostStateOverwritten  = L"Overwritten",
+    .boostStateStandby      = L"Restart needed",
+    .msgBoostSaved          = L"Extra Boost setting applied and saved",
+    .msgBoostUnavailable    = L"This option is not available in the current game build",
 
     // Per-feature labels & descriptions
     .feat = {

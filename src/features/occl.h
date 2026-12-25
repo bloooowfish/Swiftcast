@@ -42,12 +42,15 @@ static inline const uint8_t* occl_src(const uint8_t* m)
 // occl_snapshot ON/OFF at run time: the flag is read again after the copy is published, and the switch stores the flag
 // before clearing the pointer (all seq_cst), so a snapshot published by a PrepareOcclusion that raced with OFF is
 // withdrawn by one of the two; with OFF the kernels read mgr itself (the original layout).
+static void gpu_perceptual_note_camera(const uint8_t* cullMgr);
+
 static uint64_t hk_Prep(uint8_t* mgr)
 {
     note_culling_mgr(mgr);
     g_occlCur.p.store(nullptr, std::memory_order_seq_cst);   // while the original writes, readers use mgr itself
     const uint64_t r = o_Prep(mgr);
     nt_add(g_occlPrepCalls, 1);                               // one PrepareOcclusion at a time (IDA Q2)
+    gpu_perceptual_note_camera(mgr);
     if (!g_feat[F_OCCLSNAP].on.load(std::memory_order_seq_cst)) return r;
     feat_seen(F_OCCLSNAP);
     OcclSnap* s = &g_occlSnap[g_occlFlip ^= 1u];

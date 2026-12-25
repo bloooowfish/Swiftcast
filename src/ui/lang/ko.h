@@ -47,6 +47,7 @@ static constexpr LangStrings kLangKo = {
     // 탭
     .tabGeneral             = L"기본",
     .tabDetails             = L"세부 항목",
+    .tabBoost               = L"추가 가속",
     .tabDlss                = L"DLSS",
     .tabInfo                = L"정보",
 
@@ -174,6 +175,31 @@ static constexpr LangStrings kLangKo = {
     .msgDlssRestart         = L"저장됨 (변경한 DLSS 버전은 다음 실행부터 적용)",
     .msgDlssCustomFmt       = L"DLSS 파일 선택됨: %s",
     .msgDlssBadDll          = L"올바른 64비트 DLSS 파일(nvngx_dlss.dll)이 아닙니다",
+
+    // 추가 가속 (선택적 체감 최적화) 탭
+    .boostTitle             = L"추가 프레임 가속 (선택 사항)",
+    .boostPillOff           = L"꺼짐",
+    .boostPillActive        = L"작동 중",
+    .boostPillProtected     = L"원본 화질 보호 중",
+    .boostDesc              = L"미세한 조명이나 그림자 갱신 간격을 줄여 추가 프레임을 확보하는 선택 옵션입니다.",
+    .boostHint              = L"기본값은 꺼짐입니다. 컷신, 단체 자세(/gpose), 고해상도 촬영, 카메라 전환 중에는 자동으로 원본 화질을 복원합니다.",
+    .boostV28Title          = L"주변 조명 그림자 간격 조절",
+    .boostV28Desc           = L"변화가 없는 실내나 주변 조명의 그림자 재그리기를 건너뛰고, 움직임이 있을 때는 주기에 맞춰 갱신합니다.",
+    .boostV28IvTitle        = L"움직임 갱신 주기",
+    .boostV28IvLabels       = {L"2프레임 (권장)", L"3프레임", L"4프레임"},
+    .boostGtaoTitle         = L"환경 음영(GTAO) 경량 계산",
+    .boostGtaoDesc          = L"게임에 내장된 경량 GTAO 계산을 사용하되 노이즈 제거와 시간축 보정은 그대로 유지합니다.",
+    .boostProtectTitle      = L"자동 원본 화질 보호 및 실시간 상태",
+    .boostProtectModes      = L"자동 보호: 컷신  |  단체 자세(/gpose)  |  고해상도 촬영  |  카메라 전환",
+    .boostStatsFmt          = L"그림자 생략: %lld  |  GTAO 전환: %lld  |  보호된 프레임: %lld",
+    .boostStateReady        = L"준비됨",
+    .boostStateOn           = L"켜짐",
+    .boostStateOff          = L"꺼짐",
+    .boostStateSkipped      = L"버전 불일치",
+    .boostStateOverwritten  = L"덮어씀",
+    .boostStateStandby      = L"재시작 필요",
+    .msgBoostSaved          = L"추가 가속 설정을 적용하고 저장했습니다",
+    .msgBoostUnavailable    = L"현재 게임 버전에서는 이 옵션을 사용할 수 없습니다",
 
     // 기능별 이름 및 설명
     .feat = {

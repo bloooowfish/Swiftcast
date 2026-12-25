@@ -119,13 +119,19 @@ static void write_result_json(bool final)
                 "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
                 "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
                 "  \"occl_prepare_calls\": %lld,\n  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n"
-                "  \"dlss\": {\"override\": %d, \"eval_frames\": %lld, \"recreates\": %lld, \"rcas_dispatches\": %lld},\n",
+                "  \"dlss\": {\"override\": %d, \"eval_frames\": %lld, \"recreates\": %lld, \"rcas_dispatches\": %lld},\n"
+                "  \"perceptual\": {\"v28_on\": %d, \"v28_interval\": %d, \"v28_renders\": %lld, \"v28_skips\": %lld, \"v28_bypasses\": %lld, \"gtao_on\": %d, \"gtao_swaps\": %lld, \"gtao_bypasses\": %lld, \"bypass_frames\": %lld},\n",
                 g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
                 g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
                 g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
                 g_occlPrepCalls.load(), g_latBefore.load(), g_latApplied.load(),
                 dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.evalFrames.load(),
-                dlss_bridge::g_dlss.recreates.load(), dlss_bridge::g_dlss.rcasDispatches.load());
+                dlss_bridge::g_dlss.recreates.load(), dlss_bridge::g_dlss.rcasDispatches.load(),
+                gpu_perceptual::g_p.v28On.load(), gpu_perceptual::g_p.movingInterval.load(),
+                gpu_perceptual::g_p.v28Renders.load(), gpu_perceptual::g_p.v28Skips.load(),
+                gpu_perceptual::g_p.v28Bypasses.load(), gpu_perceptual::g_p.gtaoOn.load(),
+                gpu_perceptual::g_p.gtaoSwaps.load(), gpu_perceptual::g_p.gtaoBypasses.load(),
+                gpu_perceptual::g_p.bypassFrames.load());
     }
 #else
     {
@@ -149,13 +155,19 @@ static void write_result_json(bool final)
                 "  \"chainwake\": {\"main_calls\": %lld, \"main_events\": %lld, \"chain_wakes\": %lld},\n"
                 "  \"staging\": {\"reused\": %lld, \"pool_hits\": %lld, \"pool_misses\": %lld, \"pool_pushes\": %lld, \"pool_overflows\": %lld},\n"
                 "  \"dxgi_latency\": {\"before\": %d, \"applied\": %d},\n"
-                "  \"dlss\": {\"override\": %d, \"eval_frames\": %lld, \"recreates\": %lld, \"rcas_dispatches\": %lld},\n",
+                "  \"dlss\": {\"override\": %d, \"eval_frames\": %lld, \"recreates\": %lld, \"rcas_dispatches\": %lld},\n"
+                "  \"perceptual\": {\"v28_on\": %d, \"v28_interval\": %d, \"v28_renders\": %lld, \"v28_skips\": %lld, \"v28_bypasses\": %lld, \"gtao_on\": %d, \"gtao_swaps\": %lld, \"gtao_bypasses\": %lld, \"bypass_frames\": %lld},\n",
                 g_chainMainCalls.load(), g_chainMainEvents.load(), g_chainWorkerEvents.load(),
                 g_stagingPool.reused.load(), g_stagingPool.poolHits.load(), g_stagingPool.poolMisses.load(),
                 g_stagingPool.poolPushes.load(), g_stagingPool.poolOverflows.load(),
                 g_latBefore.load(), g_latApplied.load(),
                 dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.evalFrames.load(),
-                dlss_bridge::g_dlss.recreates.load(), dlss_bridge::g_dlss.rcasDispatches.load());
+                dlss_bridge::g_dlss.recreates.load(), dlss_bridge::g_dlss.rcasDispatches.load(),
+                gpu_perceptual::g_p.v28On.load(), gpu_perceptual::g_p.movingInterval.load(),
+                gpu_perceptual::g_p.v28Renders.load(), gpu_perceptual::g_p.v28Skips.load(),
+                gpu_perceptual::g_p.v28Bypasses.load(), gpu_perceptual::g_p.gtaoOn.load(),
+                gpu_perceptual::g_p.gtaoSwaps.load(), gpu_perceptual::g_p.gtaoBypasses.load(),
+                gpu_perceptual::g_p.bypassFrames.load());
     }
 #endif
     char logUtf8[MAX_PATH * 4], logEsc[MAX_PATH * 8];
@@ -244,6 +256,15 @@ static void log_stats()
              g_gpuBatchRtCalls.load(), g_gpuBatchSrvUnbinds.load(), g_gpuBatchUavCalls.load(), g_gpuBatchUavSaved.load(),
              g_gpuBatchVpSaved.load(), g_gpuBatchScissorSaved.load());
     }
+    if (gpu_perceptual::g_p.v28Installed || gpu_perceptual::g_p.gtaoInstalled) {
+        logf("stats perceptual v28=%s(on=%d iv=%d renders=%lld skips=%lld bypass=%lld) gtao=%s(on=%d swaps=%lld pass=%lld bypass=%lld) bypassFrames=%lld mask=0x%X",
+             gpu_perceptual::v28_state_str(), gpu_perceptual::g_p.v28On.load(), gpu_perceptual::g_p.movingInterval.load(),
+             gpu_perceptual::g_p.v28Renders.load(), gpu_perceptual::g_p.v28Skips.load(), gpu_perceptual::g_p.v28Bypasses.load(),
+             gpu_perceptual::gtao_state_str(), gpu_perceptual::g_p.gtaoOn.load(),
+             gpu_perceptual::g_p.gtaoSwaps.load(), gpu_perceptual::g_p.gtaoPassThrough.load(),
+             gpu_perceptual::g_p.gtaoBypasses.load(),
+             gpu_perceptual::g_p.bypassFrames.load(), gpu_perceptual::g_p.activeBypassMask.load());
+    }
     if (g_cfg.posttick) {
         const long long w = g_nt.walks.load(), nn = g_nt.nodes.load(), sw = g_nt.skipWalks.load(), sa = g_nt.skipActiveNodes.load();
         logf("stats posttick walks=%lld nodes/walk=%.1f maxNodes=%lld hintHit=%.1f%% orderMismatch=%lld | skipWalks=%lld active/walk=%.1f audits=%lld auditFails=%lld",
@@ -324,9 +345,11 @@ static void startup()
             appendf(cfgLine, sizeof(cfgLine), co, " %s=%d", kFeat[f].key, g_cfg.feat[f]);
         appendf(cfgLine, sizeof(cfgLine), co,
                 " occl_avx=%d posttick_pf_dist=%d posttick_pf_lines=%d pcb_skip_zero=%d"
-                " dxgi_flip=%d dxgi_tearing=%d dxgi_buffers=%d dxgi_rebind_rtv=%d dxgi_max_latency=%d ui_tray=%d stats_sec=%d verify_max_calls=%lld",
+                " dxgi_flip=%d dxgi_tearing=%d dxgi_buffers=%d dxgi_rebind_rtv=%d dxgi_max_latency=%d"
+                " gpu_v28=%d gpu_v28_iv=%d gpu_gtao=%d gpu_auto_bypass=%d ui_tray=%d stats_sec=%d verify_max_calls=%lld",
                 g_cfg.occlAvx, g_cfg.ptDist, g_cfg.ptLines, g_cfg.pcbSkipZero,
-                g_cfg.flip, g_cfg.flipTearing, g_cfg.flipBuffers, g_cfg.flipRebind, g_cfg.maxLatency, g_cfg.ui, g_cfg.statsSec, g_cfg.verifyMaxCalls);
+                g_cfg.flip, g_cfg.flipTearing, g_cfg.flipBuffers, g_cfg.flipRebind, g_cfg.maxLatency,
+                g_cfg.gpuV28, g_cfg.gpuV28Interval, g_cfg.gpuGtao, g_cfg.gpuAutoBypass, g_cfg.ui, g_cfg.statsSec, g_cfg.verifyMaxCalls);
         logf("%s", cfgLine);
     }
     // No build gate: every target is found by its masked signature and checked structurally; a target that does not
@@ -350,6 +373,7 @@ static void startup()
     }
     dxgi_install(base);
     gpu_dlss_install(base);
+    gpu_perceptual_install(base);
     for (int f = 0; f < F_COUNT; ++f) logf("feature %-18s %s%s", kFeat[f].key, feat_state(f), g_feat[f].installed && !g_feat[f].runtime ? " (fixed at startup)" : "");
     write_result_json(false);
     if (g_cfg.statsSec > 0) {
@@ -365,7 +389,12 @@ static void startup()
 // C exports (both proxies): status as JSON text, runtime switch by ini key.
 // ------------------------------------------------------------------------------------------------
 extern "C" __declspec(noinline) int __cdecl swiftcast_get_status(char* buf, int cap) { return status_json(buf, cap); }
-extern "C" __declspec(noinline) int __cdecl swiftcast_set_feature(const char* key, int on) { return feature_set(feature_index(key), on != 0); }
+extern "C" __declspec(noinline) int __cdecl swiftcast_set_feature(const char* key, int on)
+{
+    if (key && strcmp(key, "gpu_v28_shadow_throttle") == 0) return gpu_perceptual_set_v28(on != 0);
+    if (key && strcmp(key, "gpu_gtao_standard") == 0) return gpu_perceptual_set_gtao(on != 0);
+    return feature_set(feature_index(key), on != 0);
+}
 
 #ifndef SWIFTCAST_SELFTEST
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)

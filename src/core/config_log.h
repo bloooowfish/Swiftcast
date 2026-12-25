@@ -52,6 +52,7 @@ struct Config {
     int dlssOverride, dlssDllSource, dlssMode, dlssCustomScale, dlssPreset, dlssDrsLock;
     int dlssRcas, dlssRcasSharpness, dlssRcasMotion;
     wchar_t dlssCustomDll[MAX_PATH];
+    int gpuV28, gpuV28Interval, gpuGtao, gpuAutoBypass;
     int ui;                                                                  // ui_tray: tray icon + control window
     int uiToast;                                                             // ui_toast: startup & hotkey toast popups (default 1)
     int statsSec;
@@ -354,7 +355,7 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
         "log_dir=swiftcast_logs\r\n");
     for (int f = 0; f < F_COUNT && o > 0 && o < (int)sizeof(buf) - 64; ++f)
         o += snprintf(buf + o, sizeof(buf) - o, "%s=%u\r\n", kFeat[f].key, (unsigned)kFeat[f].iniOnVal);
-    if (o > 0 && o < (int)sizeof(buf) - 512) {
+    if (o > 0 && o < (int)sizeof(buf) - 640) {
         o += snprintf(buf + o, sizeof(buf) - o,
             "occl_avx=1\r\n"
             "posttick_pf_dist=16\r\n"
@@ -375,6 +376,10 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
             "dlss_rcas=0\r\n"
             "dlss_rcas_sharpness=20\r\n"
             "dlss_rcas_motion=0\r\n"
+            "gpu_v28_shadow_throttle=0\r\n"
+            "gpu_v28_moving_interval=2\r\n"
+            "gpu_gtao_standard=0\r\n"
+            "gpu_perceptual_auto_bypass=1\r\n"
             "ui_tray=1\r\n"
             "ui_toast=1\r\n"
             "ui_lang=auto\r\n"
@@ -495,6 +500,12 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.dlssRcasMotion = ini_int(L"dlss_rcas_motion", 0);
     if (g_cfg.dlssRcasMotion < 0) g_cfg.dlssRcasMotion = 0;
     if (g_cfg.dlssRcasMotion > 100) g_cfg.dlssRcasMotion = 100;
+    g_cfg.gpuV28 = ini_int(L"gpu_v28_shadow_throttle", 0) != 0 ? 1 : 0;
+    g_cfg.gpuV28Interval = ini_int(L"gpu_v28_moving_interval", 2);
+    if (g_cfg.gpuV28Interval < 2) g_cfg.gpuV28Interval = 2;
+    if (g_cfg.gpuV28Interval > 4) g_cfg.gpuV28Interval = 4;
+    g_cfg.gpuGtao = ini_int(L"gpu_gtao_standard", 0) != 0 ? 1 : 0;
+    g_cfg.gpuAutoBypass = ini_int(L"gpu_perceptual_auto_bypass", 1) != 0 ? 1 : 0;
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
     g_cfg.uiToast = ini_int(L"ui_toast", 1);
     g_cfg.statsSec = ini_int(L"stats_sec", 10);

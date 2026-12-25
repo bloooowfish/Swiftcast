@@ -76,6 +76,7 @@ struct LangStrings {
 
     const wchar_t* tabGeneral;
     const wchar_t* tabDetails;
+    const wchar_t* tabBoost;
     const wchar_t* tabDlss;
     const wchar_t* tabInfo;
 
@@ -199,6 +200,31 @@ struct LangStrings {
     const wchar_t* msgDlssCustomFmt;
     const wchar_t* msgDlssBadDll;
 
+    // Extra Boost (opt-in perceptual GPU) tab
+    const wchar_t* boostTitle;
+    const wchar_t* boostPillOff;
+    const wchar_t* boostPillActive;
+    const wchar_t* boostPillProtected;
+    const wchar_t* boostDesc;
+    const wchar_t* boostHint;
+    const wchar_t* boostV28Title;
+    const wchar_t* boostV28Desc;
+    const wchar_t* boostV28IvTitle;
+    const wchar_t* boostV28IvLabels[3];
+    const wchar_t* boostGtaoTitle;
+    const wchar_t* boostGtaoDesc;
+    const wchar_t* boostProtectTitle;
+    const wchar_t* boostProtectModes;
+    const wchar_t* boostStatsFmt;
+    const wchar_t* boostStateReady;
+    const wchar_t* boostStateOn;
+    const wchar_t* boostStateOff;
+    const wchar_t* boostStateSkipped;
+    const wchar_t* boostStateOverwritten;
+    const wchar_t* boostStateStandby;
+    const wchar_t* msgBoostSaved;
+    const wchar_t* msgBoostUnavailable;
+
     FeatTextTable feat;
 };
 
@@ -211,7 +237,7 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.tileNextLaunchOn && l.tileOn && l.tileOff && l.tileNextLaunchOff && l.actSeen && l.actIdle
         && l.dxgiActive && l.dxgiPending && l.dxgiDefault
         && l.btnTurnAllOff && l.btnTurnAllOn && l.pillAttentionFmt && l.pillMismatchFmt && l.pillActiveFmt && l.pillAllOff
-        && l.tabGeneral && l.tabDetails && l.tabDlss && l.tabInfo
+        && l.tabGeneral && l.tabDetails && l.tabBoost && l.tabDlss && l.tabInfo
         && l.bannerMismatchFmt && l.btnCheckReleases
         && l.masterPillAttentionFmt && l.masterPillMismatchFmt && l.masterPillRestart && l.masterPillPartialFmt
         && l.masterTitle && l.masterDesc && l.masterHotkeyFmt
@@ -237,7 +263,14 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.dlssModes[4] && l.dlssModes[5] && l.dlssModes[6] && l.dlssModes[7]
         && l.dlssScaleTitle && l.dlssPresetTitle && l.dlssPresetAuto && l.dlssPresetGuide
         && l.dlssRcasTitle && l.dlssRcasSharp && l.dlssRcasMotion && l.dlssRcasDesc
-        && l.msgDlssSaved && l.msgDlssRestart && l.msgDlssCustomFmt && l.msgDlssBadDll;
+        && l.msgDlssSaved && l.msgDlssRestart && l.msgDlssCustomFmt && l.msgDlssBadDll
+        && l.boostTitle && l.boostPillOff && l.boostPillActive && l.boostPillProtected
+        && l.boostDesc && l.boostHint && l.boostV28Title && l.boostV28Desc
+        && l.boostV28IvTitle && l.boostV28IvLabels[0] && l.boostV28IvLabels[1] && l.boostV28IvLabels[2]
+        && l.boostGtaoTitle && l.boostGtaoDesc && l.boostProtectTitle && l.boostProtectModes
+        && l.boostStatsFmt && l.boostStateReady && l.boostStateOn && l.boostStateOff
+        && l.boostStateSkipped && l.boostStateOverwritten && l.boostStateStandby
+        && l.msgBoostSaved && l.msgBoostUnavailable;
 #define SWIFTCAST_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc
     return uiOk SWIFTCAST_FEATURES(SWIFTCAST_FT_CHK);
 #undef SWIFTCAST_FT_CHK
