@@ -67,6 +67,7 @@ jobs:
           Run-Test '.\out\version_proxy_selftest.exe' @('--dinput8', 'out\perf\dinput8.dll')
           Run-Test '.\out\version_proxy_selftest.exe' @('--dinput8', 'out\verify\dinput8.dll')
           Run-Test '.\out\dlss_selftest.exe' @('--no-game')
+          Run-Test '.\out\perceptual_selftest.exe' @('--no-game')
           Run-Test '.\out\ui_selftest.exe' @('--no-game')
 
       - name: Upload version.dll artifact

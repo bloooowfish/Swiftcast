@@ -249,13 +249,21 @@ static void test_gtao_real_stub()
 int wmain(int argc, wchar_t** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const wchar_t* exe = test_exe_path(argc, argv);
-    uint8_t* base = test_map_and_resolve(exe, false, nullptr, 0);
-    if (!base) return 2;
+    bool noGame = false;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--no-game") == 0) noGame = true;
+    }
+    if (!noGame) {
+        const wchar_t* exe = test_exe_path(argc, argv);
+        uint8_t* base = test_map_and_resolve(exe, false, nullptr, 0);
+        if (!base) return 2;
 
-    printf("\n[AOB resolution]\n");
-    check(g_res.evBypassOk && g_res.ok[aob::T_GPU_V28] && g_res.ok[aob::T_GPU_GTAO],
-          "resolved bypass + T_GPU_V28 + T_GPU_GTAO (perSlotOff=+0x%X)", g_res.v28PerSlotDsvOff);
+        printf("\n[AOB resolution]\n");
+        check(g_res.evBypassOk && g_res.ok[aob::T_GPU_V28] && g_res.ok[aob::T_GPU_GTAO],
+              "resolved bypass + T_GPU_V28 + T_GPU_GTAO (perSlotOff=+0x%X)", g_res.v28PerSlotDsvOff);
+    } else {
+        g_res.v28PerSlotDsvOff = 0x62u;
+    }
     check(g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
           "default Config leaves gpuV28=0 and gpuGtao=0");
 
