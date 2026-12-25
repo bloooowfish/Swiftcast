@@ -53,15 +53,14 @@ struct Expect {
     uint64_t evGetFramework, evFrameworkPtr, evIsInCutscene, evIsInGPose;
     uint64_t v28RenderSlot, v28ShadowMgrPtr, v28RtMgrPtr, v28ShadowCfgPtr;
     uint8_t v28PerSlotDsvOff;
-    uint64_t gtaoExecFn, gtaoSwitch, gtaoResume;
 };
 
-// target order: sst2 icm posttick q40 q32k q32c occl prep pcbwrap pcbdec raysphere pose cmd_sort raytri alloc pt_skip chainwake staging frustum cull_opt skinning gpu_exec gpu_query gpu_batch gpu_dlss bonespin gpu_v28 gpu_gtao
+// target order: sst2 icm posttick q40 q32k q32c occl prep pcbwrap pcbdec raysphere pose cmd_sort raytri alloc pt_skip chainwake staging frustum cull_opt skinning gpu_exec gpu_query gpu_batch gpu_dlss bonespin gpu_v28
 static const Expect kBench = {
     "Bench", kBenchExe, 0x6B06A7AFu, 0x3946000u,
     {0x141DCA8D0, 0x14213AA80, 0x1402280E8, 0x141FF5B80, 0x141FF5840, 0x141FE4760, 0x140258BF0, 0x14025BA30, 0x14213A3E0, 0x14213920B,
      0x14213859E, 0x141FC0320, 0x140216DF0, 0x14213AC20, 0x14034FF50, 0x140216FF0, 0x14005F980, 0x14021E610, 0x140257D90, 0x140254230, 0x142004930,
-     0x140235B10, 0x14023B5D0, 0x14022C660, 0x14038E610, 0x14189CAA0, 0x1402E1160, 0x140368158},
+     0x140235B10, 0x14023B5D0, 0x14022C660, 0x14038E610, 0x14189CAA0, 0x1402E1160},
     {0x1402280E8, 0x14022816C, 0x140228502}, 0x142A26F98, 0x140227A40,
     0x14213BB90, {0x14213BE80, 0x14213BEB0, 0x14213BD30, 0x14213BDA0},
     0x1421390F0, 0x14213920B, 0x142139220, 0x1421392AE, 0x14221735C,
@@ -86,13 +85,12 @@ static const Expect kBench = {
     0x1401FEBE0,
     0x140BC5500, 0x142BFC830, 0x140BD54C0, 0x140B5D0B0,
     0x1402E1230, 0x142A25540, 0x142A25550, 0x142A25530, 0x66,
-    0x140367CD0, 0x140368158, 0x14036816B,
 };
 static const Expect kRetail = {
     "Retail", kRetailExe, 0x6B05C702u, 0x3822000u,
     {0x141D15380, 0x1420805A0, 0x140227108, 0x141F43D70, 0x141F43A30, 0x141F30D80, 0x140250240, 0x140253080, 0x14207FF00, 0x14207ED2B,
      0x14207E0BE, 0x141F0C940, 0x140216690, 0x142080740, 0x140337230, 0x140216890, 0x140060B70, 0x14021DCB0, 0x14024F3E0, 0x14024B8E0, 0x141F50F50,
-     0x140234B10, 0x14023A5A0, 0x14022B680, 0x1403758A0, 0x1417FD540, 0x1402D2BD0, 0x14034F438},
+     0x140234B10, 0x14023A5A0, 0x14022B680, 0x1403758A0, 0x1417FD540, 0x1402D2BD0},
     {0x140227108, 0x14022718C, 0x140227522}, 0x14290FF28, 0x140226A60,
     0x1420816B0, {0x1420819A0, 0x1420819D0, 0x142081850, 0x1420818C0},
     0x14207EC10, 0x14207ED2B, 0x14207ED40, 0x14207EDCE, 0x14215ACB8,
@@ -117,7 +115,6 @@ static const Expect kRetail = {
     0x1401FE4E0,
     0x140B7A9B0, 0x142AE2BE0, 0x140B8A630, 0x140B0C850,
     0x1402D2CA0, 0x14290D480, 0x14290D490, 0x14290D470, 0x62,
-    0x14034EFB0, 0x14034F438, 0x14034F44B,
 };
 
 struct Row { uint32_t rva[aob::T_COUNT]; bool ok[aob::T_COUNT]; uint32_t hits[aob::P_COUNT]; double ms; };
@@ -245,12 +242,10 @@ static bool run_exe(const Expect& e, Row* row)
               r.evIsInCutscene == R(e.evIsInCutscene) && r.evIsInGPose == R(e.evIsInGPose) &&
               r.v28RenderSlot == R(e.v28RenderSlot) && r.v28ShadowMgrPtr == R(e.v28ShadowMgrPtr) &&
               r.v28RtMgrPtr == R(e.v28RtMgrPtr) && r.v28ShadowCfgPtr == R(e.v28ShadowCfgPtr) &&
-              r.v28PerSlotDsvOff == e.v28PerSlotDsvOff &&
-              r.gtaoExecFn == R(e.gtaoExecFn) && r.gtaoSwitch == R(e.gtaoSwitch) && r.gtaoResume == R(e.gtaoResume),
-          "perceptual subtargets: ef 0x%X cs 0x%X gp 0x%X | v28Slot 0x%X sm 0x%X rt 0x%X cfg 0x%X/+0x%X | gtao 0x%X/0x%X->0x%X",
+              r.v28PerSlotDsvOff == e.v28PerSlotDsvOff,
+          "perceptual subtargets: ef 0x%X cs 0x%X gp 0x%X | v28Slot 0x%X sm 0x%X rt 0x%X cfg 0x%X/+0x%X",
           r.evFrameworkPtr, r.evIsInCutscene, r.evIsInGPose,
-          r.v28RenderSlot, r.v28ShadowMgrPtr, r.v28RtMgrPtr, r.v28ShadowCfgPtr, r.v28PerSlotDsvOff,
-          r.gtaoExecFn, r.gtaoSwitch, r.gtaoResume);
+          r.v28RenderSlot, r.v28ShadowMgrPtr, r.v28RtMgrPtr, r.v28ShadowCfgPtr, r.v28PerSlotDsvOff);
     int qok = 0;
     for (int i = 0; i < aob::kQ32KFields; ++i) qok += r.q32kRef[i] == R(e.q32[i]);
     check(qok == aob::kQ32KFields, "q32k_init constants: %d/%d decoded operands equal the capstone decode", qok, aob::kQ32KFields);
@@ -450,16 +445,11 @@ static void failsafe(const Expect& e)
     const uint8_t savedV28 = c[v28At]; c[v28At] ^= 0x5A;
     expect_only("SHADOW_V28_DISP fixed byte changed (0 hits)", {aob::T_GPU_V28});
     c[v28At] = savedV28;
-    // 23) GTAO_SWITCH fixed byte changed -> gpu_gtao only
-    const uint32_t gtaoAt = R(e.t[aob::T_GPU_GTAO]) + 2;
-    const uint8_t savedGtao = c[gtaoAt]; c[gtaoAt] ^= 0x5A;
-    expect_only("GTAO_SWITCH fixed byte changed (0 hits)", {aob::T_GPU_GTAO});
-    c[gtaoAt] = savedGtao;
-    // 24) SHADOW_CS_GPOSE fixed byte changed -> disables gpu_v28 and gpu_gtao (auto-bypass required)
+    // 23) SHADOW_CS_GPOSE fixed byte changed -> disables gpu_v28 (auto-bypass required)
     const uint32_t csGpSite = aob::g_pats[aob::P_SHADOW_CS_GPOSE].hits[0];
     const uint32_t csGpAt = csGpSite + 6; // fixed byte inside 33 D2 48 8B C8
     const uint8_t savedCsGp = c[csGpAt]; c[csGpAt] ^= 0x5A;
-    expect_only("SHADOW_CS_GPOSE fixed byte changed (0 hits)", {aob::T_GPU_V28, aob::T_GPU_GTAO});
+    expect_only("SHADOW_CS_GPOSE fixed byte changed (0 hits)", {aob::T_GPU_V28});
     c[csGpAt] = savedCsGp;
     expect_only("copy restored", {});
     VirtualFree(c, 0, MEM_RELEASE);

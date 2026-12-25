@@ -79,7 +79,7 @@ static int status_json(char* out, int cap)
                       "\"ver\": \"%u.%u.%u.%u\", \"mode\": %d, \"scale\": %d, \"preset\": %d, \"drs_lock\": %d, "
                       "\"rcas\": %d, \"rcas_sharp\": %d, \"rcas_motion\": %d}, "
                       "\"perceptual\": {\"v28_state\": \"%s\", \"v28_on\": %d, \"v28_interval\": %d, \"v28_skips\": %lld, \"v28_renders\": %lld, "
-                      "\"gtao_state\": \"%s\", \"gtao_on\": %d, \"gtao_swaps\": %lld, \"auto_bypass\": %d, \"bypass_mask\": %u, \"bypass_frames\": %lld}}",
+                      "\"auto_bypass\": %d, \"bypass_mask\": %u, \"bypass_frames\": %lld}}",
                       g_cfg.flip, g_cfg.maxLatency, g_latBefore.load(), g_latApplied.load(),
                       dlss_bridge::g_dlss.overrideOn.load(), dlss_bridge::g_dlss.installed.load() ? 1 : 0,
                       dlss_bridge::g_dlss.conflictOptiScaler.load() ? 1 : 0, dlss_bridge::g_dlss.dllSource.load(),
@@ -90,8 +90,7 @@ static int status_json(char* out, int cap)
                       dlss_bridge::g_dlss.rcasMotionPct.load(),
                       gpu_perceptual::v28_state_str(), gpu_perceptual::g_p.v28On.load(), gpu_perceptual::g_p.movingInterval.load(),
                       gpu_perceptual::g_p.v28Skips.load(), gpu_perceptual::g_p.v28Renders.load(),
-                      gpu_perceptual::gtao_state_str(), gpu_perceptual::g_p.gtaoOn.load(),
-                      gpu_perceptual::g_p.gtaoSwaps.load(), gpu_perceptual::g_p.autoBypass.load(),
+                      gpu_perceptual::g_p.autoBypass.load(),
                       gpu_perceptual::g_p.activeBypassMask.load(), gpu_perceptual::g_p.bypassFrames.load());
     }
     if (o >= cap) { out[cap - 1] = 0; return cap - 1; }

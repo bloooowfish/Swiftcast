@@ -7,7 +7,7 @@
 ## 목차
 - [0. 공통 아키텍처 및 엔지니어링 원칙](#0-공통-아키텍처-및-엔지니어링-원칙)
   - [0.1 프록시 DLL 구조와 정적 PE 임포트 격리](#01-프록시-dll-구조와-정적-pe-임포트-격리)
-  - [0.2 구조 검증형 AOB 리졸버 (28개 타겟)](#02-구조-검증형-aob-리졸버-28개-타겟)
+  - [0.2 구조 검증형 AOB 리졸버 (27개 타겟)](#02-구조-검증형-aob-리졸버-27개-타겟)
   - [0.3 무재시작 원자적 런타임 토글 및 패치 무결성](#03-무재시작-원자적-런타임-토글-및-패치-무결성)
   - [0.4 부동소수점 Bit-Exact 동등성과 GPU 무손실 제약](#04-부동소수점-bit-exact-동등성과-gpu-무손실-제약)
   - [0.5 이중 실행 동등성 검증 및 오프라인 검증 스위트](#05-이중-실행-동등성-검증-및-오프라인-검증-스위트)
@@ -65,15 +65,15 @@
   - 트레이 UI 및 시스템 유틸리티가 사용하는 `shell32.dll`, `ole32.dll`, `d2d1.dll`, `dwrite.dll`, `dwmapi.dll`, `comdlg32.dll`, `advapi32.dll`은 전부 `GetSystemDirectoryW` 전체 경로 기반 `LoadLibraryW` + `GetProcAddress`로 런타임 동적 로드합니다.
   - GPU 최적화(`gpu_exec.h`, `gpu_query.h`, `gpu_batch.h`), DLSS 브릿지(`gpu_dlss.h`), RCAS(`gpu_dlss_rcas.h`)는 게임이 넘겨준 `ID3D11Device*` / `ID3D11DeviceContext*` / `ID3D11Resource*`의 COM vtable만 호출하므로 `d3d11.lib` / `dxgi.lib` / `nvngx` 정적 임포트가 0개입니다.
 
-### 0.2 구조 검증형 AOB 리졸버 (28개 타겟)
-빌드별 하드코딩 주소는 `src/` 어디에도 없습니다. `src/aob.h`와 `src/sigs/*.h`는 28개 타겟(`SWIFTCAST_TARGETS`: 무손실 기능/보조 타겟 25개 + `T_BONESPIN`, `T_GPU_V28`, `T_GPU_GTAO`, `T_COUNT = 28`)을 **단순 바이트 패턴 일치가 아니라 구조 검증까지 통과**한 경우에만 활성화합니다.
+### 0.2 구조 검증형 AOB 리졸버 (27개 타겟)
+빌드별 하드코딩 주소는 `src/` 어디에도 없습니다. `src/aob.h`와 `src/sigs/*.h`는 27개 타겟(`SWIFTCAST_TARGETS`: 무손실 기능/보조 타겟 25개 + `T_BONESPIN`, `T_GPU_V28`, `T_COUNT = 27`)을 **단순 바이트 패턴 일치가 아니라 구조 검증까지 통과**한 경우에만 활성화합니다.
 
 1. **함수 경계 및 섹션 검증**: `pdata_primary()`로 `.pdata` 예외 테이블의 실제 함수 진입점인지 확인하고, 참조되는 전역 변수가 `.data`/`.rdata` 범위 및 쓰기 가능 여부(`data_ok()`)를 충족하는지 검사합니다.
 2. **호출 그래프(Call-Graph) 검증**:
    - `T_GPU_EXEC`: `RenderThread_Frame +0x10C`의 `call rel32` 대상이 정확히 `ExecuteCommands`인지 확인.
    - `T_GPU_QUERY`: `QueryRingPoll`이 디코딩한 `Device*` 전역이 `ExecuteCommands`의 `Device*` 전역과 동일한지 교차 확인.
    - `T_GPU_DLSS`: `Dlss.UpdateSettings +0x17 -> Dlss.Init +0x32 -> NGX_Init` 호출 체인과 `+0x238 ReleaseFeature` 진입점을 검증.
-   - `T_GPU_V28` 및 `T_GPU_GTAO`: `evBypassOk`(`ShadowManager.UpdateShadows` 내 컷신/단체 자세 판별 호출), `ShadowView28_RenderSlot`, `ShadowConfig` 슬롯별 DSV 오프셋(Retail `+0x62` / Bench `+0x66`), `GtaoExecute` 셰이더 선택 분기를 검증하며, `evBypassOk` 실패 시 두 타겟 모두 안전하게 `SKIPPED`로 폴백.
+   - `T_GPU_V28`: `evBypassOk`(`ShadowManager.UpdateShadows` 내 컷신/단체 자세 판별 호출), `ShadowView28_RenderSlot`, `ShadowConfig` 슬롯별 DSV 오프셋(Retail `+0x62` / Bench `+0x66`)을 검증하며, `evBypassOk` 실패 시 안전하게 `SKIPPED`로 폴백.
    - `T_BONESPIN`: 스핀락 진입부와 원본 양보 썽크(`yieldThunk`) 호출 대상을 함께 확인.
    - `T_ICM` vs `T_RAYTRI`: 동일한 루프 시그니처 쌍을 호출 대상(`SST2` vs `IntersectRayTriangleWithNormal`)으로 구별.
    - `T_CMDSORT`: `GatherCommands` 내 두 개의 `call rel32`가 모두 동일 정렬 함수로 향하는지 확인.
@@ -622,14 +622,12 @@ while (pending) {
 - **실측 동작**: EVERCOLD BENCH 1회 실행당 `1,025,810 / 3,259,670` (**`31.5%`**, CPU+GPU Full `1,096,197`건)의 D3D11 UAV 언바인드 호출과 `640,815`건의 SRV 일괄 언바인드를 처리했고, 리테일 세션에서 수백만 회의 중복 뷰포트/시저 호출을 생략했습니다.
 
 ### 4.5 선택적 추가 프레임 가속 및 4중 자동 화질 보호
-GPU 조명 부하가 큰 환경을 위한 독립 서브시스템(`src/features/gpu_perceptual.h`, `SWIFTCAST_FEATURES` 외부)입니다. 모든 항목은 기본값이 **꺼짐**(`gpu_v28_shadow_throttle=0`, `gpu_gtao_standard=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`)이며, OFF 상태에서 `tramp`을 가리키는 수동 대기 `make_switch` 릴레이로 설치되고 `VERIFY_EQUIVALENCE` 빌드에서는 항상 꺼집니다.
+게임 그래픽 품질 옵션은 그대로 둔 채 GPU 조명 부하가 큰 환경을 위한 독립 서브시스템(`src/features/gpu_perceptual.h`, `SWIFTCAST_FEATURES` 외부)입니다. 모든 항목은 기본값이 **꺼짐**(`gpu_v28_shadow_throttle=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`)이며, OFF 상태에서 `tramp`을 가리키는 수동 대기 `make_switch` 릴레이로 설치되고 `VERIFY_EQUIVALENCE` 빌드에서는 항상 꺼집니다. (`GTAO: 고품질`을 `표준`으로 전환하던 초기 옵션은 인게임 그래픽 설정과 중복되어 `v1.3.1`에서 제거했습니다.)
 
 - **주변 조명 그림자 간격 조절 (`gpu_v28_shadow_throttle`)**:
   - `ShadowView28_Dispatch`가 계속 `1`을 반환하도록 유지(그림자 적용 셰이더 선택 보존)한 채 `ShadowView28_RenderSlot`(`VIEW_64..83`)을 후킹합니다.
   - 슬롯별 전용 DSV 할당(`per_slot_dsv != 0`: Retail `shadowCfg + 0x62` / Bench `+0x66`) 가드를 통과한 경우에만 동작하며, 정적 장면에서는 약 `32`프레임 분산 하트비트로 재그리기를 건너뛰고 `dirty_objs > 0`(`ShadowManager + 0x4B8`)일 때는 `2`/`3`/`4`프레임 주기로 갱신한 뒤 `dirty_objs -> 0` 전환 시 즉시 정착 렌더를 1회 수행합니다. `C5.0` 동일 프레임 재호출 가드도 포함합니다.
   - 광원 포인터, DSV 리소스, 플래그/타입, 위치/회전/스케일, 범위, `resScale` 변경 시 즉시 무효화하며, 엔진의 `0/1` 더블버퍼 `mapFrameIdx`를 락프리 단조 32비트 카운터(`frameClock`)로 변환해 다중 프레임 간격과 쿨다운이 실제 프레임 수 기준으로 동작합니다.
-- **환경 음영(GTAO) 경량 계산 (`gpu_gtao_standard`)**:
-  - `GtaoExecute`의 셰이더 선택 분기(`[rdi+0x126]`)에 7바이트 x64 훅을 설치해 `GtaoMainPass_High.shcd`(`+0x10`) 대신 내장 `GtaoMainPass.shcd`(`+0x08`)를 반환하며, `GtaoPrefilterDepth`, `GtaoDenoise`, `GtaoDenoiseLastPass`, `GtaoTAA`는 그대로 유지합니다.
 - **4중 자동 원본 화질 보호 (`eval_bypass_mask` + `note_camera`)**:
   - 프레임당 1회 평가 후 `bypassCache`에 락프리 캐시해 다음 4가지 상황에서 자동으로 원본 `1/1` 화질을 복원합니다.
     1. **컷신** (`ShadowManager+0x1ED` 및 `EventFramework::IsInCutscene`),
@@ -724,9 +722,9 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 - **고정 `680 x 628 DIP` 5탭 레이아웃 (`ui_state.h`, `ui_render.h`)**:
   - `기본 (TAB_BASIC)`: `성능 최적화` 마스터 토글 카드, `부문별 최적화` 5개 원클릭 토글 행(라이브 항목 + 다음 실행 항목 일괄 전환) 및 `DLSS 향상 설정` 요약/토글 행, `입력 반응 속도` 설정 카드의 3카드 구성으로 정리했습니다(하단 중복 시스템 스트립 제거). `dxgi_status()` 배지는 일반 사용자용 상태(`적용됨`/`대기 중`/`게임 기본`/`재시작 시 적용`)만 간결히 노출합니다.
   - `세부 항목 (TAB_DETAIL)`: 2열 5그룹 클릭 가능 부문 제목과 25개 개별 타일(`화면 그리기` 8종, `그래픽 카드 처리` 4종, `메모리 및 다중 작업` 2종, `캐릭터 애니메이션` 5종, `지형 및 충돌` 6종)을 전문용어 없는 평이한 명칭과 툴팁으로 제공합니다.
-  - `추가 가속 (TAB_BOOST)`: GPU 병목 구간용 안내 카드(우상단 혼동 배지 제거), `주변 조명 그림자 간격 조절`(`2`/`3`/`4프레임` 움직임 갱신 주기 선택 포함) 및 `환경 음영(GTAO) 경량 계산` 실시간 토글, **자동 원본 화질 보호 및 실시간 상태** 카드(실제 우회 중일 때만 `원본 화질 보호 중` 강조 배지 표시, 그림자 생략/GTAO 전환/보호된 프레임 카운터 표시). 무손실 마스터 토글, 일괄 토글, 전역 단축키와 분리되어 있으며 2단계 기본값 복원 시 `0/2/0`으로 초기화됩니다.
+  - `추가 가속 (TAB_BOOST)`: 3카드 구성으로 GPU 병목 구간용 안내 카드(우상단 혼동 배지 제거), `주변 조명 그림자 간격 조절`(`2`/`3`/`4프레임` 움직임 갱신 주기 선택 포함) 실시간 토글, **자동 원본 화질 보호 및 실시간 상태** 카드(실제 우회 중일 때만 `원본 화질 보호 중` 강조 배지 표시, 그림자 생략/보호된 프레임 카운터 표시). 무손실 마스터 토글, 일괄 토글, 전역 단축키와 분리되어 있으며 2단계 기본값 복원 시 `0/2`로 초기화됩니다.
   - `DLSS (TAB_DLSS)`: `DLSS 버전`(`드라이버 최신`/`게임 순정`/`파일 선택` + 찾아보기), `동적 해상도`(`해상도 고정 (권장)`/`게임 설정 따름`), 8종 화질 및 배율 모드, `렌더링 해상도 배율`(`33~100%`, 기본 `75%`), `화질 프리셋`(`자동`/`C`/`E`/`J`/`K`/`L`/`M`), `화면 선명화 (UI 제외)`(`선명도` / `움직임 보정`, `%` 정수 단위 표기), 실시간 상태 안내(`OptiScaler 감지`, `재시작 필요`, 활성 해상도).
-  - `정보 (TAB_INFO)`: 버전/언어(`자동`/`한국어`/`English`), 로그 폴더 열기, 진단 정보 복사, 2단계 기본값 복원, 프로그램 정보/고지. `SOURCE_HASH`, `AOB 28/28`, 원시 DXGI 큐 카운터(`before`/`applied`/`flip`/`wantLat`), 체감 가속 상태/카운터, 감지된 OptiScaler 파일명 및 덮어쓴 모듈명 같은 내부 기술 지표는 일반 화면을 어지럽히지 않도록 `진단 정보 복사`(`format_diag()`)와 로그 파일에만 수록합니다.
+  - `정보 (TAB_INFO)`: 버전/언어(`자동`/`한국어`/`English`), 로그 폴더 열기, 진단 정보 복사, 2단계 기본값 복원, 프로그램 정보/고지. `SOURCE_HASH`, `AOB 27/27`, 원시 DXGI 큐 카운터(`before`/`applied`/`flip`/`wantLat`), 체감 가속 상태/카운터, 감지된 OptiScaler 파일명 및 덮어쓴 모듈명 같은 내부 기술 지표는 일반 화면을 어지럽히지 않도록 `진단 정보 복사`(`format_diag()`)와 로그 파일에만 수록합니다.
 - **타일별 활동 점 (`feat_seen` / `feat_activity`)**: 64바이트 캐시 라인으로 분리된 플래그를 락/원자 연산 없이 read-then-write(`if (!seen) seen = 1`)로 표시하고 UI 스레드가 1초 주기로 읽어 녹색/회색 점으로 나타냅니다.
 - **네이티브 클릭 통과 토스트 및 전역 단축키**: `UpdateLayeredWindow` 기반 `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED` Direct2D 팝업으로 시작 상태 요약과 전역 단축키(`ui_hotkey=ctrl+shift+f12` 기본, `none` 비활성화, `ui_toast=0` 전체 끄기) 알림을 포커스 탈취 없이 즉시 표시합니다.
 - **테스트 격리**: `ui_selftest` 실행 시(`g_test == true`) `WM_MOUSEMOVE`는 합성 태그(`kTestMouseTag`)만 허용하고 `WM_KEYDOWN`은 물리 `VK_SHIFT`/`VK_CONTROL` 상태를 차단해 백그라운드 데스크톱 입력에 의한 플래키 실패를 방지합니다. 또한 `dlss_selftest.exe --no-game`은 헤드리스 CI에서 `kernel32.dll` PE64 파싱, 프리셋 클램프, 합성 리사이즈, OptiScaler 감지기, WARP D3D11 RCAS를 검증합니다.
@@ -765,15 +763,16 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 ### 8.3 리테일 1440p DLAA 실측 비교: 도시 군중 CPU 병목 vs 실내 조명 GPU 병목
 RTX 5070 환경(`2560x1440` DLAA, 25초 PresentMon + Tier-3 `gpu_probe` 베이스라인) 기준 실측 결과입니다.
 
-**하우징 실내 (GPU 100% 병목, 활성 `VIEW_28` 조명 14개 / 약 4,270 draws/f = `VIEW_28 1.976 ms` + `GTAO MainPass_High 0.626 ms`)**
+**하우징 실내 (GPU 100% 병목, 활성 `VIEW_28` 조명 14개, Tier-3 `gpu_probe` `VIEW_28` 단독 비중 = `1.976 ms/f`)**
 
 | 구성 | 평균 FPS (`ms`) | 1% Low | 0.1% Low | Max Spike | Display / GPU 지연 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | Vanilla (`DLSS 3.5.10`, Lat 3) | `104.50` (`9.569 ms`) | `97.5 FPS` | `85.1 FPS` | `22.22 ms` | `46.46 / 28.67 ms` |
 | 무손실 `25/25` (`DLSS 310.9.16` K + RCAS 20%, Lat 2) | `101.29` (`9.873 ms`) | `93.2 FPS` | `91.0 FPS` | `11.20 ms` (`-49.6%`) | `37.89 / 19.75 ms` |
-| 무손실 `25/25` + **추가 가속 ON** | **`138.59` (`7.216 ms`, 무손실 대비 `+36.8%` / 바닐라 대비 `+32.6%`)** | **`133.4 FPS` (`+43.1%`)** | **`121.6 FPS`** | **`8.74 ms` (`-60.7%`)** | **`29.94 (-35.6%) / 14.43 ms (-49.7%)`** |
+| 무손실 `25/25` + **`VIEW_28` 단독** (실시간 토글, `GTAO: 고품질` 유지) | **`87 -> 112 FPS` (`+28.7%`, `-2.56 ms/f`)** | `-` | `-` | `-` | `-` |
+| *(과거 `v1.3.0`: `VIEW_28` + GTAO 표준 전환, 25s PresentMon)* | *`138.59` (`7.216 ms`, 무손실 대비 `+36.8%` / 바닐라 대비 `+32.6%`)* | *`133.4 FPS` (`+43.1%`)* | *`121.6 FPS`* | *`8.74 ms` (`-60.7%`)* | *`29.94 (-35.6%) / 14.43 ms (-49.7%)`* |
 
-단축된 **`2.657 ms/f`**는 Tier-3 `gpu_probe`가 측정한 `VIEW_28 + GTAO` 합계(`2.602 ms`)와 `0.05 ms` 이내로 일치하며, `/gpose` 진입 시 `745`프레임 동안 원본 `1/1` 화질 자동 복원이 동작함을 실측 확인했습니다.
+과거 `v1.3.0` 측정에서 단축된 **`2.657 ms/f`**는 Tier-3 `gpu_probe`가 측정한 `VIEW_28 + GTAO` 합계(`2.602 ms`)와 `0.05 ms` 이내로 일치했으며, `/gpose` 진입 시 `745`프레임 동안 원본 `1/1` 화질 자동 복원이 동작함을 실측 확인했습니다. `v1.3.1`에서 인게임 옵션과 중복되던 GTAO 전환을 제거한 뒤에도 `VIEW_28` 단독으로 실내 상승분의 대부분(`87 -> 112 FPS`, `+28.7%`)을 유지합니다.
 
 **림사 로민사 에테라이트 광장 (낮 시간대 군중 CPU 병목, `VIEW_28 = 0.015 ms`)**
 
@@ -782,8 +781,8 @@ RTX 5070 환경(`2560x1440` DLAA, 25초 PresentMon + Tier-3 `gpu_probe` 베이�
 | Vanilla | `90.81` (`11.012 ms`) | `67.7 FPS` | `44.3 FPS` | `10.93 / 6.43 ms` | `19.82 ms` |
 | 무손실 `25/25` (추가 가속 OFF) | **`155.02` (`6.451 ms`, `+70.7%`)** | **`116.6 FPS` (`+72.2%`)** | **`65.6 FPS` (`+48.1%`)** | **`6.39 (-41.5%) / 6.03 ms`** | **`12.45 ms` (`-37.2%`)** |
 
-- **추가 가속이 선택 옵션(opt-in)인 이유**: 낮 시간대 야외 도시 광장처럼 `CPUBusy > GPUBusy`이고 `VIEW_28` 비용이 `0.015 ms`에 불과한 구간에서는 무손실 CPU/GPU 최적화가 `+70.7%` 상승을 담당합니다. 반면 하우징 실내나 조명 밀집 GPU 포화 구간에서는 `추가 가속`이 추가 `+36.8%` FPS를 확보하며 컷신과 `/gpose`에서는 자동으로 원본 `1/1` 화질로 복귀합니다.
-- **실측 세션 텔레메트리 (`28/28` AOB, fallback `0`)**: `gpu_shadow_cache`는 `51,976`회 적중 / `18,702`회 SRV 스왑 동안 **`restores=0`**, `staging_pool`은 **`99.75%` 히트율**(`8,371,987` hits, `20,638` misses, `0` overflows), `posttick`은 감사 `222`회 실패 `0`건을 기록했습니다.
+- **추가 가속이 선택 옵션(opt-in)인 이유**: 낮 시간대 야외 도시 광장처럼 `CPUBusy > GPUBusy`이고 `VIEW_28` 비용이 `0.015 ms`에 불과한 구간에서는 무손실 CPU/GPU 최적화가 `+70.7%` 상승을 담당합니다. 반면 하우징 실내나 조명 밀집 GPU 포화 구간에서는 `VIEW_28` 단독으로 추가 `+28.7%` FPS를 확보하며 컷신과 `/gpose`에서는 자동으로 원본 `1/1` 화질로 복귀합니다.
+- **실측 세션 텔레메트리 (`v1.3.1` 기준 `27/27` AOB 타겟, `v1.3.0` 베이스라인 fallback `0`)**: `gpu_shadow_cache`는 `51,976`회 적중 / `18,702`회 SRV 스왑 동안 **`restores=0`**, `staging_pool`은 **`99.75%` 히트율**(`8,371,987` hits, `20,638` misses, `0` overflows), `posttick`은 감사 `222`회 실패 `0`건을 기록했습니다.
 
 ---
 

@@ -15,9 +15,4 @@ static const Sig kShadowV28Disp = {"SHADOW_V28_DISP", 1,
     "02 48 8B F1 A8 01 74 27 48 8B 15 ?? ?? ?? ?? 33 DB 44 8B C3 48 8D 82 90 "
     "00 00 00"};
 
-// GtaoExecute MainPass / MainPass_High shader select diamond (bench 0x140368158 / retail 0x14034f438, 26 B, expectHits=1)
-static const Sig kGtaoSwitch = {"GTAO_SWITCH", 1,
-    "80 BF 26 01 00 00 00 74 06 48 8B 47 10 EB 04 48 8B 47 08 48 8B 88 B0 00 "
-    "00 00"};
-
 } // namespace aobsig

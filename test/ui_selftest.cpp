@@ -451,7 +451,7 @@ int wmain(int argc, wchar_t** argv)
         DeleteFileW(cfgIni);
         load_config_from(cfgIni, tmpDir);
         bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.uiToast == 1) && (g_cfg.firstRun == 1) &&
-                     (g_cfg.gpuV28 == 0) && (g_cfg.gpuV28Interval == 2) && (g_cfg.gpuGtao == 0) && (g_cfg.gpuAutoBypass == 1);
+                     (g_cfg.gpuV28 == 0) && (g_cfg.gpuV28Interval == 2) && (g_cfg.gpuAutoBypass == 1);
         for (int f = 0; f < F_COUNT && defOk; ++f) defOk = (g_cfg.feat[f] == kFeat[f].iniOnVal);
         wchar_t expLog[MAX_PATH]; swprintf_s(expLog, L"%s\\swiftcast_logs", tmpDir);
         wchar_t hkDef[64] = {}; GetPrivateProfileStringW(L"swiftcast", L"ui_hotkey", L"", hkDef, ARRAYSIZE(hkDef), cfgIni);
@@ -484,7 +484,7 @@ int wmain(int argc, wchar_t** argv)
             if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v11, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
             load_config_from(cfgIni, tmpDir);
             check(g_cfg.occl == 0 && g_cfg.gpuCopy == 1 && g_cfg.gpuShadow == 1 && g_cfg.gpuQuery == 1 && g_cfg.gpuBatch == 1 &&
-                  g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
+                  g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0,
                   "Q-1: full v1.1.0 INI upgrade enables GPU 4 + bone_spinlock while keeping occl=0 and perceptual=0");
         }
 
@@ -499,7 +499,7 @@ int wmain(int argc, wchar_t** argv)
             DWORD vw = 0;
             if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v12, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
             load_config_from(cfgIni, tmpDir);
-            check(g_cfg.gpuCopy == 0 && g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
+            check(g_cfg.gpuCopy == 0 && g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0,
                   "Q-2: full v1.2.0 INI upgrade enables bone_spinlock while keeping gpu_copy_dedup=0 and perceptual=0");
         }
 
@@ -1122,35 +1122,29 @@ int wmain(int argc, wchar_t** argv)
     // Extra Boost tab (KO): test opt-in toggle, interval selection, persistence, master isolation, and reset
     {
         gpu_perceptual::g_p.v28Resolved = true;
-        gpu_perceptual::g_p.gtaoResolved = true;
         gpu_perceptual::g_p.v28Installed = false;
-        gpu_perceptual::g_p.gtaoInstalled = false;
-        ui::g_wantV28 = 0; ui::g_wantV28Iv = 2; ui::g_wantGtao = 0;
+        ui::g_wantV28 = 0; ui::g_wantV28Iv = 2;
         click(ui::H_TAB, ui::TAB_BOOST);
         SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
         const bool v28OnOk = click(ui::H_BOOST_V28, 0) && ui::g_wantV28 == 1;
         const bool iv3Ok = click(ui::H_BOOST_V28_IV, 1) && ui::g_wantV28Iv == 3;
-        const bool gtaoOnOk = click(ui::H_BOOST_GTAO, 0) && ui::g_wantGtao == 1;
         const bool iniSaved = GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 1 &&
-                              GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_moving_interval", -1, ui::g_iniPath) == 3 &&
-                              GetPrivateProfileIntW(L"swiftcast", L"gpu_gtao_standard", -1, ui::g_iniPath) == 1;
+                              GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_moving_interval", -1, ui::g_iniPath) == 3;
         // Verify lossless master toggle / B_ALL do NOT flip perceptual opt-ins
         ui::toggle_master("test isolation");
-        const bool isoOk = (ui::g_wantV28 == 1 && ui::g_wantGtao == 1);
+        const bool isoOk = (ui::g_wantV28 == 1);
         ui::toggle_master("test isolation restore");
         gpu_perceptual::g_p.v28Skips.store(1420);
-        gpu_perceptual::g_p.gtaoSwaps.store(380);
         gpu_perceptual::g_p.bypassFrames.store(42);
         Sleep(250); redraw(); Sleep(150);
-        check(v28OnOk && iv3Ok && gtaoOnOk && iniSaved && isoOk && shot(dir, L"ui_boost") && ui::g_paintErrors.load() == 0,
-              "TAB_BOOST (KO): toggles, interval=3, INI save, master isolation, screenshot ok");
-        // Verify two-step Reset Defaults clears perceptual opt-ins back to 0/2/0
+        check(v28OnOk && iv3Ok && iniSaved && isoOk && shot(dir, L"ui_boost") && ui::g_paintErrors.load() == 0,
+              "TAB_BOOST (KO): toggle, interval=3, INI save, master isolation, screenshot ok");
+        // Verify two-step Reset Defaults clears perceptual opt-in back to 0/2
         click(ui::H_TAB, ui::TAB_INFO);
         click(ui::H_BTN, ui::B_RESET);
-        const bool rstOk = click(ui::H_BTN, ui::B_RESET) && ui::g_wantV28 == 0 && ui::g_wantV28Iv == 2 && ui::g_wantGtao == 0 &&
-                           GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 0 &&
-                           GetPrivateProfileIntW(L"swiftcast", L"gpu_gtao_standard", -1, ui::g_iniPath) == 0;
-        check(rstOk, "TAB_BOOST: Reset Defaults resets perceptual opt-ins to 0/2/0");
+        const bool rstOk = click(ui::H_BTN, ui::B_RESET) && ui::g_wantV28 == 0 && ui::g_wantV28Iv == 2 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 0;
+        check(rstOk, "TAB_BOOST: Reset Defaults resets perceptual opt-in to 0/2");
     }
     // DLSS tab (KO): enabled with active 310.9.16 status + Custom mode + RCAS ON
     dlss_bridge::g_dlss.resolved.store(true);

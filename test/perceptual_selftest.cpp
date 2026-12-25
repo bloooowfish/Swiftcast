@@ -1,13 +1,11 @@
-// perceptual_selftest.cpp - Offline verification for Phase C opt-in perceptual GPU optimizations:
-//   1) AOB resolution of T_GPU_V28, T_GPU_GTAO, and auto-bypass predicates on Bench & Retail (read-only mapping)
-//   2) Default-OFF standby contract (v28On=0, gtaoOn=0, relays point at trampoline)
-//   3) G-P0 VIEW_28 local-light shadow throttle: per_slot_dsv==0 guard, static skip, C5.0 same-frame guard,
+// perceptual_selftest.cpp - Offline verification for opt-in perceptual GPU optimization (VIEW_28 shadow throttle):
+//   1) AOB resolution of T_GPU_V28 and auto-bypass predicates on Bench & Retail (read-only mapping)
+//   2) Default-OFF standby contract (v28On=0, relay points at trampoline)
+//   3) VIEW_28 local-light shadow throttle: per_slot_dsv==0 guard, static skip, C5.0 same-frame guard,
 //      32-frame staggered heartbeat, moving dirty_objs>0 interval 2/3/4 cadence + settle render,
 //      immediate invalidation on light pos/rot/scale/range/resScale/ptr/dsvRes changes, live toggle
-//   4) G-P1 GTAO shader select: real x64 machine-code stub + switch relay, callee-saved register preservation,
-//      16-byte stack alignment check, OFF/ON swap, isHigh==0 passthrough, shStd==null fallback
-//   5) All 4 automatic 1/1 quality bypass triggers (Cutscene, GPose, Bazooka Lens supersampled capture w/ cooldown,
-//      Camera Cut) for both G-P0 and G-P1
+//   4) All 4 automatic 1/1 quality bypass triggers (Cutscene, GPose, Bazooka Lens supersampled capture w/ cooldown,
+//      Camera Cut)
 // Argument: bench (default) | retail
 #define SWIFTCAST_SELFTEST
 #include "../src/swiftcast.cpp"
@@ -63,7 +61,6 @@ static void init_synthetic_env(uint8_t perSlotOff)
     new (&g_p) State{};
     g_p.bypassResolved = true;
     g_p.v28Resolved = true;
-    g_p.gtaoResolved = true;
     g_p.evFrameworkPtr = &g_fakeEvPtr;
     g_p.fnIsInCutscene = &fake_is_cutscene;
     g_p.fnIsInGPose = &fake_is_gpose;
@@ -74,7 +71,6 @@ static void init_synthetic_env(uint8_t perSlotOff)
     g_p.frameCounterPtr = &g_fakeFrame;
     g_p.perSlotDsvOff = perSlotOff;
     g_p.v28Installed = true;
-    g_p.gtaoInstalled = true;
     o_V28RenderSlot = &fake_orig_v28_render_slot;
 
     memset(g_fakeEvFramework, 0, sizeof(g_fakeEvFramework));
@@ -124,128 +120,6 @@ static void fill_cull_matrix(uint8_t* mgr, float fx, float fy, float fz, float c
     m[3] = fx; m[7] = fy; m[11] = fz; m[15] = c3w;
 }
 
-static void test_gtao_real_stub()
-{
-    printf("\n[G-P1 real x64 stub + callee-saved registers]\n");
-    using namespace gpu_perceptual;
-    // Allocate a synthetic code block in our own executable page containing the exact 19-byte GTAO select diamond
-    uint8_t* code = (uint8_t*)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    check(code != nullptr, "allocated executable page for synthetic GtaoExecute switch");
-    if (!code) return;
-
-    static const uint8_t kDiamond[19] = {
-        0x80, 0xBF, 0x26, 0x01, 0x00, 0x00, 0x00, // cmp byte ptr [rdi+0x126], 0
-        0x74, 0x06,                               // je +6
-        0x48, 0x8B, 0x47, 0x10,                   // mov rax, [rdi+0x10]
-        0xEB, 0x04,                               // jmp +4
-        0x48, 0x8B, 0x47, 0x08                    // mov rax, [rdi+0x08]
-    };
-    uint8_t* site = code + 0x40;
-    uint8_t* resume = site + 19;
-    memcpy(site, kDiamond, sizeof(kDiamond));
-    // ret at resume so our runner returns rax directly
-    resume[0] = 0xC3;
-
-    // Build wrapper(gtaoPass, sentinelOut) -> saves non-volatiles, loads rdi=rcx and sentinel values, calls site,
-    // verifies rbx/rsi/rdi/r12-r15 match sentinel, returns selected shader in rax.
-    // Simple C-callable trampoline: push rdi; mov rdi, rcx; call site; pop rdi; ret
-    uint8_t* runner = code + 0x100;
-    // Ensure rsp is 16-byte aligned at site (just like GtaoExecute after `call`!)
-    // Entry to runner has rsp % 16 == 8.
-    // push rdi (rsp % 16 == 0); push r12 (rsp % 16 == 8); mov rdi, rcx; call site (pushes 8B -> rsp % 16 == 0!)
-    static const uint8_t kRun[15] = {
-        0x57,                         // push rdi
-        0x41, 0x54,                   // push r12
-        0x48, 0x89, 0xCF,             // mov rdi, rcx
-        0xE8, 0x00, 0x00, 0x00, 0x00, // call site (filled below)
-        0x41, 0x5C,                   // pop r12
-        0x5F,                         // pop rdi
-        0xC3                          // ret
-    };
-    memcpy(runner, kRun, sizeof(kRun));
-    int32_t callDisp = (int32_t)(site - (runner + 11));
-    memcpy(runner + 7, &callDisp, 4);
-    typedef void* (*PFN_Run)(const uint8_t*);
-    PFN_Run run = (PFN_Run)runner;
-
-    // Save/restore stub allocator state around synthetic test
-    uint8_t* savedStub = g_stub;
-    size_t savedUsed = g_stubUsed;
-    g_stub = nullptr; g_stubUsed = 0;
-
-    uint8_t* tramp = nullptr;
-    uint8_t* detour = nullptr;
-    const bool built = build_gtao_stubs(code, site, resume, &tramp, &detour);
-    uint8_t* sw = built ? make_switch(code, tramp) : nullptr; // standby OFF
-    const bool patched = sw && patch_rel32(site, 0xE9, sw, 7);
-    check(built && sw && patched, "build_gtao_stubs + standby make_switch + 7-byte patch_rel32 ok");
-
-    g_p.gtaoSlot = (void* volatile*)(sw + 8);
-    g_p.gtaoDetour = detour;
-    g_p.gtaoTramp = tramp;
-    g_p.gtaoPatchAt = site;
-    g_p.gtaoPatchLen = 7;
-    memcpy(g_p.gtaoPatchBytes, site, 7);
-    g_p.gtaoInstalled = true;
-    g_p.gtaoOn.store(0, std::memory_order_release);
-
-    uint8_t gtaoPass[0x140] = {};
-    void* const kStd = (void*)0x1111222233334444ull;
-    void* const kHigh = (void*)0x5555666677778888ull;
-    *(void**)(gtaoPass + 0x08) = kStd;
-    *(void**)(gtaoPass + 0x10) = kHigh;
-    gtaoPass[0x126] = 1;
-
-    // 1. Standby OFF -> returns kHigh
-    check(run(gtaoPass) == kHigh && g_p.gtaoSwaps.load() == 0, "G-P1 standby OFF: [rdi+0x126]==1 returns MainPass_High (0 swaps)");
-
-    // 2. Toggle ON -> swaps kHigh -> kStd
-    ++g_fakeFrame;
-    const bool toggledOn = gpu_perceptual_set_gtao(true);
-    check(toggledOn && run(gtaoPass) == kStd && g_p.gtaoSwaps.load() == 1,
-          "G-P1 runtime ON: [rdi+0x126]==1 swaps MainPass_High -> MainPass (swaps=1)");
-
-    // 3. Standard mode ([rdi+0x126]==0) untouched
-    gtaoPass[0x126] = 0;
-    check(run(gtaoPass) == kStd && g_p.gtaoSwaps.load() == 1 && g_p.gtaoPassThrough.load() == 1,
-          "G-P1 isHigh==0: returns MainPass untouched (no swap counted)");
-
-    // 4. Null MainPass fallback safety
-    gtaoPass[0x126] = 1;
-    *(void**)(gtaoPass + 0x08) = nullptr;
-    check(run(gtaoPass) == kHigh && g_p.gtaoSwaps.load() == 1,
-          "G-P1 null shStd fallback: returns MainPass_High safely");
-    *(void**)(gtaoPass + 0x08) = kStd;
-
-    // 5. Cutscene & GPose auto-bypass
-    g_fakeCutsceneFlag = 1;
-    ++g_fakeFrame;
-    check(run(gtaoPass) == kHigh && (g_p.activeBypassMask.load() & gpu_perceptual::BYPASS_CUTSCENE) != 0,
-          "G-P1 auto-bypass: Cutscene restores MainPass_High");
-    g_fakeCutsceneFlag = 0;
-    g_fakeGPoseFlag = 1;
-    ++g_fakeFrame;
-    check(run(gtaoPass) == kHigh && (g_p.activeBypassMask.load() & gpu_perceptual::BYPASS_GPOSE) != 0,
-          "G-P1 auto-bypass: GPose restores MainPass_High");
-    g_fakeGPoseFlag = 0;
-    ++g_fakeFrame;
-    check(run(gtaoPass) == kStd, "G-P1 recovery: swaps back to MainPass after exiting GPose");
-
-    // 6. Toggle OFF -> relay returns to tramp
-    const bool toggledOff = gpu_perceptual_set_gtao(false);
-    check(toggledOff && run(gtaoPass) == kHigh && *g_p.gtaoSlot == tramp,
-          "G-P1 runtime OFF: relay restored to trampoline, returns MainPass_High");
-
-    // 7. Overwritten site detection
-    site[0] ^= 0xAA;
-    check(!gtao_intact() && !gpu_perceptual_set_gtao(true), "G-P1 integrity: detects overwritten patch and refuses toggle");
-
-    if (g_stub) VirtualFree(g_stub, 0, MEM_RELEASE);
-    g_stub = savedStub;
-    g_stubUsed = savedUsed;
-    VirtualFree(code, 0, MEM_RELEASE);
-}
-
 int wmain(int argc, wchar_t** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -259,13 +133,13 @@ int wmain(int argc, wchar_t** argv)
         if (!base) return 2;
 
         printf("\n[AOB resolution]\n");
-        check(g_res.evBypassOk && g_res.ok[aob::T_GPU_V28] && g_res.ok[aob::T_GPU_GTAO],
-              "resolved bypass + T_GPU_V28 + T_GPU_GTAO (perSlotOff=+0x%X)", g_res.v28PerSlotDsvOff);
+        check(g_res.evBypassOk && g_res.ok[aob::T_GPU_V28],
+              "resolved bypass + T_GPU_V28 (perSlotOff=+0x%X)", g_res.v28PerSlotDsvOff);
     } else {
         g_res.v28PerSlotDsvOff = 0x62u;
     }
-    check(g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
-          "default Config leaves gpuV28=0 and gpuGtao=0");
+    check(g_cfg.gpuV28 == 0,
+          "default Config leaves gpuV28=0");
 
     // Test G-P0 VIEW_28 logic thoroughly
     printf("\n[G-P0 VIEW_28 local-light shadow throttle]\n");
@@ -534,9 +408,6 @@ int wmain(int argc, wchar_t** argv)
         check(resOn && resOff, "ping-pong clock: resize bypass active then expires after +200 flips");
         init_synthetic_env(g_res.v28PerSlotDsvOff);
     }
-
-    // Real x64 GTAO stub test
-    test_gtao_real_stub();
 
     printf("\nperceptual self-test: %s (%d failed checks)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;

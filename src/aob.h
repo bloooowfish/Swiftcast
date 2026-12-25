@@ -57,8 +57,7 @@ namespace aob {
     X(T_GPU_BATCH, "gpu_batch",  "CommandSetRenderTarget + CS UAV batch") \
     X(T_GPU_DLSS,  "gpu_dlss",   "NVIDIA NGX DLSS bridge & RCAS") \
     X(T_BONESPIN,  "bonespin",   "BoneSimulatorTask TTAS spinlock") \
-    X(T_GPU_V28,   "gpu_v28",    "VIEW_28 local-light shadow throttle") \
-    X(T_GPU_GTAO,  "gpu_gtao",   "GTAO main pass shader select")
+    X(T_GPU_V28,   "gpu_v28",    "VIEW_28 local-light shadow throttle")
 
 #define SWIFTCAST_TARGET_ENUM(e, n, d) e,
 enum Target { SWIFTCAST_TARGETS(SWIFTCAST_TARGET_ENUM) T_COUNT };
@@ -413,7 +412,7 @@ enum PatId { P_SST2, P_ICM, P_ICM_THUNK, P_ICM_CB0, P_ICM_CB1, P_ICM_CB2, P_ICM_
              P_QS_TO_MAT4, P_SKIN_LOOP, P_GPU_RT_FRAME, P_GPU_EXEC_CMD, P_GPU_QUERY_RING, P_GPU_SET_RT, P_GPU_SET_VP,
              P_DLSS_UPDATE, P_DLSS_INIT, P_DLSS_OPT_SET, P_DLSS_QUEUE_CRT, P_DLSS_CRT_CB, P_NGX_INIT, P_NGX_EVAL_EXT,
              P_BONE_SPIN, P_OCCL_X48, P_OCCL_X4C,
-             P_SHADOW_CS_GPOSE, P_SHADOW_V28_DISP, P_GTAO_SWITCH, P_COUNT };
+             P_SHADOW_CS_GPOSE, P_SHADOW_V28_DISP, P_COUNT };
 static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kSst2, &aobsig::kIcm, &aobsig::kIcmThunk, &aobsig::kIcmCb0, &aobsig::kIcmCb1, &aobsig::kIcmCb2, &aobsig::kIcmCb3,
     &aobsig::kPtLoopA, &aobsig::kPtLoopC, &aobsig::kPtLoopB, &aobsig::kQ40, &aobsig::kQ32K, &aobsig::kQ32C, &aobsig::kOccl,
@@ -429,7 +428,7 @@ static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kDlssUpdate, &aobsig::kDlssInit, &aobsig::kDlssOptSet, &aobsig::kDlssQueueCrt, &aobsig::kDlssCrtCb,
     &aobsig::kNgxInit, &aobsig::kNgxEvalExt,
     &aobsig::kBoneSpin, &aobsig::kOcclXadd48, &aobsig::kOcclXadd4C,
-    &aobsig::kShadowCsGpose, &aobsig::kShadowV28Disp, &aobsig::kGtaoSwitch};
+    &aobsig::kShadowCsGpose, &aobsig::kShadowV28Disp};
 
 struct Result {
     bool compiled = false;
@@ -472,7 +471,6 @@ struct Result {
     uint32_t evGetFramework = 0, evFrameworkPtr = 0, evIsInCutscene = 0, evIsInGPose = 0;
     uint32_t v28Dispatch = 0, v28RenderSlot = 0, v28ShadowMgrPtr = 0, v28RtMgrPtr = 0, v28ShadowCfgPtr = 0;
     uint8_t v28PerSlotDsvOff = 0;
-    uint32_t gtaoExecFn = 0, gtaoSwitch = 0, gtaoResume = 0;
     int resolved() const { int n = 0; for (int i = 0; i < T_COUNT; ++i) n += ok[i]; return n; }
 };
 
@@ -1305,31 +1303,6 @@ static inline void resolve_gpu_v28(const Image& im, Result* r)
              slotFn, smPtr, rtMgr, foundCfg, foundOff);
 }
 
-static inline void resolve_gpu_gtao(const Image& im, Result* r)
-{
-    if (!r->evBypassOk) AOB_FAIL(T_GPU_GTAO, "SKIPPED: auto-bypass unresolved (%s)", r->evBypassWhy);
-    uint32_t sw = 0;
-    if (!hit_one(P_GTAO_SWITCH, &sw, r->why[T_GPU_GTAO])) return;
-    const uint32_t fn = pdata_primary(im, sw);
-    if (!fn || sw <= fn + 0x100u || sw >= fn + 0x1000u)
-        AOB_FAIL(T_GPU_GTAO, "SKIPPED: GtaoExecute primary 0x%X invalid for switch 0x%X", fn, sw);
-    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
-    if ((uint64_t)fn + 0x20u > textEnd || (uint64_t)sw + 26u > textEnd || sw < im.textRva + 5u)
-        AOB_FAIL(T_GPU_GTAO, "SKIPPED: GtaoExecute range extends past .text");
-    static const uint8_t kPro[11] = {0x4C, 0x8B, 0xDC, 0x57, 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00};
-    static const uint8_t kChk[10] = {0x80, 0xB9, 0x25, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xF9};
-    if (memcmp(im.base + fn, kPro, sizeof(kPro)) != 0 || memcmp(im.base + fn + 0x0Bu, kChk, sizeof(kChk)) != 0)
-        AOB_FAIL(T_GPU_GTAO, "SKIPPED: GtaoExecute entry prologue differs at 0x%X", fn);
-    if (im.base[sw - 5u] != 0xE8)
-        AOB_FAIL(T_GPU_GTAO, "SKIPPED: expected call instruction immediately before switch at 0x%X", sw);
-    r->gtaoExecFn = fn;
-    r->gtaoSwitch = sw;
-    r->gtaoResume = sw + 19u;
-    r->rva[T_GPU_GTAO] = sw;
-    r->ok[T_GPU_GTAO] = true;
-    snprintf(r->why[T_GPU_GTAO], 160, "OK (GtaoExec +0x%X, switch +0x%X, resume +0x%X)", fn, sw, sw + 19u);
-}
-
 #undef AOB_FAIL
 
 static inline bool resolve(const uint8_t* base, Result* r)
@@ -1375,7 +1348,6 @@ static inline bool resolve(const uint8_t* base, Result* r)
     resolve_bonespin(im, r);
     resolve_perceptual_bypass(im, r);
     resolve_gpu_v28(im, r);
-    resolve_gpu_gtao(im, r);
     return r->resolved() == T_COUNT;
 }
 

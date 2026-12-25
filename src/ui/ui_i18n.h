@@ -209,8 +209,6 @@ struct LangStrings {
     const wchar_t* boostV28Desc;
     const wchar_t* boostV28IvTitle;
     const wchar_t* boostV28IvLabels[3];
-    const wchar_t* boostGtaoTitle;
-    const wchar_t* boostGtaoDesc;
     const wchar_t* boostProtectTitle;
     const wchar_t* boostProtectModes;
     const wchar_t* boostStatsFmt;
@@ -265,7 +263,7 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.boostTitle && l.boostPillProtected
         && l.boostDesc && l.boostHint && l.boostV28Title && l.boostV28Desc
         && l.boostV28IvTitle && l.boostV28IvLabels[0] && l.boostV28IvLabels[1] && l.boostV28IvLabels[2]
-        && l.boostGtaoTitle && l.boostGtaoDesc && l.boostProtectTitle && l.boostProtectModes
+        && l.boostProtectTitle && l.boostProtectModes
         && l.boostStatsFmt && l.boostStateReady && l.boostStateOn && l.boostStateOff
         && l.boostStateSkipped && l.boostStateOverwritten && l.boostStateStandby
         && l.msgBoostSaved && l.msgBoostUnavailable;
