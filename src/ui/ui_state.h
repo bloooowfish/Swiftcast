@@ -892,7 +892,7 @@ static bool load_win_pos(int* outX, int* outY)
 static bool save_ini()
 {
     if (!ensure_ini_utf16le(g_iniPath)) return false;
-    if (!WritePrivateProfileStringW(L"swiftcast", L"cfg_ver", L"2", g_iniPath)) return false;
+    if (!WritePrivateProfileStringW(L"swiftcast", L"cfg_ver", L"3", g_iniPath)) return false;
     wchar_t v[32];
     for (int f = 0; f < F_COUNT; ++f) {
         int val = 0;

@@ -76,6 +76,7 @@ struct State {
     uint8_t gtaoPatchLen = 0;
 
     // Live configuration atomics
+    std::atomic<uint64_t> frameClock{(1ull << 32) | 0xFFFFFFFFull}; // (monoFrame << 32) | lastRawIdx
     std::atomic<uint8_t> v28On{0};
     std::atomic<uint8_t> gtaoOn{0};
     std::atomic<uint8_t> autoBypass{1};
@@ -128,7 +129,21 @@ static PFN_V28RenderSlot o_V28RenderSlot = nullptr;
 
 static inline uint32_t cur_frame()
 {
-    if (g_p.frameCounterPtr) return *g_p.frameCounterPtr;
+    if (g_p.frameCounterPtr) {
+        const uint32_t raw = *g_p.frameCounterPtr;
+        uint64_t st = g_p.frameClock.load(std::memory_order_relaxed);
+        if ((uint32_t)st == raw) return (uint32_t)(st >> 32);
+        for (;;) {
+            const uint32_t prevRaw = (uint32_t)st;
+            if (prevRaw == raw) return (uint32_t)(st >> 32);
+            const uint32_t prevMono = (uint32_t)(st >> 32);
+            const uint32_t delta = (raw > prevRaw && (raw - prevRaw) <= 0x00FFFFFFu) ? (raw - prevRaw) : 1u;
+            const uint32_t nextMono = prevMono + delta;
+            const uint64_t next = ((uint64_t)nextMono << 32) | (uint64_t)raw;
+            if (g_p.frameClock.compare_exchange_weak(st, next, std::memory_order_acq_rel, std::memory_order_relaxed))
+                return nextMono;
+        }
+    }
     return (uint32_t)g_occlPrepCalls.load(std::memory_order_relaxed);
 }
 

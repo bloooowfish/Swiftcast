@@ -351,7 +351,7 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
         "; Setting a feature to 0 skips patching it at startup (takes effect on next launch),\r\n"
         "; as do dxgi_max_latency and dxgi_flip.\r\n"
         "[swiftcast]\r\n"
-        "cfg_ver=2\r\n"
+        "cfg_ver=3\r\n"
         "log_dir=swiftcast_logs\r\n");
     for (int f = 0; f < F_COUNT && o > 0 && o < (int)sizeof(buf) - 64; ++f)
         o += snprintf(buf + o, sizeof(buf) - o, "%s=%u\r\n", kFeat[f].key, (unsigned)kFeat[f].iniOnVal);
@@ -450,7 +450,8 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
 
     // If the ini was just missing, enable recommended defaults.
     // For upgrading v1.1.0 full user INIs (all 20 CPU keys present, cfg_ver < 2), default only the 4 new GPU keys ON;
-    // partial profiling/benchmark INIs keep all omitted keys OFF (0) to preserve their exact scope.
+    // for upgrading v1.2.0 full user INIs (all 24 keys present, cfg_ver < 3), default bone_spinlock ON.
+    // Partial profiling/benchmark INIs keep all omitted keys OFF (0) to preserve their exact scope.
     auto ini_has_key = [&](const wchar_t* k) -> bool {
         wchar_t t[16] = {};
         return GetPrivateProfileStringW(L"swiftcast", k, L"", t, _countof(t), g_cfg.iniPath) > 0;
@@ -461,10 +462,16 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
         wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
         if (!ini_has_key(key)) hasAllV11CpuKeys = false;
     }
+    bool hasAllV12Keys = hasAllV11CpuKeys;
+    for (int f = F_GPU_COPY; f < F_BONESPIN && hasAllV12Keys; ++f) {
+        wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
+        if (!ini_has_key(key)) hasAllV12Keys = false;
+    }
     const bool upgradeFromV11 = !iniMissing && cfgVer < 2 && hasAllV11CpuKeys;
+    const bool upgradeFromV12 = !iniMissing && cfgVer < 3 && hasAllV12Keys;
     for (int f = 0; f < F_COUNT; ++f) {
         wchar_t key[40]; _snwprintf_s(key, _countof(key), _TRUNCATE, L"%hs", kFeat[f].key);
-        const bool defaultOn = iniMissing || (upgradeFromV11 && f >= F_GPU_COPY);
+        const bool defaultOn = iniMissing || (upgradeFromV11 && f >= F_GPU_COPY) || (upgradeFromV12 && f >= F_BONESPIN);
         g_cfg.feat[f] = ini_int(key, defaultOn ? kFeat[f].iniOnVal : 0);
     }
     g_cfg.occlAvx = ini_int(L"occl_avx", 1);

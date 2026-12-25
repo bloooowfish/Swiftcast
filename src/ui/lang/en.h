@@ -178,11 +178,9 @@ static constexpr LangStrings kLangEn = {
 
     // Extra Boost (opt-in perceptual GPU) tab
     .boostTitle             = L"Extra FPS Boost (Optional)",
-    .boostPillOff           = L"Off",
-    .boostPillActive        = L"Active",
     .boostPillProtected     = L"Full Quality Active",
-    .boostDesc              = L"Optional graphics savings that may slightly trade subtle lighting or shadow freshness for higher FPS.",
-    .boostHint              = L"Off by default. Restores full original quality automatically during cutscenes, /gpose, high-res captures, and camera cuts.",
+    .boostDesc              = L"Gains extra FPS in GPU-heavy scenes such as indoor housing or areas dense with local lights.",
+    .boostHint              = L"Little effect in CPU-bound city crowds. Auto-restores full quality in cutscenes, /gpose, and captures.",
     .boostV28Title          = L"Smart Local Light Shadows",
     .boostV28Desc           = L"Skips redrawing unchanged local lamp and indoor shadows, and spaces out refreshes while objects move nearby.",
     .boostV28IvTitle        = L"Moving Refresh",

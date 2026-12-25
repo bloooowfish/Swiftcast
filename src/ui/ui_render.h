@@ -788,16 +788,13 @@ static void paint_boost()
         else { *outTxt = S().boostStateOff; *outCol = g_th.text3; }
     };
 
-    // Card 0: Overview & auto-protection status
+    // Card 0: Overview
     {
         const RectF4& C = g_boostCard[0];
         fill_rr(C, 8, g_th.card);
-        stroke_rr(C, 8, (anyOn && bMask != 0) ? D2D1::ColorF(g_th.accent.r, g_th.accent.g, g_th.accent.b, 0.55f) : g_th.stroke);
+        stroke_rr(C, 8, g_th.stroke);
         const float lx = C.l + 16.0f, rx = C.r - 16.0f;
-        const wchar_t* pt = anyOn ? (bMask != 0 ? S().boostPillProtected : S().boostPillActive) : S().boostPillOff;
-        const D2D1_COLOR_F pc = anyOn ? (bMask != 0 ? g_th.accent : g_th.ok) : g_th.text3;
-        const float pw = pill(rx, C.t + 12.0f, pt, pc, g_gx.sm, true, 22.0f);
-        text(g_gx.name, S().boostTitle, lx, C.t + 10.0f, rx - pw - 10.0f, C.t + 34.0f, g_th.text);
+        text(g_gx.name, S().boostTitle, lx, C.t + 10.0f, rx, C.t + 34.0f, g_th.text);
         text(g_gx.body, S().boostDesc, lx, C.t + 38.0f, rx, C.t + 56.0f, g_th.text2);
         text(g_gx.sm, S().boostHint, lx, C.t + 57.0f, rx, C.b - 6.0f, g_th.text3);
     }
@@ -851,10 +848,12 @@ static void paint_boost()
     // Card 3: Automatic Full-Quality Protection & Live Counters
     {
         const RectF4& C = g_boostCard[3];
+        const bool protNow = (anyOn && bMask != 0);
         fill_rr(C, 8, g_th.card);
-        stroke_rr(C, 8, g_th.stroke);
+        stroke_rr(C, 8, protNow ? D2D1::ColorF(g_th.accent.r, g_th.accent.g, g_th.accent.b, 0.55f) : g_th.stroke);
         const float lx = C.l + 16.0f, rx = C.r - 16.0f;
-        text(g_gx.name, S().boostProtectTitle, lx, C.t + 14.0f, rx, C.t + 36.0f, g_th.text);
+        const float pw = protNow ? (pill(rx, C.t + 14.0f, S().boostPillProtected, g_th.accent, g_gx.sm, true, 22.0f) + 10.0f) : 0.0f;
+        text(g_gx.name, S().boostProtectTitle, lx, C.t + 14.0f, rx - pw, C.t + 36.0f, g_th.text);
         text(g_gx.body, S().boostProtectModes, lx, C.t + 42.0f, rx, C.t + 64.0f, g_th.text2);
         wchar_t stats[192];
         _snwprintf_s(stats, _countof(stats), _TRUNCATE, S().boostStatsFmt,

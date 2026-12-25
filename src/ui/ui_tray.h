@@ -4,7 +4,7 @@
 //   Present / ResizeBuffers / WndProc hook, no overlay.
 // * The window is drawn with Direct2D + DirectWrite via ID2D1DCRenderTarget into a CPU 32-bit DIBSection blitted with
 //   GDI BitBlt (zero DXGI SwapChain / zero D3D11 Present, so overlays such as RTSS never attach to it) in a fixed-size
-//   dark Windows 11 settings style with 4 tabs ("기본 / General", "세부 항목 / Details", "DLSS", "정보 / Info"), Korean/English
+//   dark Windows 11 settings style with 5 tabs ("기본 / General", "세부 항목 / Details", "추가 가속 / Extra Boost", "DLSS", "정보 / Info"), Korean/English
 //   language selection (auto = Korean on Korean Windows, English otherwise), fixed 680 x 628 DIP layout, and immediate
 //   auto-save to swiftcast.ini.
 // * shell32, ole32, d2d1, dwrite, dwmapi are loaded by that thread with their full system path, never in DllMain; the

@@ -178,11 +178,9 @@ static constexpr LangStrings kLangKo = {
 
     // 추가 가속 (선택적 체감 최적화) 탭
     .boostTitle             = L"추가 프레임 가속 (선택 사항)",
-    .boostPillOff           = L"꺼짐",
-    .boostPillActive        = L"작동 중",
     .boostPillProtected     = L"원본 화질 보호 중",
-    .boostDesc              = L"미세한 조명이나 그림자 갱신 간격을 줄여 추가 프레임을 확보하는 선택 옵션입니다.",
-    .boostHint              = L"기본값은 꺼짐입니다. 컷신, 단체 자세(/gpose), 고해상도 촬영, 카메라 전환 중에는 자동으로 원본 화질을 복원합니다.",
+    .boostDesc              = L"하우징 실내처럼 주변 조명이 많아 그래픽 카드 부하가 큰 곳에서 추가 프레임을 확보합니다.",
+    .boostHint              = L"도시 광장 같은 CPU 병목 구간에서는 체감 차이가 적습니다. 컷신, /gpose, 고해상도 촬영 시 자동 복원됩니다.",
     .boostV28Title          = L"주변 조명 그림자 간격 조절",
     .boostV28Desc           = L"변화가 없는 실내나 주변 조명의 그림자 재그리기를 건너뛰고, 움직임이 있을 때는 주기에 맞춰 갱신합니다.",
     .boostV28IvTitle        = L"움직임 갱신 주기",

@@ -484,8 +484,23 @@ int wmain(int argc, wchar_t** argv)
             if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v11, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
             load_config_from(cfgIni, tmpDir);
             check(g_cfg.occl == 0 && g_cfg.gpuCopy == 1 && g_cfg.gpuShadow == 1 && g_cfg.gpuQuery == 1 && g_cfg.gpuBatch == 1 &&
-                  g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
-                  "Q-1: full v1.1.0 INI upgrade enables 4 new GPU features while keeping occl=0 and perceptual=0");
+                  g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
+                  "Q-1: full v1.1.0 INI upgrade enables GPU 4 + bone_spinlock while keeping occl=0 and perceptual=0");
+        }
+
+        // Q-2: full v1.2.0 INI (cfg_ver=2, all 24 keys present, gpu_copy_dedup=0, omitting bone_spinlock)
+        // auto-enables bone_spinlock=1 while preserving explicit overrides and perceptual=0
+        {
+            HANDLE hv = CreateFileW(cfgIni, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            char v12[2048];
+            int vo = snprintf(v12, sizeof(v12), "[swiftcast]\r\ncfg_ver=2\r\n");
+            for (int f = 0; f < F_BONESPIN; ++f)
+                vo += snprintf(v12 + vo, sizeof(v12) - vo, "%s=%u\r\n", kFeat[f].key, f == F_GPU_COPY ? 0u : (unsigned)kFeat[f].iniOnVal);
+            DWORD vw = 0;
+            if (hv != INVALID_HANDLE_VALUE) { WriteFile(hv, v12, (DWORD)vo, &vw, nullptr); CloseHandle(hv); }
+            load_config_from(cfgIni, tmpDir);
+            check(g_cfg.gpuCopy == 0 && g_cfg.boneSpin == 1 && g_cfg.gpuV28 == 0 && g_cfg.gpuGtao == 0,
+                  "Q-2: full v1.2.0 INI upgrade enables bone_spinlock while keeping gpu_copy_dedup=0 and perceptual=0");
         }
 
         // L-1: save_ini() upgrades ANSI INI to UTF-16LE BOM so mixed Unicode paths round-trip losslessly
@@ -499,9 +514,10 @@ int wmain(int argc, wchar_t** argv)
             const wchar_t* uniPath = L"C:\\Mods\\한글_テストー_测试_é.dll";
             dlss_bridge::set_custom_dll(uniPath);
             const bool savedUni = ui::save_ini();
+            const int savedVer = GetPrivateProfileIntW(L"swiftcast", L"cfg_ver", 0, cfgIni);
             load_config_from(cfgIni, tmpDir);
-            check(savedUni && _wcsicmp(g_cfg.dlssCustomDll, uniPath) == 0,
-                  "L-1: UTF-16LE BOM INI preserves mixed Unicode custom DLL path");
+            check(savedUni && savedVer == 3 && _wcsicmp(g_cfg.dlssCustomDll, uniPath) == 0,
+                  "L-1: UTF-16LE BOM INI writes cfg_ver=3 and preserves mixed Unicode custom DLL path");
             dlss_bridge::set_custom_dll(L"");
         }
         DeleteFileW(cfgIni);

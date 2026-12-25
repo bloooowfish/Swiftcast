@@ -202,8 +202,6 @@ struct LangStrings {
 
     // Extra Boost (opt-in perceptual GPU) tab
     const wchar_t* boostTitle;
-    const wchar_t* boostPillOff;
-    const wchar_t* boostPillActive;
     const wchar_t* boostPillProtected;
     const wchar_t* boostDesc;
     const wchar_t* boostHint;
@@ -264,7 +262,7 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.dlssScaleTitle && l.dlssPresetTitle && l.dlssPresetAuto && l.dlssPresetGuide
         && l.dlssRcasTitle && l.dlssRcasSharp && l.dlssRcasMotion && l.dlssRcasDesc
         && l.msgDlssSaved && l.msgDlssRestart && l.msgDlssCustomFmt && l.msgDlssBadDll
-        && l.boostTitle && l.boostPillOff && l.boostPillActive && l.boostPillProtected
+        && l.boostTitle && l.boostPillProtected
         && l.boostDesc && l.boostHint && l.boostV28Title && l.boostV28Desc
         && l.boostV28IvTitle && l.boostV28IvLabels[0] && l.boostV28IvLabels[1] && l.boostV28IvLabels[2]
         && l.boostGtaoTitle && l.boostGtaoDesc && l.boostProtectTitle && l.boostProtectModes

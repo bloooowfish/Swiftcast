@@ -383,15 +383,15 @@ int wmain(int argc, wchar_t** argv)
     fill_cull_matrix(fakeCull, 0.017f, 0.0f, 0.9998f, 10.1f); // ~1 deg smooth pan
     gpu_perceptual_note_camera(fakeCull);
     ++g_fakeFrame;
-    check(gpu_perceptual::get_bypass_mask(g_fakeFrame) == gpu_perceptual::BYPASS_NONE,
+    check(gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) == gpu_perceptual::BYPASS_NONE,
           "smooth 1-degree camera pan does NOT trigger bypass");
     fill_cull_matrix(fakeCull, 1.0f, 0.0f, 0.0f, 10.1f); // 90 deg cut
     gpu_perceptual_note_camera(fakeCull);
     ++g_fakeFrame;
-    check((gpu_perceptual::get_bypass_mask(g_fakeFrame) & gpu_perceptual::BYPASS_CAMERACUT) != 0,
+    check((gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_CAMERACUT) != 0,
           "auto-bypass camera cut (90 deg snap): active for 4-frame cooldown");
     g_fakeFrame += 5;
-    check((gpu_perceptual::get_bypass_mask(g_fakeFrame) & gpu_perceptual::BYPASS_CAMERACUT) == 0,
+    check((gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_CAMERACUT) == 0,
           "auto-bypass camera cut expires cleanly after cooldown");
 
     // Bazooka Lens supersampled capture: 5120x2880 SwapChain vs 2560x1440 client window across 250 frames
@@ -406,7 +406,7 @@ int wmain(int argc, wchar_t** argv)
         gpu_perceptual::set_shared_game_hwnd(hwnd);
         // Prime baseline 2560x1440
         ++g_fakeFrame;
-        gpu_perceptual::get_bypass_mask(g_fakeFrame);
+        gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame());
         // Start Bazooka Lens 2x capture (RequestResolutionChange=1, 5120x2880)
         g_fakeDev[0x7A] = 1;
         *(uint32_t*)(g_fakeDev + 0x8C) = 5120;
@@ -417,7 +417,7 @@ int wmain(int argc, wchar_t** argv)
         for (int i = 0; i < 250; ++i) {
             if (i == 2) g_fakeDev[0x7A] = 0; // flag cleared by engine after resize
             ++g_fakeFrame;
-            if ((gpu_perceptual::get_bypass_mask(g_fakeFrame) & gpu_perceptual::BYPASS_HIGHRES) == 0)
+            if ((gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_HIGHRES) == 0)
                 allBypassed = false;
         }
         check(allBypassed, "auto-bypass Bazooka Lens 2x capture (5120x2880 vs 2560x1440): bypassed all 250 frames");
@@ -427,9 +427,9 @@ int wmain(int argc, wchar_t** argv)
         *(uint32_t*)(g_fakeSwapChain + 0x38) = 2560;
         *(uint32_t*)(g_fakeSwapChain + 0x3C) = 1440;
         ++g_fakeFrame;
-        const bool inCooldown = (gpu_perceptual::get_bypass_mask(g_fakeFrame) & gpu_perceptual::BYPASS_HIGHRES) != 0;
+        const bool inCooldown = (gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_HIGHRES) != 0;
         g_fakeFrame += 200;
-        const bool recovered = (gpu_perceptual::get_bypass_mask(g_fakeFrame) & gpu_perceptual::BYPASS_HIGHRES) == 0;
+        const bool recovered = (gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_HIGHRES) == 0;
         check(inCooldown && recovered, "auto-bypass Bazooka Lens restore: holds settle cooldown then recovers cleanly");
         gpu_perceptual::set_shared_game_hwnd(nullptr);
         DestroyWindow(hwnd);
@@ -437,6 +437,95 @@ int wmain(int argc, wchar_t** argv)
         check(false, "failed to create synthetic client HWND");
     }
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    // 0/1 ping-pong mapFrameIdx monotonic frame clock verification
+    printf("\n[0/1 ping-pong mapFrameIdx clock]\n");
+    {
+        init_synthetic_env(g_res.v28PerSlotDsvOff);
+        alignas(8) void* volatile ppSlot = (void*)0x1;
+        gpu_perceptual::g_p.v28Slot = &ppSlot;
+        gpu_perceptual::g_p.v28Detour = (void*)0x2;
+        gpu_perceptual::g_p.v28Tramp = (void*)0x1;
+        uint8_t ppBytes[5] = {0xE9, 1, 2, 3, 4};
+        gpu_perceptual::g_p.v28PatchAt = ppBytes;
+        gpu_perceptual::g_p.v28PatchLen = 5;
+        memcpy(gpu_perceptual::g_p.v28PatchBytes, ppBytes, 5);
+
+        uint32_t pingPongIdx = 0;
+        gpu_perceptual::g_p.frameCounterPtr = &pingPongIdx;
+        gpu_perceptual::g_p.frameClock.store((1ull << 32) | 0xFFFFFFFFull, std::memory_order_relaxed);
+        gpu_perceptual_set_v28(true);
+
+        // (a) repeated cur_frame() stable; each 0 <-> 1 flip increments by +1
+        const uint32_t f0a = gpu_perceptual::cur_frame();
+        const uint32_t f0b = gpu_perceptual::cur_frame();
+        pingPongIdx ^= 1u;
+        const uint32_t f1 = gpu_perceptual::cur_frame();
+        pingPongIdx ^= 1u;
+        const uint32_t f2 = gpu_perceptual::cur_frame();
+        pingPongIdx ^= 1u;
+        const uint32_t f3 = gpu_perceptual::cur_frame();
+        check(f0a == f0b && f1 == f0a + 1u && f2 == f1 + 1u && f3 == f2 + 1u,
+              "ping-pong clock: stable within frame, +1 on every 0<->1 flip (%u,%u,%u,%u)", f0a, f1, f2, f3);
+
+        // (b) static scene triggers ~32-frame staggered heartbeat under 0 <-> 1 flips
+        *(uint32_t*)(g_fakeShadowMgr + 0x4B8) = 0;
+        gpu_perceptual::g_p.v28Renders.store(0);
+        gpu_perceptual::g_p.v28Skips.store(0);
+        gpu_perceptual::hk_V28RenderSlot(nullptr, g_lights[0].raw, 0);
+        for (int i = 0; i < 45; ++i) {
+            pingPongIdx ^= 1u;
+            gpu_perceptual::hk_V28RenderSlot(nullptr, g_lights[0].raw, 0);
+        }
+        check(gpu_perceptual::g_p.v28Renders.load() >= 2,
+              "ping-pong clock: static 32-frame heartbeat fires (renders=%lld skips=%lld)",
+              gpu_perceptual::g_p.v28Renders.load(), gpu_perceptual::g_p.v28Skips.load());
+
+        // (c) moving scene cadence for interval 3 and 4 under 0 <-> 1 flips
+        for (int iv = 3; iv <= 4; ++iv) {
+            gpu_perceptual::set_moving_interval(iv);
+            *(uint32_t*)(g_fakeShadowMgr + 0x4B8) = 5;
+            gpu_perceptual::g_p.v28Renders.store(0);
+            gpu_perceptual::g_p.v28Skips.store(0);
+            pingPongIdx ^= 1u;
+            gpu_perceptual::hk_V28RenderSlot(nullptr, g_lights[0].raw, 0); // initial after gen reset
+            for (int i = 1; i <= iv * 4; ++i) {
+                pingPongIdx ^= 1u;
+                gpu_perceptual::hk_V28RenderSlot(nullptr, g_lights[0].raw, 0);
+            }
+            const long long gotR = gpu_perceptual::g_p.v28Renders.load();
+            const long long gotS = gpu_perceptual::g_p.v28Skips.load();
+            check(gotR >= 4 && gotR <= 6 && gotR + gotS == (long long)(iv * 4 + 1),
+                  "ping-pong clock: moving interval=%d cadence (renders=%lld skips=%lld)", iv, gotR, gotS);
+        }
+
+        // (d) camera-cut (+4f) and supersampled resize (+180f) cooldowns expire cleanly under 0 <-> 1 flips
+        uint8_t ppCull[0x2650] = {};
+        fill_cull_matrix(ppCull, 0.0f, 0.0f, 1.0f, 10.0f);
+        gpu_perceptual_note_camera(ppCull);
+        fill_cull_matrix(ppCull, 1.0f, 0.0f, 0.0f, 10.0f);
+        gpu_perceptual_note_camera(ppCull);
+        pingPongIdx ^= 1u;
+        const bool camOn = (gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_CAMERACUT) != 0;
+        for (int i = 0; i < 5; ++i) {
+            pingPongIdx ^= 1u;
+            gpu_perceptual::cur_frame();
+        }
+        const bool camOff = (gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_CAMERACUT) == 0;
+        check(camOn && camOff, "ping-pong clock: camera-cut bypass active then expires after +5 flips");
+
+        g_fakeDev[0x7A] = 1;
+        pingPongIdx ^= 1u;
+        const bool resOn = (gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_HIGHRES) != 0;
+        g_fakeDev[0x7A] = 0;
+        for (int i = 0; i < 200; ++i) {
+            pingPongIdx ^= 1u;
+            gpu_perceptual::cur_frame();
+        }
+        const bool resOff = (gpu_perceptual::get_bypass_mask(gpu_perceptual::cur_frame()) & gpu_perceptual::BYPASS_HIGHRES) == 0;
+        check(resOn && resOff, "ping-pong clock: resize bypass active then expires after +200 flips");
+        init_synthetic_env(g_res.v28PerSlotDsvOff);
+    }
 
     // Real x64 GTAO stub test
     test_gtao_real_stub();
