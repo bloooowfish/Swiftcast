@@ -2,12 +2,12 @@
 
 # Swiftcast 기술 상세 문서
 
-이 문서는 Swiftcast의 전체 아키텍처와 24개 무손실 최적화(CPU 커널/스케줄링 20종 + GPU 파이프라인 4종), 독립 서브시스템인 네이티브 NVIDIA NGX DLSS 브릿지 및 HUD 제외 RCAS 선명화, DXGI 프레임 지연 제한, 그리고 4탭 Direct2D 시스템 트레이 UI의 **원본 게임 구조, 구현 원리, 시행착오와 버그 수정 과정, 동등성 검증 체계, 실측 결과**를 코드 수준에서 정리한 엔지니어링 레퍼런스입니다.
+이 문서는 Swiftcast의 전체 아키텍처와 25개 무손실 최적화(CPU 커널/스케줄링/동기화 21종 + GPU 파이프라인 4종), 4중 자동 화질 보호를 갖춘 선택적 추가 프레임 가속(`Extra Boost`), 독립 서브시스템인 네이티브 NVIDIA NGX DLSS 브릿지 및 HUD 제외 RCAS 선명화, DXGI 프레임 지연 제한, 그리고 5탭 Direct2D 시스템 트레이 UI의 **원본 게임 구조, 구현 원리, 시행착오와 버그 수정 과정, 동등성 검증 체계, 실측 결과**를 코드 수준에서 정리한 엔지니어링 레퍼런스입니다.
 
 ## 목차
 - [0. 공통 아키텍처 및 엔지니어링 원칙](#0-공통-아키텍처-및-엔지니어링-원칙)
   - [0.1 프록시 DLL 구조와 정적 PE 임포트 격리](#01-프록시-dll-구조와-정적-pe-임포트-격리)
-  - [0.2 구조 검증형 AOB 리졸버 (25개 타겟)](#02-구조-검증형-aob-리졸버-25개-타겟)
+  - [0.2 구조 검증형 AOB 리졸버 (28개 타겟)](#02-구조-검증형-aob-리졸버-28개-타겟)
   - [0.3 무재시작 원자적 런타임 토글 및 패치 무결성](#03-무재시작-원자적-런타임-토글-및-패치-무결성)
   - [0.4 부동소수점 Bit-Exact 동등성과 GPU 무손실 제약](#04-부동소수점-bit-exact-동등성과-gpu-무손실-제약)
   - [0.5 이중 실행 동등성 검증 및 오프라인 검증 스위트](#05-이중-실행-동등성-검증-및-오프라인-검증-스위트)
@@ -18,11 +18,12 @@
   - [1.4 pcb_decode](#14-pcb_decode-meshpcbintersectimpl-리프-정점-디코드)
   - [1.5 raysphere_nosqrt](#15-raysphere_nosqrt-collidermeshraycast--intersectraysphere)
   - [1.6 raytri_batch](#16-raytri_batch-광선-vs-리프-삼각형-루프-2종)
-- [2. 캐릭터 및 애니메이션 (4종)](#2-캐릭터-및-애니메이션-4종)
+- [2. 캐릭터 및 애니메이션 (5종)](#2-캐릭터-및-애니메이션-5종)
   - [2.1 q40](#21-q40-unpackquaternion40)
   - [2.2 q32_batch](#22-q32_batch-unpackquaternion32-b-spline-호출부)
   - [2.3 pose_avx2](#23-pose_avx2-hkapose-복사--calculatebonemodelspace)
   - [2.4 skinning_avx2](#24-skinning_avx2-get4x4columnmajor--스키닝-루프)
+  - [2.5 bone_spinlock](#25-bone_spinlock-bonesimulatortask-ttas--_mm_pause-스핀락)
 - [3. 렌더링, 컬링 및 메모리/스레드 (10종)](#3-렌더링-컬링-및-메모리스레드-10종)
   - [3.1 posttick_prefetch](#31-posttick_prefetch-devicedx11posttick-notifier-순회)
   - [3.2 posttick_skip_idle](#32-posttick_skip_idle-notifierlink--unlink-활성-목록)
@@ -34,12 +35,13 @@
   - [3.8 alloc_lock](#38-alloc_lock-allocatorpool--allocatorheap-5종)
   - [3.9 worker_chain_wake](#39-worker_chain_wake-jobpoolwakeallthreads--innerthreadrun)
   - [3.10 staging_pool](#310-staging_pool-dynbufvbib-map--upload-6종)
-- [4. 무손실 GPU 파이프라인 최적화 (4종)](#4-무손실-gpu-파이프라인-최적화-4종)
+- [4. 무손실 GPU 파이프라인 및 선택적 체감 가속](#4-무손실-gpu-파이프라인-및-선택적-체감-가속)
   - [4.0 FFXIV DX11 커맨드 제출 아키텍처](#40-ffxiv-dx11-커맨드-제출-아키텍처)
   - [4.1 gpu_copy_dedup](#41-gpu_copy_dedup-중복-전체-복사-생략)
   - [4.2 gpu_shadow_cache](#42-gpu_shadow_cache-로컬-광원-동적-그림자-캐시)
   - [4.3 gpu_query_dnf](#43-gpu_query_dnf-비차단-gpu-쿼리-조회)
-  - [4.4 gpu_cmd_batch](#44-gpu_cmd_batch-비트마스크-기반-srvuav-일괄-해제)
+  - [4.4 gpu_cmd_batch](#44-gpu_cmd_batch-비트마스크-기반-srvuav-일괄-해제-및-뷰포트시저-필터링)
+  - [4.5 선택적 추가 프레임 가속 및 4중 자동 화질 보호](#45-선택적-추가-프레임-가속-및-4중-자동-화질-보호)
 - [5. 네이티브 NVIDIA NGX DLSS 브릿지 및 HUD 제외 RCAS](#5-네이티브-nvidia-ngx-dlss-브릿지-및-hud-제외-rcas)
   - [5.1 순정 파이프라인 역공학 구조 및 OptiScaler 자동 양보](#51-순정-파이프라인-역공학-구조-및-optiscaler-자동-양보)
   - [5.2 Driver OTA 탐색, 캐시 스테이징, 이중 모듈 로드 버그 수정](#52-driver-ota-탐색-캐시-스테이징-이중-모듈-로드-버그-수정)
@@ -48,7 +50,7 @@
   - [5.5 HUD 제외 포스트-DLSS FidelityFX RCAS 컴퓨트 패스](#55-hud-제외-포스트-dlss-fidelityfx-rcas-컴퓨트-패스)
 - [6. 디스플레이 및 입력 반응 지연](#6-디스플레이-및-입력-반응-지연)
   - [6.1 dxgi_max_latency (및 벤치용 dxgi_flip)](#61-dxgi_max_latency-및-벤치용-dxgi_flip)
-- [7. 4탭 Direct2D 시스템 트레이 UI 및 저장소 설계](#7-4탭-direct2d-시스템-트레이-ui-및-저장소-설계)
+- [7. 5탭 Direct2D 시스템 트레이 UI 및 저장소 설계](#7-5탭-direct2d-시스템-트레이-ui-및-저장소-설계)
 - [8. 실측 성능 및 오버헤드 검증 요약](#8-실측-성능-및-오버헤드-검증-요약)
 
 ---
@@ -63,14 +65,16 @@
   - 트레이 UI 및 시스템 유틸리티가 사용하는 `shell32.dll`, `ole32.dll`, `d2d1.dll`, `dwrite.dll`, `dwmapi.dll`, `comdlg32.dll`, `advapi32.dll`은 전부 `GetSystemDirectoryW` 전체 경로 기반 `LoadLibraryW` + `GetProcAddress`로 런타임 동적 로드합니다.
   - GPU 최적화(`gpu_exec.h`, `gpu_query.h`, `gpu_batch.h`), DLSS 브릿지(`gpu_dlss.h`), RCAS(`gpu_dlss_rcas.h`)는 게임이 넘겨준 `ID3D11Device*` / `ID3D11DeviceContext*` / `ID3D11Resource*`의 COM vtable만 호출하므로 `d3d11.lib` / `dxgi.lib` / `nvngx` 정적 임포트가 0개입니다.
 
-### 0.2 구조 검증형 AOB 리졸버 (25개 타겟)
-빌드별 하드코딩 주소는 `src/` 어디에도 없습니다. `src/aob.h`와 `src/sigs/*.h`는 25개 타겟(`SWIFTCAST_TARGETS`: 기능 24종용 타겟과 `T_Q32K`, `T_GPU_DLSS` 등 보조 타겟 포함, `T_COUNT = 25`)을 **단순 바이트 패턴 일치가 아니라 구조 검증까지 통과**한 경우에만 활성화합니다.
+### 0.2 구조 검증형 AOB 리졸버 (28개 타겟)
+빌드별 하드코딩 주소는 `src/` 어디에도 없습니다. `src/aob.h`와 `src/sigs/*.h`는 28개 타겟(`SWIFTCAST_TARGETS`: 무손실 기능/보조 타겟 25개 + `T_BONESPIN`, `T_GPU_V28`, `T_GPU_GTAO`, `T_COUNT = 28`)을 **단순 바이트 패턴 일치가 아니라 구조 검증까지 통과**한 경우에만 활성화합니다.
 
 1. **함수 경계 및 섹션 검증**: `pdata_primary()`로 `.pdata` 예외 테이블의 실제 함수 진입점인지 확인하고, 참조되는 전역 변수가 `.data`/`.rdata` 범위 및 쓰기 가능 여부(`data_ok()`)를 충족하는지 검사합니다.
 2. **호출 그래프(Call-Graph) 검증**:
    - `T_GPU_EXEC`: `RenderThread_Frame +0x10C`의 `call rel32` 대상이 정확히 `ExecuteCommands`인지 확인.
    - `T_GPU_QUERY`: `QueryRingPoll`이 디코딩한 `Device*` 전역이 `ExecuteCommands`의 `Device*` 전역과 동일한지 교차 확인.
    - `T_GPU_DLSS`: `Dlss.UpdateSettings +0x17 -> Dlss.Init +0x32 -> NGX_Init` 호출 체인과 `+0x238 ReleaseFeature` 진입점을 검증.
+   - `T_GPU_V28` 및 `T_GPU_GTAO`: `evBypassOk`(`ShadowManager.UpdateShadows` 내 컷신/단체 자세 판별 호출), `ShadowView28_RenderSlot`, `ShadowConfig` 슬롯별 DSV 오프셋(Retail `+0x62` / Bench `+0x66`), `GtaoExecute` 셰이더 선택 분기를 검증하며, `evBypassOk` 실패 시 두 타겟 모두 안전하게 `SKIPPED`로 폴백.
+   - `T_BONESPIN`: 스핀락 진입부와 원본 양보 썽크(`yieldThunk`) 호출 대상을 함께 확인.
    - `T_ICM` vs `T_RAYTRI`: 동일한 루프 시그니처 쌍을 호출 대상(`SST2` vs `IntersectRayTriangleWithNormal`)으로 구별.
    - `T_CMDSORT`: `GatherCommands` 내 두 개의 `call rel32`가 모두 동일 정렬 함수로 향하는지 확인.
 3. **동적 오퍼랜드 추출**:
@@ -92,7 +96,7 @@
                                                          (원본 stolen bytes + 본문 복귀)
 ```
 
-- **다중 슬롯 원자 그룹**: `gpu_cmd_batch`는 `CommandSetRenderTarget` 프롤로그 1개와 `ExecuteCommands` `case 8`/`case 9` UAV 언바인드 스위치 2개(총 3슬롯)를 한 기능(`F_GPU_BATCH`)으로 묶어 관리합니다.
+- **다중 슬롯 원자 그룹**: `gpu_cmd_batch`는 `CommandSetRenderTarget`, `CommandSetViewport` 및 `ExecuteCommands` `case 8`/`case 9` UAV 언바인드 스위치 2개(총 4슬롯)를 한 기능(`F_GPU_BATCH`)으로 묶어 관리합니다. `occl_snapshot`은 `PrepareOcclusion`과 함께 4개의 런타임 전환 가능 `lock xadd` 우회 릴레이를 관리하며, `gpu_perceptual`은 OFF 상태에서 `tramp`을 가리키는 수동 대기 `make_switch` 릴레이로 설치돼 재시작 없이 켜고 끌 수 있습니다.
 - **공유 훅 동기화**: `gpu_copy_dedup`과 `gpu_shadow_cache`는 `RenderThread_Frame` / `ExecuteCommands` 훅 2개를 공유합니다. 두 기능이 모두 꺼지면 `ExecuteCommands` 릴레이는 즉시 원본으로 돌아가지만, `RenderThread_Frame` 릴레이는 `g_gpuExecNeedRelease`/`g_gpuExecNeedReset` 정리가 끝나는 1프레임 동안 유지되어 풀 텍스처 해제를 마친 뒤 원본(`o_GpuRtFrame`)으로 복귀합니다.
 - **패치 무결성 및 덮어쓴 모듈 식별 (`feat_intact`, `feat_overwriter`)**: UI 상태 갱신 시 패치한 바이트를 재검사해 다른 모드가 덮어썼으면(`OVERWRITTEN`) 토글을 잠급니다. 이때 `feat_overwriter()`가 `VirtualQuery`로 검증된 읽기 전용 조회만으로 외부 점프 패턴(`E9`, `EB`, `FF 25 [rip]`, `48 B8 + FF E0`, `49 BB + 41 FF E3`)을 따라 최대 2홉 비모듈 릴레이를 추적하고, `GetModuleHandleExW`로 덮어쓴 DLL 파일명을 식별해 툴팁과 진단 텍스트에 표시합니다.
 
@@ -110,17 +114,17 @@ KERN_TARGET("avx") static inline __m256 add_o256(__m256 a, __m256 b) {
 }
 ```
 
-- **GPU 무손실 최적화의 구조적 제약**: 최종 출력 픽셀이 비트 단위로 동일해야 한다는 계약 아래에서는 셰이더 수식 변경, 패스 생략, 해상도 축소 등을 적용할 수 없습니다. 따라서 바닐라 GPU 최적화로 성립 가능한 영역은 **(1) 중복 전체 리소스 복사 생략**, **(2) 동일 프레임 내 미변경 로컬 광원 그림자 서브패스 재사용**, **(3) 미완료 비동기 쿼리 조회 시 암묵적 플러시 제거**, **(4) D3D11 중복 바인딩 해제 호출 병합**으로 좁혀집니다.
+- **GPU 무손실 최적화의 구조적 제약**: 최종 출력 픽셀이 비트 단위로 동일해야 한다는 계약 아래에서는 셰이더 수식 변경, 패스 생략, 해상도 축소 등을 적용할 수 없습니다. 따라서 바닐라 무손실 GPU 최적화로 성립 가능한 영역은 **(1) 중복 전체 리소스 복사 생략**, **(2) 동일 프레임 내 미변경 로컬 광원 그림자 서브패스 재사용**, **(3) 미완료 비동기 쿼리 조회 시 암묵적 플러시 제거**, **(4) D3D11 중복 바인딩 해제 및 상태 호출 병합**으로 좁혀집니다. 패스 갱신 간격 조절과 내장 셰이더 전환은 선택적 체감 가속 서브시스템(4.5절, 기본값 `0`, `VERIFY_EQUIVALENCE`에서 비활성)으로 엄격히 분리되어 있습니다.
 
 ### 0.5 이중 실행 동등성 검증 및 오프라인 검증 스위트
 `out\verify\{version,dinput8}.dll`은 `VERIFY_EQUIVALENCE` 매크로로 빌드되며, 최적화 경로와 원본 경로를 실제 호출마다 이중 실행해 불일치 시 로그에 기록하고 실패 카운트를 올립니다.
-- **CPU 검증**: `KStats` / `FStats`로 비트 일치(`bitExact`), 허용 오차(`withinTol`), 불일치(`mismatches`)를 집계합니다.
+- **CPU 검증**: `KStats` / `FStats`로 비트 일치(`bitExact`), 허용 오차(`withinTol`), 불일치(`mismatches`)를 집계하며 `bone_spinlock` 획득 후 상태 검증도 포함합니다.
 - **GPU 검증**:
   - `gpu_copy_dedup` / `gpu_shadow_cache`: `D3D11_USAGE_STAGING` 텍스처로 복사 후 행 단위 `memcmp`를 수행하는 `gpu_verify_tex_equal()`로 비트 일치 확인(검증 빌드에서는 실제 원본 복사/렌더도 유지).
   - `gpu_query_dnf`: `DONOTFLUSH`가 `S_OK`를 반환한 직후 동기 `GetData(flags=0)`와 값을 교차 비교.
-  - `gpu_cmd_batch`: `SetRT` SRV 언바인드 마스크와 참조 스캔 결과를 대조하고, UAV 해제 뒤 `CSGetUnorderedAccessViews`가 모두 `nullptr`인지 검사.
+  - `gpu_cmd_batch`: `SetRT` SRV 언바인드 마스크와 참조 스캔 결과를 대조하고, 뷰포트/시저 `RSGet*` 필터링 일치 여부와 UAV 해제 뒤 `CSGetUnorderedAccessViews`가 모두 `nullptr`인지 검사.
   - 모든 검증 경로에는 `g_finTestCorrupt` 비트마스크 기반 고장 주입(fault injection) 테스트가 포함되어, 검증기 자체가 버그를 놓치지 않는지 확인합니다.
-- **오프라인 검증 스위트**: `scripts/build.ps1`은 DLL 4종과 20개 테스트 바이너리를 빌드하고, `scripts/run_offline_tests.ps1`은 Bench/Retail 실행 파일 읽기 전용 매핑 + 라이브 D3D11/NGX + UI/프록시 검증까지 **41회 실행**을 자동화합니다.
+- **오프라인 검증 스위트**: `scripts/build.ps1`은 DLL 4종과 21개 테스트 바이너리(`perceptual_selftest.exe` 포함)를 빌드하고, `scripts/run_offline_tests.ps1`은 Bench/Retail 실행 파일 읽기 전용 매핑 + 라이브 D3D11/NGX + 체감 가속 스텁/자동 우회 + UI/프록시 검증까지 **43회 실행**을 자동화합니다.
 
 ---
 
@@ -299,7 +303,7 @@ while (i < count) {
 
 ---
 
-## 2. 캐릭터 및 애니메이션 (4종)
+## 2. 캐릭터 및 애니메이션 (5종)
 
 ### 2.1 `q40` (`unpackQuaternion40`)
 - **원본 동작 (Before)** 및 **병목 원인**:
@@ -347,9 +351,9 @@ for (int k = depth - 1; k >= 0; --k) update_one_bone_no_fma(chain[k]);
 ### 2.4 `skinning_avx2` (`get4x4ColumnMajor` + 스키닝 루프)
 - **원본 동작 (Before)** 및 **병목 원인**:
   캐릭터 스키닝 루프가 매 본마다 ① 내부 3단계 호출 + 스택 스필이 있는 `hkQsTransformf::get4x4ColumnMajor`를 호출하고, ② `worldRows × bone × invBind` 곱셈에 지연이 긴 `haddps`를 18회 썼으며, ③ 리테일에서는 출력 3×4 행렬을 스칼라 루프로 4×3 인플레이스 전치했습니다.
-- **개선 구현 (`src/kernels_ext.h`, `kern::qs_to_mat4_sse`, `kern::qs_to_mat4_regs`, `kern::skinning_build_loop`)**:
+- **개선 구현 (`src/kernels_ext.h`, `kern::qs_to_mat4_sse`, `kern::qs_to_mat4_2x_avx2`, `kern::skinning_build_loop`)**:
   - 단독 `get4x4ColumnMajor` 호출을 내부 호출/스필 없는 단일 XMM 커널(`qs_to_mat4_sse`, `0.0f * rot` 항 유지로 `-0.0f`/QNaN 비트 일치)로 대체.
-  - 스키닝 루프(`skinning_build_loop`)에는 레지스터 상주 헬퍼(`qs_to_mat4_regs`)를 인라인하고, `haddps` 18회를 `_MM_TRANSPOSE4_PS` + 브로드캐스트 `mulps`/`addps`로 교체했으며, 리테일의 4×3 출력(`transpose4x3=1`)도 SIMD 패킹 스토어로 처리합니다.
+  - 스키닝 루프(`skinning_build_loop`)에는 2본 동시 처리 256비트 AVX2 고속 경로(`qs_to_mat4_2x_avx2` + 인라인 YMM `worldRows`/`invBind` 곱셈)를 도입해 호이스팅된 월드 브로드캐스트, `(poseIdx, pose, flags, ms)` 캐시, 소프트웨어 프리페치로 처리량을 높였으며(dirty 본이나 홀수 끝단은 1본 경로 폴백), `haddps` 18회를 `_MM_TRANSPOSE4_PS` + 브로드캐스트 `mulps`/`addps`로 교체하고 리테일 4×3 출력(`transpose4x3=1`)도 SIMD 패킹 스토어로 처리합니다.
 
 ```cpp
 // After - 리테일 4x3 전치 출력 (skinning_build_loop)
@@ -361,6 +365,13 @@ _mm_storeu_ps(dst + 4, _mm_shuffle_ps(c1, c2, _MM_SHUFFLE(1, 0, 2, 1)));
 const __m128 tB = _mm_shuffle_ps(c2, c3, _MM_SHUFFLE(0, 0, 2, 2));
 _mm_storeu_ps(dst + 8, _mm_shuffle_ps(tB, c3, _MM_SHUFFLE(2, 1, 2, 0)));
 ```
+
+### 2.5 `bone_spinlock` (`BoneSimulatorTask` TTAS + `_mm_pause` 스핀락)
+- **원본 동작 (Before)** 및 **병목 원인**:
+  애니메이션 워커가 공유하는 스핀락이 최대 `100,000`회 동안 매 반복 무조건 `lock cmpxchg`를 발행해 다중 코어 환경에서 캐시라인 무효화 경합을 유발했습니다.
+- **개선 구현 (`src/features/bone_spin.h`, `hk_BoneSpinAcquire`)**:
+  최초 1회 `_InterlockedCompareExchange(lock, 1, 0)` 시도 뒤 경합 시 읽기 전용 TTAS(test-and-test-and-set) + `_mm_pause()`를 `256`회 수행하고, 이후에만 AOB로 해석한 원본 양보 썽크(`o_BoneYieldThunk(0)`)를 호출합니다.
+- **정확성 및 안전장치**: 상호 배제 획득 계약(`VERIFY_EQUIVALENCE`에서 획득 직후 `*lock == 1` 검증)을 100% 그대로 유지합니다.
 
 ---
 
@@ -427,12 +438,13 @@ Before (mgr 정렬이 16B 오프셋일 때):
 After (src/features/occl.h):
 PrepareOcclusion 직후 → alignas(64) 더블 버퍼 스냅샷(144 B) 복사 → 워커는 격리된 스냅샷만 읽기
 ```
+- 아울러 `mgr+0x2648`/`+0x264C`의 미사용 쓰기 전용 `lock xadd` 텔레메트리 지점 4곳을 런타임 전환 가능 릴레이(`g_occlXaddPatched`)로 우회합니다.
 
 ### 3.5 `frustum_avx2` (`Culling::Frustum` 4종)
 - **원본 동작 (Before)** 및 **병목 원인**:
   `FrustumBatch`, `FrustumSphereSingle`, `FrustumAABBSingle`, `FrustumCullChunk`가 8개 절두체 평면을 128비트 SSE로 4평면씩 2회 반복 계산했습니다.
 - **개선 구현 (`src/kernels_ext.h`, `kern::frustum_*_avx2`)**:
-  8평면을 단일 YMM(`[hi(4..7) | lo(0..3)]`)으로 묶어 1패스에 평가하고, `dist = ((cx*nx + d) + cy*ny) + cz*nz` 연산 순서와 `_CMP_LT_OS` NaN 비교를 보존했습니다. `FrustumCullChunk`는 청크(최대 60오브젝트 × 64프러스텀)에서 Phase 1(구체) 통과 시 로드한 중심 좌표를 Phase 2(AABB)에서 재사용합니다(`frustumCount > 64` 시 원본 폴백).
+  8평면을 단일 YMM(`[hi(4..7) | lo(0..3)]`)으로 묶어 1패스에 평가하고, `dist = ((cx*nx + d) + cy*ny) + cz*nz` 연산 순서와 `_CMP_LT_OS` NaN 비교를 보존했습니다. `FrustumCullChunk`는 `frustum_cull_chunk_avx2`에서 Phase 1(구체)과 Phase 2(AABB) 8평면 검사를 단일 루프로 융합하고 중심 좌표를 재사용합니다(`frustumCount > 64` 시 원본 폴백).
 
 ### 3.6 `cull_opt` (`CullingManager` TrimClear + BucketScan)
 - **원본 동작 (Before)** 및 **병목 원인**:
@@ -504,7 +516,7 @@ LeaveCriticalSection(g_ringCs);
 if (moreWork) wake_n_threads(pool, 2, false);         // 남은 일감이 있으면 워커가 다음 워커를 연쇄 기상
 ```
 
-- **정확성 및 안전장치**: `+0x38 == 1`인 스레드만 있을 때의 `bumpCand` 백업 기상 처리로 작업 유실이나 영구 대기를 막았습니다.
+- **정확성 및 안전장치**: `+0x38 == 1`인 스레드만 있을 때의 `bumpCand` 백업 기상 처리로 작업 유실이나 영구 대기를 막았습니다. 또한 `g_chainSleepEpoch` / `g_chainAllAwakeEpoch`로 전원 기상 시 불필요한 워커 스캔을 생략하고(`skipScans`), 워커가 수면 전 `kChainSpinIters = 128`회 `_mm_pause()`로 연속 작업을 즉시 회수(`spinReclaims`)해 커널 대기 비용을 줄였습니다.
 
 ### 3.10 `staging_pool` (`DynBuf`/`VB`/`IB` Map + UploadDraw/UploadSRB 6종)
 - **원본 동작 (Before)** 및 **병목 원인**:
@@ -512,10 +524,10 @@ if (moreWork) wake_n_threads(pool, 2, false);         // 남은 일감이 있으
 
 ```cpp
 // After (src/features/staging_pool.h & src/staging_pool.h)
-// 1) Map 시 제자리 재사용(hybrid_safe_getsize는 CS 없이 헤더에서 용량 판독)
+// 1) Map 시 락프리 용량 레지스트리(reg[]) 우선 조회 -> hybrid_safe_getsize 폴백
 if (cur) {
-    const size_t cap = staging::hybrid_safe_getsize(alloc, cur);
-    if (cap >= reqSz && cap > 0) return cur;             // 할당/해제 0회로 재사용
+    const size_t cap = g_stagingPool.fast_getsize((const uint8_t*)alloc, cur);
+    if (cap >= reqSz && cap > 0) return cur;             // 할당/해제/CS 0회로 제자리 재사용
     if (!g_stagingPool.try_push(alloc, cur)) vt_free(alloc, cur);
 }
 // 2) 10개 크기 버킷(64 B..32 KB, alignas(64) SLIST_HEADER)에서 락프리 pop / Alloc
@@ -523,11 +535,11 @@ void* p = g_stagingPool.try_pop(reqSz, &allocSz);
 if (!p) p = allocopt::vt_alloc(alloc, allocSz, 16);
 ```
 
-- **정확성 및 안전장치**: `0xFFFF` direct 힙 블록 및 16B 비정렬 포인터는 풀에 넣지 않고 즉시 `vt_free`로 돌려보내며, 통계 카운터는 `thread_local` 4,096건 배치 플러시로 원자 연산 경합을 없앴습니다.
+- **정확성 및 안전장치**: `32,768`칸 락프리 epoch 태그 용량 레지스트리(`StagingPool::reg[]`, `regHits`)로 제자리 재사용 `99.7%+` 구간에서 `AllocatorPool`의 `CRITICAL_SECTION` 진입을 제거했고, `drain()` 시 O(1) `bump_epoch()`으로 일괄 무효화합니다. `0xFFFF` direct 힙 블록 및 16B 비정렬 포인터는 풀에 넣지 않고 즉시 `vt_free`로 돌려보내며, 통계 카운터는 `thread_local` 4,096건 배치 플러시로 원자 연산 경합을 없앴습니다.
 
 ---
 
-## 4. 무손실 GPU 파이프라인 최적화 (4종)
+## 4. 무손실 GPU 파이프라인 및 선택적 체감 가속
 
 ### 4.0 FFXIV DX11 커맨드 제출 아키텍처
 렌더 스레드는 `RenderThread_Frame`에서 메인 뷰(`viewId = 30`) 커맨드 배열을 `ImmediateContextDX11.ExecuteCommands(immCtx, viewId, cmdCounter, entries, count)`로 제출합니다.
@@ -573,7 +585,7 @@ static constexpr uint32_t kGpuShadowLazyMinDraws = 16; // 16드로우 이상만 
 ```
 
 1. **Zero-Copy 상주 DSV (`g_shResidentSlot`, `g_shActiveDsv`)**: 직전 서브뷰의 결과가 현재 바인딩된 DSV에 그대로 남아 있으면 텍스처 복사 없이 `op 4 + op 0x13`을 즉시 건너뜁니다.
-2. **드로우 비용 게이트 + 지연 복사(`gpu_shadow_ensure_saved`)**: 다른 패스가 상주 DSV를 덮어쓰려는 순간에만, 그리고 `draws >= 16`인 무거운 그림자 맵에 한해서만 `g_shPool[8]`에서 규격이 일치하는 텍스처를 빌려 `CopyResource`로 백업합니다. (`draws == 0`인 빈 서브뷰는 `g_gpuShadowSkippedTiny`로 즉시 제외.)
+2. **드로우 비용 게이트 + 지연 복사 + Zero-Restore SRV 스왑**: 다른 패스가 상주 DSV를 덮어쓰려는 순간 `draws >= 16`인 무거운 그림자 맵만 `g_shPool[8]`에 백업하며, 이후 `C5.0`에서 다른 슬롯이 공유 DSV를 점유 중일 때는 DSV로 `CopyResource` 복원하는 대신 풀 텍스처 SRV를 `texWrap`에 직접 교체(일치하는 VS/PS/CS SRV 캐시 무효화 동반)합니다. 리테일 실측에서 `51,976`회 적중, `18,702`회 스왑 동안 **`restores=0`**으로 복원 복사를 100% 제거했습니다. (`draws == 0`인 빈 서브뷰는 `g_gpuShadowSkippedTiny`로 즉시 제외.)
 - **실측 동작**: EVERCOLD BENCH에서 소형 서브뷰 `2,404,274`건을 가볍게 건너뛰면서 풀 텍스처 단 **`2`개** 할당만으로 무거운 그림자 맵 **`3,094`회(Full 모드 `3,459`회)** 를 캐시 복원했습니다.
 
 ### 4.3 `gpu_query_dnf` (비차단 GPU 쿼리 조회)
@@ -583,13 +595,15 @@ static constexpr uint32_t kGpuShadowLazyMinDraws = 16; // 16드로우 이상만 
   - 동일 슬롯이 연속 `kGpuQueryMaxDeferStreak = 3`회 미완료면 기아(starvation)를 막기 위해 단 1회 `flags = 0` 강제 플러시를 허용합니다.
 - **실측 동작**: EVERCOLD BENCH GPU-Only에서 `ready=1,333,808`, `deferred=40,246`, **`flushes=0`** (CPU+GPU Full에서 `deferred=60,376`, **`flushes=0`**).
 
-### 4.4 `gpu_cmd_batch` (비트마스크 기반 SRV/UAV 일괄 해제)
+### 4.4 `gpu_cmd_batch` (비트마스크 기반 SRV/UAV 일괄 해제 및 뷰포트/시저 필터링)
 - **원본 비효율**:
   1) `CommandSetRenderTarget`은 매 렌더 타겟 전환 시 VS(`+808`, 8슬롯), PS(`+1008`, 32슬롯), CS(`+5104`, 32슬롯) 총 72개 SRV 캐시와 최대 6개 타겟을 선형 교차 검사(`432`회)하고, 충돌하는 SRV를 1슬롯씩 개별 해제했습니다.
   2) `ExecuteCommands`의 `case 8`(`Dispatch`)과 `case 9`(`DispatchIndirect`)는 최대 8개 CS UAV(`+0x16E8`)를 루프로 돌며 `CSSetUnorderedAccessViews(slot, 1, ...)`를 개별 호출했습니다.
+  3) `CommandSetViewport`와 `CommandSetRenderTarget`이 변경되지 않은 뷰포트/시저 사각형을 매번 재제출했습니다.
 - **구현 (`src/features/gpu_batch.h`)**:
   - 엔진이 이미 유지하는 활성 비트마스크(VS `+992`, PS `+1768`, CS `+6056`, CS UAV `+0x17AC`)를 `_BitScanForward`로만 순회합니다.
-  - 해제해야 할 슬롯들을 연속 구간 `(first, run)`으로 묶어 `VSSetShaderResources` / `PSSetShaderResources` / `CSSetShaderResources`(`kNullSrvs[32]`) 및 `CSSetUnorderedAccessViews`(`kNullUavs[8]`, `kInitCounts = {~0u...}`) 호출 횟수를 크게 줄입니다.
+  - 해제해야 할 슬롯들을 연속 구간 `(first, run)`으로 묶어 `VSSetShaderResources` / `PSSetShaderResources` / `CSSetShaderResources`(`kNullSrvs[32]`) 및 `CSSetUnorderedAccessViews`(`kNullUavs[8]`, `kInitCounts = {~0u...}`) 호출을 4슬롯 원자 릴레이(`SetRT`, `SetVP`, `case 8`/`case 9`)로 처리합니다.
+  - 유저 모드 `RSGetViewports` / `RSGetScissorRects` 기반 dirty 필터(`gpu_apply_viewport_filtered`, `gpu_apply_scissor_filtered`, `vpSaved`, `scissorSaved`)로 중복 상태 호출을 제거하며, null-RTV/DSV 바인딩 시 `immCtx+0x17B0` 상태를 정확히 유지합니다.
 
 ```cpp
 // src/features/gpu_batch.h - 연속 비트 구간 병합
@@ -605,7 +619,23 @@ while (pending) {
 }
 ```
 
-- **실측 동작**: EVERCOLD BENCH 1회 실행당 `1,025,810 / 3,259,670` (**`31.5%`**, CPU+GPU Full `1,096,197`건)의 D3D11 UAV 언바인드 호출과 `640,815`건의 SRV 일괄 언바인드를 처리했습니다.
+- **실측 동작**: EVERCOLD BENCH 1회 실행당 `1,025,810 / 3,259,670` (**`31.5%`**, CPU+GPU Full `1,096,197`건)의 D3D11 UAV 언바인드 호출과 `640,815`건의 SRV 일괄 언바인드를 처리했고, 리테일 세션에서 수백만 회의 중복 뷰포트/시저 호출을 생략했습니다.
+
+### 4.5 선택적 추가 프레임 가속 및 4중 자동 화질 보호
+GPU 조명 부하가 큰 환경을 위한 독립 서브시스템(`src/features/gpu_perceptual.h`, `SWIFTCAST_FEATURES` 외부)입니다. 모든 항목은 기본값이 **꺼짐**(`gpu_v28_shadow_throttle=0`, `gpu_gtao_standard=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`)이며, OFF 상태에서 `tramp`을 가리키는 수동 대기 `make_switch` 릴레이로 설치되고 `VERIFY_EQUIVALENCE` 빌드에서는 항상 꺼집니다.
+
+- **주변 조명 그림자 간격 조절 (`gpu_v28_shadow_throttle`)**:
+  - `ShadowView28_Dispatch`가 계속 `1`을 반환하도록 유지(그림자 적용 셰이더 선택 보존)한 채 `ShadowView28_RenderSlot`(`VIEW_64..83`)을 후킹합니다.
+  - 슬롯별 전용 DSV 할당(`per_slot_dsv != 0`: Retail `shadowCfg + 0x62` / Bench `+0x66`) 가드를 통과한 경우에만 동작하며, 정적 장면에서는 약 `32`프레임 분산 하트비트로 재그리기를 건너뛰고 `dirty_objs > 0`(`ShadowManager + 0x4B8`)일 때는 `2`/`3`/`4`프레임 주기로 갱신한 뒤 `dirty_objs -> 0` 전환 시 즉시 정착 렌더를 1회 수행합니다. `C5.0` 동일 프레임 재호출 가드도 포함합니다.
+  - 광원 포인터, DSV 리소스, 플래그/타입, 위치/회전/스케일, 범위, `resScale` 변경 시 즉시 무효화하며, 엔진의 `0/1` 더블버퍼 `mapFrameIdx`를 락프리 단조 32비트 카운터(`frameClock`)로 변환해 다중 프레임 간격과 쿨다운이 실제 프레임 수 기준으로 동작합니다.
+- **환경 음영(GTAO) 경량 계산 (`gpu_gtao_standard`)**:
+  - `GtaoExecute`의 셰이더 선택 분기(`[rdi+0x126]`)에 7바이트 x64 훅을 설치해 `GtaoMainPass_High.shcd`(`+0x10`) 대신 내장 `GtaoMainPass.shcd`(`+0x08`)를 반환하며, `GtaoPrefilterDepth`, `GtaoDenoise`, `GtaoDenoiseLastPass`, `GtaoTAA`는 그대로 유지합니다.
+- **4중 자동 원본 화질 보호 (`eval_bypass_mask` + `note_camera`)**:
+  - 프레임당 1회 평가 후 `bypassCache`에 락프리 캐시해 다음 4가지 상황에서 자동으로 원본 `1/1` 화질을 복원합니다.
+    1. **컷신** (`ShadowManager+0x1ED` 및 `EventFramework::IsInCutscene`),
+    2. **단체 자세(`/gpose`)** (`UIModule::IsInGPose`),
+    3. **고해상도 촬영 / Bazooka Lens** (`Device+0x7A` 리사이즈 요청, 해상도 전환, 또는 `SwapChain > ClientRect + 16 px`, `180`프레임 쿨다운),
+    4. **카메라 전환** (`CullingManager+0x25B0`에서 `dot < 0.85` 또는 `|dc3w| > 3.0`, `4`프레임 쿨다운 및 `VIEW_28` 이력 초기화).
 
 ---
 
@@ -638,7 +668,7 @@ while (pending) {
 
 ### 5.3 무스퓨리어스 재생성 `hk_DlssUpdate` 및 버전별 프리셋 클램프
 - **`self->flags |= 0x10u` 마스킹 기법**: `hk_DlssUpdate`는 원본 `o_DlssUpdate`를 호출하는 동안만 `pending` 비트(`0x10`)를 임시로 켜 둡니다. 덕분에 원본 함수는 내부 최적 해상도 테이블과 `desired` 블록을 정상 갱신하면서도, Swiftcast가 덮어쓴 `active` 블록과 다르다는 이유로 매 프레임 피처를 파괴/재생성하지 않습니다(`0` spurious releases). 원본 호출 뒤 `compute_override_cfg()` 결과를 `desired`에 쓰고, 실제로 `0x2C`바이트 `active != desired`일 때만 `o_DlssReleaseFeat`로 단 1회 재생성합니다.
-- **지원 모드 (8종)**: `게임 설정`(Game), `DLAA`(`PQ=5`, 100%), `초고화질`(UltraQuality, `1/1.3 ≈ 76.9%`, 폐기된 `PQ=4` 대신 `PQ=2` 사용), `고화질`/`균형`/`성능`/`초고성능`(`o_DlssOptSet` 캐시 활용), `직접 지정`(Custom, `33~100%`, **기본값 `dlss_custom_scale=75` (`75%`)**, `align2` + `nearest_pq`). `동적 해상도` 고정(`DRS Lock`) 활성 시 `min = max = render`로 고정하며, NGX 내장 샤프닝은 DLSS 2.5.1+에서 폐기되었으므로 항상 `0.0f`로 두고 RCAS를 사용합니다.
+- **지원 모드 (8종)**: `게임 설정`(Game), `DLAA`(`PQ=5`, 100%), `초고화질`(UltraQuality, `1/1.3 ≈ 76.9%`, 폐기된 `PQ=4` 대신 `PQ=2` 사용), `고화질`/`균형`/`성능`/`초고성능`(`o_DlssOptSet` 캐시 활용), `직접 지정`(Custom, `33~100%`, **기본값 `dlss_custom_scale=75` (`75%`)**, 순정 `Upscaler_2DB7D0`와 동일한 정수 절사 `(uint32_t)((float)outW * scale)` 및 `nearest_pq`). `동적 해상도` 고정(`DRS Lock`) 활성 시 `min = max = render`로 고정하며, NGX 내장 샤프닝은 DLSS 2.5.1+에서 폐기되었으므로 항상 `0.0f`로 두고 RCAS를 사용합니다.
 - **버전별 안전 클램프 (`clamp_preset`)**:
   - `< 3.7`: `Auto (0)` 또는 `C (3)`만 허용 (`E/J/K/L/M` -> `Auto`)
   - `3.7 ~ 309.x`: `E (5)`까지 허용 (`J/K/L/M` -> `E`)
@@ -657,8 +687,8 @@ while (pending) {
 - **셰이더 알고리즘 (`tools/rcas.hlsl` -> `tools/compile_rcas.ps1` -> `src/features/gpu_dlss_rcas_cs.h`)**:
   - `[numthreads(16, 16, 1)]` 5탭 십자 커널 + 루마 기반 노이즈 억제(`nz`).
   - HDR `> 1.0` 영역에서 색이 클램프되지 않도록 상한을 `peakMax = max(mx4C, 1.0f)`로 계산하고, 모든 `isfinite` 및 비음수 가드를 통과한 값만 기록.
-  - `motionBoost > 0`이면 `pInMotionVectors * float2(InMVScaleX, InMVScaleY)` 벡터 길이에 비례해 움직이는 피사체의 선명도를 동적으로 보강.
-- **리소스 및 상태 보존 (`src/features/gpu_dlss_rcas.h`)**: `pInOutput`을 `scratchTex`로 복사한 뒤 임시 `UAV`를 생성해 디스패치하고, 이전 `CS`, `SRV[0..1]`, `UAV[0]`, `CB[0]` 상태를 완벽히 복원합니다. 기능을 끄면 `gpu_dlss_rcas_release()`로 임시 리소스를 즉시 해제합니다.
+  - `motionBoost > 0`이면 `pInMotionVectors * float2(InMVScaleX, InMVScaleY)` 벡터 길이에 비례해 움직이는 피사체의 선명도를 동적으로 보강하며, `움직임 보정 == 0%`일 때는 가벼운 1-SRV `csNoMotion`(`RCAS_NO_MOTION`) 셰이더 변형을 자동 선택.
+- **리소스 및 상태 캐시 보존 (`src/features/gpu_dlss_rcas.h`)**: `pInOutput`을 `scratchTex`로 복사한 뒤 영구 캐시된 `cachedOutUav`, `cachedMvSrv`와 dirty 검사 기반 `lastCb`를 재사용합니다(안정 구간에서 프레임당 뷰 생성 및 CB 맵 0회; `Dlss.ReleaseFeature` 후크에서 안전 해제). 이전 `CS`, `SRV[0..1]`, `UAV[0]`, `CB[0]` 상태를 완벽히 복원하고 기능을 끄면 임시 리소스를 즉시 해제합니다.
 
 ---
 
@@ -687,19 +717,20 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 
 ---
 
-## 7. 4탭 Direct2D 시스템 트레이 UI 및 저장소 설계
+## 7. 5탭 Direct2D 시스템 트레이 UI 및 저장소 설계
 
 선택적 트레이 UI(`ui_tray=1`, `src/ui/ui_*.h`)는 별도 저우선순위 스레드에서 CPU 기반 Direct2D/DirectWrite `ID2D1DCRenderTarget` + GDI `BitBlt`로 그려집니다(DXGI 스왑체인/`Present` 훅 0개, RTSS 등 외부 오버레이 미부착).
 
-- **고정 `680 x 628 DIP` 4탭 레이아웃 (`ui_state.h`, `ui_render.h`)**:
+- **고정 `680 x 628 DIP` 5탭 레이아웃 (`ui_state.h`, `ui_render.h`)**:
   - `기본 (TAB_BASIC)`: `성능 최적화` 마스터 토글 카드, `부문별 최적화` 5개 원클릭 토글 행(라이브 항목 + 다음 실행 항목 일괄 전환) 및 `DLSS 향상 설정` 요약/토글 행, `입력 반응 속도` 설정 카드의 3카드 구성으로 정리했습니다(하단 중복 시스템 스트립 제거). `dxgi_status()` 배지는 일반 사용자용 상태(`적용됨`/`대기 중`/`게임 기본`/`재시작 시 적용`)만 간결히 노출합니다.
-  - `세부 항목 (TAB_DETAIL)`: 2열 5그룹 클릭 가능 부문 제목과 24개 개별 타일(`화면 그리기` 8종, `그래픽 카드 처리` 4종, `메모리 및 다중 작업` 2종, `캐릭터 애니메이션` 4종, `지형 및 충돌` 6종)을 전문용어 없는 평이한 명칭과 툴팁으로 제공합니다.
+  - `세부 항목 (TAB_DETAIL)`: 2열 5그룹 클릭 가능 부문 제목과 25개 개별 타일(`화면 그리기` 8종, `그래픽 카드 처리` 4종, `메모리 및 다중 작업` 2종, `캐릭터 애니메이션` 5종, `지형 및 충돌` 6종)을 전문용어 없는 평이한 명칭과 툴팁으로 제공합니다.
+  - `추가 가속 (TAB_BOOST)`: GPU 병목 구간용 안내 카드(우상단 혼동 배지 제거), `주변 조명 그림자 간격 조절`(`2`/`3`/`4프레임` 움직임 갱신 주기 선택 포함) 및 `환경 음영(GTAO) 경량 계산` 실시간 토글, **자동 원본 화질 보호 및 실시간 상태** 카드(실제 우회 중일 때만 `원본 화질 보호 중` 강조 배지 표시, 그림자 생략/GTAO 전환/보호된 프레임 카운터 표시). 무손실 마스터 토글, 일괄 토글, 전역 단축키와 분리되어 있으며 2단계 기본값 복원 시 `0/2/0`으로 초기화됩니다.
   - `DLSS (TAB_DLSS)`: `DLSS 버전`(`드라이버 최신`/`게임 순정`/`파일 선택` + 찾아보기), `동적 해상도`(`해상도 고정 (권장)`/`게임 설정 따름`), 8종 화질 및 배율 모드, `렌더링 해상도 배율`(`33~100%`, 기본 `75%`), `화질 프리셋`(`자동`/`C`/`E`/`J`/`K`/`L`/`M`), `화면 선명화 (UI 제외)`(`선명도` / `움직임 보정`, `%` 정수 단위 표기), 실시간 상태 안내(`OptiScaler 감지`, `재시작 필요`, 활성 해상도).
-  - `정보 (TAB_INFO)`: 버전/언어(`자동`/`한국어`/`English`), 로그 폴더 열기, 진단 정보 복사, 2단계 기본값 복원, 프로그램 정보/고지. `SOURCE_HASH`, `AOB 25/25`, 원시 DXGI 큐 카운터(`before`/`applied`/`flip`/`wantLat`), 감지된 OptiScaler 파일명 및 덮어쓴 모듈명 같은 내부 기술 지표는 일반 화면을 어지럽히지 않도록 `진단 정보 복사`(`format_diag()`)와 로그 파일에만 수록합니다.
+  - `정보 (TAB_INFO)`: 버전/언어(`자동`/`한국어`/`English`), 로그 폴더 열기, 진단 정보 복사, 2단계 기본값 복원, 프로그램 정보/고지. `SOURCE_HASH`, `AOB 28/28`, 원시 DXGI 큐 카운터(`before`/`applied`/`flip`/`wantLat`), 체감 가속 상태/카운터, 감지된 OptiScaler 파일명 및 덮어쓴 모듈명 같은 내부 기술 지표는 일반 화면을 어지럽히지 않도록 `진단 정보 복사`(`format_diag()`)와 로그 파일에만 수록합니다.
 - **타일별 활동 점 (`feat_seen` / `feat_activity`)**: 64바이트 캐시 라인으로 분리된 플래그를 락/원자 연산 없이 read-then-write(`if (!seen) seen = 1`)로 표시하고 UI 스레드가 1초 주기로 읽어 녹색/회색 점으로 나타냅니다.
 - **네이티브 클릭 통과 토스트 및 전역 단축키**: `UpdateLayeredWindow` 기반 `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED` Direct2D 팝업으로 시작 상태 요약과 전역 단축키(`ui_hotkey=ctrl+shift+f12` 기본, `none` 비활성화, `ui_toast=0` 전체 끄기) 알림을 포커스 탈취 없이 즉시 표시합니다.
 - **테스트 격리**: `ui_selftest` 실행 시(`g_test == true`) `WM_MOUSEMOVE`는 합성 태그(`kTestMouseTag`)만 허용하고 `WM_KEYDOWN`은 물리 `VK_SHIFT`/`VK_CONTROL` 상태를 차단해 백그라운드 데스크톱 입력에 의한 플래키 실패를 방지합니다. 또한 `dlss_selftest.exe --no-game`은 헤드리스 CI에서 `kernel32.dll` PE64 파싱, 프리셋 클램프, 합성 리사이즈, OptiScaler 감지기, WARP D3D11 RCAS를 검증합니다.
-- **통합 저장소 (`%LOCALAPPDATA%\Swiftcast`)**: `swiftcast.ini`(**UTF-16LE BOM**으로 다국어 경로 손실 방지, `cfg_ver=2`), `swiftcast_logs`, `dlss_cache`를 모두 `%LOCALAPPDATA%\Swiftcast` 아래에 두어 `game` 폴더에는 `version.dll` 1개만 남습니다(`SWIFTCAST_INI` 환경변수로 재정의 가능; 최초 실행 시 기존 `<dllDir>\swiftcast.ini` 1회 자동 마이그레이션). 기존 전체 `v1.1.0` INI(CPU 20개 키 모두 존재, `cfg_ver < 2`)로 업그레이드할 때는 신규 GPU 4종만 기본 ON으로 활성화되며 기존 사용자 설정은 그대로 보존됩니다(부분 벤치용 INI는 생략된 키를 모두 `0`으로 유지).
+- **통합 저장소 (`%LOCALAPPDATA%\Swiftcast`)**: `swiftcast.ini`(**UTF-16LE BOM**으로 다국어 경로 손실 방지, `cfg_ver=3`), `swiftcast_logs`, `dlss_cache`를 모두 `%LOCALAPPDATA%\Swiftcast` 아래에 두어 `game` 폴더에는 `version.dll` 1개만 남습니다(`SWIFTCAST_INI` 환경변수로 재정의 가능; 최초 실행 시 기존 `<dllDir>\swiftcast.ini` 1회 자동 마이그레이션). 기존 전체 `v1.1.0` INI(CPU 20개 키 존재, `cfg_ver < 2`)는 GPU 4종 + `bone_spinlock`을, 전체 `v1.2.0` INI(24개 키 존재, `cfg_ver == 2`)는 `bone_spinlock`만 기본 ON으로 활성화하며 기존 사용자 설정은 보존합니다(부분 벤치용 INI는 생략된 키를 모두 `0`, 체감 가속 opt-in 키는 항상 기본 `0` 유지).
 
 ---
 
@@ -730,6 +761,29 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 | `DLAA + Preset M (Transformer 310.5+)` | `2560x1440 -> 2560x1440` | 85.08 | 11.75 ms (`+2.17 ms`) | 81.2 FPS | 201.6 W |
 | `DLAA + Preset K + RCAS 20%` | `2560x1440 -> 2560x1440` | 105.51 | 9.478 ms (**RCAS `+0.096 ms`**) | 100.3 FPS | 181.3 W (`+2.1 W`) |
 | `Quality + Preset K` | `1706x960 -> 2560x1440` | **143.16 (`+34.3%`)** | **6.985 ms (`-2.397 ms`)** | **132.7 FPS (`+30.2%`)** | 171.7 W (`-7.5 W`) |
+
+### 8.3 리테일 1440p DLAA 실측 비교: 도시 군중 CPU 병목 vs 실내 조명 GPU 병목
+RTX 5070 환경(`2560x1440` DLAA, 25초 PresentMon + Tier-3 `gpu_probe` 베이스라인) 기준 실측 결과입니다.
+
+**하우징 실내 (GPU 100% 병목, 활성 `VIEW_28` 조명 14개 / 약 4,270 draws/f = `VIEW_28 1.976 ms` + `GTAO MainPass_High 0.626 ms`)**
+
+| 구성 | 평균 FPS (`ms`) | 1% Low | 0.1% Low | Max Spike | Display / GPU 지연 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Vanilla (`DLSS 3.5.10`, Lat 3) | `104.50` (`9.569 ms`) | `97.5 FPS` | `85.1 FPS` | `22.22 ms` | `46.46 / 28.67 ms` |
+| 무손실 `25/25` (`DLSS 310.9.16` K + RCAS 20%, Lat 2) | `101.29` (`9.873 ms`) | `93.2 FPS` | `91.0 FPS` | `11.20 ms` (`-49.6%`) | `37.89 / 19.75 ms` |
+| 무손실 `25/25` + **추가 가속 ON** | **`138.59` (`7.216 ms`, 무손실 대비 `+36.8%` / 바닐라 대비 `+32.6%`)** | **`133.4 FPS` (`+43.1%`)** | **`121.6 FPS`** | **`8.74 ms` (`-60.7%`)** | **`29.94 (-35.6%) / 14.43 ms (-49.7%)`** |
+
+단축된 **`2.657 ms/f`**는 Tier-3 `gpu_probe`가 측정한 `VIEW_28 + GTAO` 합계(`2.602 ms`)와 `0.05 ms` 이내로 일치하며, `/gpose` 진입 시 `745`프레임 동안 원본 `1/1` 화질 자동 복원이 동작함을 실측 확인했습니다.
+
+**림사 로민사 에테라이트 광장 (낮 시간대 군중 CPU 병목, `VIEW_28 = 0.015 ms`)**
+
+| 구성 | 평균 FPS (`ms`) | 1% Low | 0.1% Low | CPU / GPU Busy | Display 지연 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Vanilla | `90.81` (`11.012 ms`) | `67.7 FPS` | `44.3 FPS` | `10.93 / 6.43 ms` | `19.82 ms` |
+| 무손실 `25/25` (추가 가속 OFF) | **`155.02` (`6.451 ms`, `+70.7%`)** | **`116.6 FPS` (`+72.2%`)** | **`65.6 FPS` (`+48.1%`)** | **`6.39 (-41.5%) / 6.03 ms`** | **`12.45 ms` (`-37.2%`)** |
+
+- **추가 가속이 선택 옵션(opt-in)인 이유**: 낮 시간대 야외 도시 광장처럼 `CPUBusy > GPUBusy`이고 `VIEW_28` 비용이 `0.015 ms`에 불과한 구간에서는 무손실 CPU/GPU 최적화가 `+70.7%` 상승을 담당합니다. 반면 하우징 실내나 조명 밀집 GPU 포화 구간에서는 `추가 가속`이 추가 `+36.8%` FPS를 확보하며 컷신과 `/gpose`에서는 자동으로 원본 `1/1` 화질로 복귀합니다.
+- **실측 세션 텔레메트리 (`28/28` AOB, fallback `0`)**: `gpu_shadow_cache`는 `51,976`회 적중 / `18,702`회 SRV 스왑 동안 **`restores=0`**, `staging_pool`은 **`99.75%` 히트율**(`8,371,987` hits, `20,638` misses, `0` overflows), `posttick`은 감사 `222`회 실패 `0`건을 기록했습니다.
 
 ---
 
