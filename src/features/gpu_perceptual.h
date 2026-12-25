@@ -1,10 +1,10 @@
-// features/gpu_perceptual.h - Phase C opt-in perceptual GPU optimizations (G-P0 VIEW_28 local-light shadow throttle
-// + G-P1 GTAO MainPass_High -> MainPass shader swap) with automatic 1/1 full-quality bypass during cutscenes,
-// Group Pose (/gpose), Bazooka Lens / supersampled high-res captures, and camera cuts.
+// features/gpu_perceptual.h - Opt-in perceptual GPU optimization (VIEW_28 local-light shadow throttle)
+// with automatic 1/1 full-quality bypass during cutscenes, Group Pose (/gpose), Bazooka Lens / supersampled
+// high-res captures, and camera cuts. Does not alter any in-game graphics quality preset.
 //
 // Standalone subsystem (NOT in SWIFTCAST_FEATURES): defaults strictly OFF (0) on fresh INI, Reset Defaults, and
-// VERIFY_EQUIVALENCE builds. Hooks install in passive standby mode at startup (relay initialized to trampoline when OFF)
-// so users can toggle them live at runtime with zero restart.
+// VERIFY_EQUIVALENCE builds. Hook installs in passive standby mode at startup (relay initialized to trampoline when OFF)
+// so users can toggle it live at runtime with zero restart.
 #pragma once
 #include <math.h>
 
@@ -44,7 +44,6 @@ struct State {
     // Resolution-bound engine pointers
     bool bypassResolved = false;
     bool v28Resolved = false;
-    bool gtaoResolved = false;
     uint8_t** evFrameworkPtr = nullptr;
     PFN_IsInCutscene fnIsInCutscene = nullptr;
     PFN_IsInGPose fnIsInGPose = nullptr;
@@ -55,12 +54,9 @@ struct State {
     const volatile uint32_t* frameCounterPtr = nullptr;
     uint8_t perSlotDsvOff = 0;
     uint32_t v28RenderSlotRva = 0;
-    uint32_t gtaoSwitchRva = 0;
-    uint32_t gtaoResumeRva = 0;
 
     // Hook & runtime switch state
     bool v28Installed = false;
-    bool gtaoInstalled = false;
     void* volatile* v28Slot = nullptr;
     void* v28Detour = nullptr;
     void* v28Tramp = nullptr;
@@ -68,17 +64,9 @@ struct State {
     uint8_t v28PatchBytes[16] = {};
     uint8_t v28PatchLen = 0;
 
-    void* volatile* gtaoSlot = nullptr;
-    void* gtaoDetour = nullptr;
-    void* gtaoTramp = nullptr;
-    uint8_t* gtaoPatchAt = nullptr;
-    uint8_t gtaoPatchBytes[16] = {};
-    uint8_t gtaoPatchLen = 0;
-
     // Live configuration atomics
     std::atomic<uint64_t> frameClock{(1ull << 32) | 0xFFFFFFFFull}; // (monoFrame << 32) | lastRawIdx
     std::atomic<uint8_t> v28On{0};
-    std::atomic<uint8_t> gtaoOn{0};
     std::atomic<uint8_t> autoBypass{1};
     std::atomic<int> movingInterval{2};
 
@@ -116,12 +104,8 @@ struct State {
     std::atomic<long long> v28Renders{0};
     std::atomic<long long> v28Skips{0};
     std::atomic<long long> v28Bypasses{0};
-    std::atomic<long long> gtaoSwaps{0};
-    std::atomic<long long> gtaoPassThrough{0};
-    std::atomic<long long> gtaoBypasses{0};
     std::atomic<long long> bypassFrames{0};
     volatile uint8_t v28Seen = 0;
-    volatile uint8_t gtaoSeen = 0;
 };
 
 static State g_p;
@@ -157,11 +141,6 @@ static inline bool patch_bytes_intact(const uint8_t* at, const uint8_t* bytes, u
 static inline bool v28_intact()
 {
     return g_p.v28Installed && patch_bytes_intact(g_p.v28PatchAt, g_p.v28PatchBytes, g_p.v28PatchLen);
-}
-
-static inline bool gtao_intact()
-{
-    return g_p.gtaoInstalled && patch_bytes_intact(g_p.gtaoPatchAt, g_p.gtaoPatchBytes, g_p.gtaoPatchLen);
 }
 
 static inline void reset_v28_history()
@@ -306,7 +285,7 @@ static inline bool should_bypass(uint32_t curFrame)
 static void note_camera(const uint8_t* cullMgr)
 {
     if (!cullMgr) return;
-    if (!g_p.v28On.load(std::memory_order_relaxed) && !g_p.gtaoOn.load(std::memory_order_relaxed)) return;
+    if (!g_p.v28On.load(std::memory_order_relaxed)) return;
     const float* m = (const float*)(cullMgr + 0x25B0u);
     const float fx = m[3], fy = m[7], fz = m[11];
     const float c3w = m[15];
@@ -449,71 +428,11 @@ static void hk_V28RenderSlot(void* renderer, const uint8_t* light, uint32_t slot
     o_V28RenderSlot(renderer, light, slotIdx);
 }
 
-// ---------------------------------------------------------------- G-P1: GTAO MainPass_High -> MainPass shader select
-extern "C" void* hk_GtaoSelectShader(const uint8_t* gtaoPass)
-{
-    if (!g_p.gtaoSeen) g_p.gtaoSeen = 1;
-    const uint8_t isHigh = gtaoPass[0x126];
-    void* const shStd  = *(void* const*)(gtaoPass + 0x08);
-    void* const shHigh = *(void* const*)(gtaoPass + 0x10);
-    if (isHigh == 0) {
-        g_p.gtaoPassThrough.fetch_add(1, std::memory_order_relaxed);
-        return shStd;
-    }
-    if (!g_p.gtaoOn.load(std::memory_order_relaxed) || !shStd) {
-        g_p.gtaoPassThrough.fetch_add(1, std::memory_order_relaxed);
-        return shHigh;
-    }
-    if (should_bypass(cur_frame())) {
-        g_p.gtaoBypasses.fetch_add(1, std::memory_order_relaxed);
-        return shHigh;
-    }
-    g_p.gtaoSwaps.fetch_add(1, std::memory_order_relaxed);
-    return shStd;
-}
-
-static bool build_gtao_stubs(uint8_t* base, const uint8_t* site, const uint8_t* resume,
-                             uint8_t** outTramp, uint8_t** outDetour)
-{
-    uint8_t* tramp = stub_alloc(base, 48);
-    uint8_t* detour = stub_alloc(base, 48);
-    if (!tramp || !detour) return false;
-    memcpy(tramp, site, 19);
-    write_abs_jmp(tramp + 19, resume);
-    FlushInstructionCache(GetCurrentProcess(), tramp, 33);
-
-    // detour: mov rcx, rdi; sub rsp, 0x20; movabs rax, &hk_GtaoSelectShader; call rax; add rsp, 0x20; jmp [rip+0] resume
-    static const uint8_t kHead[7] = {0x48, 0x8B, 0xCF, 0x48, 0x83, 0xEC, 0x20};
-    static const uint8_t kCall[2] = {0xFF, 0xD0};
-    static const uint8_t kTail[4] = {0x48, 0x83, 0xC4, 0x20};
-    memcpy(detour + 0, kHead, 7);
-    detour[7] = 0x48;
-    detour[8] = 0xB8;
-    const void* const fn = (const void*)&hk_GtaoSelectShader;
-    memcpy(detour + 9, &fn, 8);
-    memcpy(detour + 17, kCall, 2);
-    memcpy(detour + 19, kTail, 4);
-    write_abs_jmp(detour + 23, resume);
-    FlushInstructionCache(GetCurrentProcess(), detour, 37);
-
-    *outTramp = tramp;
-    *outDetour = detour;
-    return true;
-}
-
 static inline int poll_v28_activity()
 {
     if (!g_p.v28Installed || !g_p.v28On.load(std::memory_order_relaxed)) return -1;
     const uint8_t v = g_p.v28Seen;
     if (v) g_p.v28Seen = 0;
-    return v ? 1 : 0;
-}
-
-static inline int poll_gtao_activity()
-{
-    if (!g_p.gtaoInstalled || !g_p.gtaoOn.load(std::memory_order_relaxed)) return -1;
-    const uint8_t v = g_p.gtaoSeen;
-    if (v) g_p.gtaoSeen = 0;
     return v ? 1 : 0;
 }
 
@@ -536,14 +455,6 @@ static inline const char* v28_state_str()
     if (!g_p.v28Installed) return "STANDBY";
     if (!v28_intact()) return "OVERWRITTEN";
     return g_p.v28On.load(std::memory_order_relaxed) ? "ON" : "OFF";
-}
-
-static inline const char* gtao_state_str()
-{
-    if (!g_p.gtaoResolved) return "SKIPPED";
-    if (!g_p.gtaoInstalled) return "STANDBY";
-    if (!gtao_intact()) return "OVERWRITTEN";
-    return g_p.gtaoOn.load(std::memory_order_relaxed) ? "ON" : "OFF";
 }
 
 } // namespace gpu_perceptual
@@ -569,30 +480,13 @@ static bool gpu_perceptual_set_v28(bool on)
     return true;
 }
 
-static bool gpu_perceptual_set_gtao(bool on)
-{
-    using namespace gpu_perceptual;
-    if (!g_p.gtaoInstalled || !g_p.gtaoSlot || !gtao_intact()) return false;
-    if (on) {
-        g_p.gtaoOn.store(1, std::memory_order_release);
-        InterlockedExchangePointer(g_p.gtaoSlot, g_p.gtaoDetour);
-    } else {
-        InterlockedExchangePointer(g_p.gtaoSlot, g_p.gtaoTramp);
-        g_p.gtaoOn.store(0, std::memory_order_release);
-    }
-    return true;
-}
-
 static void gpu_perceptual_bind(const aob::Result& r)
 {
     using namespace gpu_perceptual;
     g_p.bypassResolved = r.evBypassOk;
     g_p.v28Resolved = r.ok[aob::T_GPU_V28];
-    g_p.gtaoResolved = r.ok[aob::T_GPU_GTAO];
     g_p.v28RenderSlotRva = r.ok[aob::T_GPU_V28] ? r.v28RenderSlot : 0u;
     g_p.perSlotDsvOff = r.v28PerSlotDsvOff;
-    g_p.gtaoSwitchRva = r.ok[aob::T_GPU_GTAO] ? r.gtaoSwitch : 0u;
-    g_p.gtaoResumeRva = r.ok[aob::T_GPU_GTAO] ? r.gtaoResume : 0u;
 }
 
 static void gpu_perceptual_install(uint8_t* base)
@@ -611,10 +505,8 @@ static void gpu_perceptual_install(uint8_t* base)
 
 #ifdef VERIFY_EQUIVALENCE
     const bool initV28 = false;
-    const bool initGtao = false;
 #else
     const bool initV28 = (g_cfg.gpuV28 != 0);
-    const bool initGtao = (g_cfg.gpuGtao != 0);
 #endif
 
     // G-P0: ShadowView28_RenderSlot (5-byte stolen prologue: mov [rsp+8], rbx)
@@ -645,34 +537,6 @@ static void gpu_perceptual_install(uint8_t* base)
             }
         } else {
             logf("perceptual gpu_v28: prologue mismatch at +0x%X - NOT hooked", g_p.v28RenderSlotRva);
-        }
-    }
-
-    // G-P1: GtaoExecute shader select diamond (7-byte cmp byte ptr [rdi+0x126], 0 -> jmp rel32 + cc cc)
-    if (g_res.ok[aob::T_GPU_GTAO] && g_p.gtaoSwitchRva && g_p.gtaoResumeRva) {
-        static const uint8_t kGtaoCmp[7] = {0x80, 0xBF, 0x26, 0x01, 0x00, 0x00, 0x00};
-        uint8_t* site = base + g_p.gtaoSwitchRva;
-        uint8_t* resume = base + g_p.gtaoResumeRva;
-        if (memcmp(site, kGtaoCmp, 7) == 0) {
-            uint8_t* tramp = nullptr;
-            uint8_t* detour = nullptr;
-            if (build_gtao_stubs(base, site, resume, &tramp, &detour)) {
-                uint8_t* sw = make_switch(base, initGtao ? (void*)detour : (void*)tramp);
-                if (sw && patch_rel32(site, 0xE9, sw, 7)) {
-                    g_p.gtaoSlot = (void* volatile*)(sw + 8);
-                    g_p.gtaoDetour = (void*)detour;
-                    g_p.gtaoTramp = (void*)tramp;
-                    g_p.gtaoPatchAt = site;
-                    g_p.gtaoPatchLen = 7;
-                    memcpy(g_p.gtaoPatchBytes, site, 7);
-                    g_p.gtaoInstalled = true;
-                    g_p.gtaoOn.store(initGtao ? 1 : 0, std::memory_order_release);
-                    logf("perceptual gpu_gtao: installed at +0x%X (on=%d autoBypass=%d)",
-                         g_p.gtaoSwitchRva, initGtao ? 1 : 0, g_p.autoBypass.load());
-                }
-            }
-        } else {
-            logf("perceptual gpu_gtao: switch bytes mismatch at +0x%X - NOT hooked", g_p.gtaoSwitchRva);
         }
     }
 }

@@ -760,12 +760,8 @@ static void paint_boost()
     const bool v28Inst = g_p.v28Installed;
     const bool v28Int = v28Inst && v28_intact();
     const bool v28Ctrl = v28Res && (!v28Inst || v28Int);
-    const bool gtaoRes = g_p.gtaoResolved;
-    const bool gtaoInst = g_p.gtaoInstalled;
-    const bool gtaoInt = gtaoInst && gtao_intact();
-    const bool gtaoCtrl = gtaoRes && (!gtaoInst || gtaoInt);
     const uint32_t bMask = g_p.activeBypassMask.load(std::memory_order_relaxed);
-    const bool anyOn = (g_wantV28 != 0 && v28Ctrl) || (g_wantGtao != 0 && gtaoCtrl);
+    const bool anyOn = (g_wantV28 != 0 && v28Ctrl);
 
     auto draw_seg = [&](const RectF4& r, int id, const wchar_t* lbl, bool sel, bool en, bool first, bool last) {
         const bool hot = en && hit_is(id);
@@ -825,29 +821,9 @@ static void paint_boost()
             draw_seg(g_boostIvR[i], H_BOOST_V28_IV * 100 + i, S().boostV28IvLabels[i], g_wantV28Iv == (i + 2), ivEn, i == 0, i == 2);
     }
 
-    // Card 2: G-P1 Lighter Ambient Shading (GTAO)
+    // Card 2: Automatic Full-Quality Protection & Live Counters
     {
         const RectF4& C = g_boostCard[2];
-        const int id = H_BOOST_GTAO * 100;
-        const bool hot = gtaoCtrl && hit_is(id);
-        fill_rr(C, 8, hot ? (g_press == id ? g_th.card : g_th.cardHover) : g_th.card);
-        stroke_rr(C, 8, g_th.stroke);
-        if (g_focus == id) focus_ring(C, 8);
-        const float lx = C.l + 16.0f, rx = C.r - 16.0f;
-        toggle(rx - 40.0f, C.t + 16.0f, 40.0f, 20.0f, gtaoCtrl ? g_boostGtaoKnob : 0.0f, gtaoCtrl);
-        const wchar_t* sp = nullptr; D2D1_COLOR_F sc = g_th.text3;
-        state_pill(gtaoRes, gtaoInst, gtaoInt, g_wantGtao, &sp, &sc);
-        const float pw = pill(rx - 50.0f, C.t + 15.0f, sp, sc, g_gx.sm, true, 22.0f);
-        if (g_boostGtaoAct >= 0)
-            circle(lx + 4.0f, C.t + 26.0f, 3.0f, g_boostGtaoAct > 0 ? g_th.ok : g_th.text3);
-        const float txOff = (g_boostGtaoAct >= 0) ? 14.0f : 0.0f;
-        text(g_gx.name, S().boostGtaoTitle, lx + txOff, C.t + 14.0f, rx - 58.0f - pw, C.t + 38.0f, gtaoCtrl ? g_th.text : g_th.text3);
-        text(g_gx.bodyWrap, S().boostGtaoDesc, lx, C.t + 46.0f, rx, C.b - 10.0f, g_th.text2);
-    }
-
-    // Card 3: Automatic Full-Quality Protection & Live Counters
-    {
-        const RectF4& C = g_boostCard[3];
         const bool protNow = (anyOn && bMask != 0);
         fill_rr(C, 8, g_th.card);
         stroke_rr(C, 8, protNow ? D2D1::ColorF(g_th.accent.r, g_th.accent.g, g_th.accent.b, 0.55f) : g_th.stroke);
@@ -858,7 +834,6 @@ static void paint_boost()
         wchar_t stats[192];
         _snwprintf_s(stats, _countof(stats), _TRUNCATE, S().boostStatsFmt,
                      g_p.v28Skips.load(std::memory_order_relaxed),
-                     g_p.gtaoSwaps.load(std::memory_order_relaxed),
                      g_p.bypassFrames.load(std::memory_order_relaxed));
         text(g_gx.sm, stats, lx, C.t + 70.0f, rx, C.b - 10.0f, g_th.text3);
     }

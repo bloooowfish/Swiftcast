@@ -52,7 +52,7 @@ struct Config {
     int dlssOverride, dlssDllSource, dlssMode, dlssCustomScale, dlssPreset, dlssDrsLock;
     int dlssRcas, dlssRcasSharpness, dlssRcasMotion;
     wchar_t dlssCustomDll[MAX_PATH];
-    int gpuV28, gpuV28Interval, gpuGtao, gpuAutoBypass;
+    int gpuV28, gpuV28Interval, gpuAutoBypass;
     int ui;                                                                  // ui_tray: tray icon + control window
     int uiToast;                                                             // ui_toast: startup & hotkey toast popups (default 1)
     int statsSec;
@@ -378,7 +378,6 @@ static bool write_default_ini(const wchar_t* path, DWORD* outErr = nullptr)
             "dlss_rcas_motion=0\r\n"
             "gpu_v28_shadow_throttle=0\r\n"
             "gpu_v28_moving_interval=2\r\n"
-            "gpu_gtao_standard=0\r\n"
             "gpu_perceptual_auto_bypass=1\r\n"
             "ui_tray=1\r\n"
             "ui_toast=1\r\n"
@@ -511,7 +510,6 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.gpuV28Interval = ini_int(L"gpu_v28_moving_interval", 2);
     if (g_cfg.gpuV28Interval < 2) g_cfg.gpuV28Interval = 2;
     if (g_cfg.gpuV28Interval > 4) g_cfg.gpuV28Interval = 4;
-    g_cfg.gpuGtao = ini_int(L"gpu_gtao_standard", 0) != 0 ? 1 : 0;
     g_cfg.gpuAutoBypass = ini_int(L"gpu_perceptual_auto_bypass", 1) != 0 ? 1 : 0;
     g_cfg.ui = ini_int(L"ui_tray", iniMissing ? 1 : 0);
     g_cfg.uiToast = ini_int(L"ui_toast", 1);

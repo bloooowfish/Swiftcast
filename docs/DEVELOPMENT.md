@@ -7,7 +7,7 @@ This document provides a code-level engineering reference for Swiftcast's archit
 ## Contents
 - [0. Core Architecture & Engineering Principles](#0-core-architecture--engineering-principles)
   - [0.1 Proxy DLL Variants & Static PE Import Isolation](#01-proxy-dll-variants--static-pe-import-isolation)
-  - [0.2 Structurally Verified AOB Resolver (28 Targets)](#02-structurally-verified-aob-resolver-28-targets)
+  - [0.2 Structurally Verified AOB Resolver (27 Targets)](#02-structurally-verified-aob-resolver-27-targets)
   - [0.3 Zero-Restart Atomic Runtime Toggle & Patch Integrity](#03-zero-restart-atomic-runtime-toggle--patch-integrity)
   - [0.4 Bit-Exact Floating-Point Equivalence & Lossless GPU Constraints](#04-bit-exact-floating-point-equivalence--lossless-gpu-constraints)
   - [0.5 Dual-Execution Verification & Offline Test Suite](#05-dual-execution-verification--offline-test-suite)
@@ -65,15 +65,15 @@ This document provides a code-level engineering reference for Swiftcast's archit
   - System DLLs used by the tray UI and helpers (`shell32.dll`, `ole32.dll`, `d2d1.dll`, `dwrite.dll`, `dwmapi.dll`, `comdlg32.dll`, `advapi32.dll`) are dynamically loaded with full `GetSystemDirectoryW` paths via `LoadLibraryW` + `GetProcAddress`.
   - GPU optimizations (`gpu_exec.h`, `gpu_query.h`, `gpu_batch.h`), the DLSS bridge (`gpu_dlss.h`), and RCAS (`gpu_dlss_rcas.h`) call COM vtables directly on game-owned `ID3D11Device*` / `ID3D11DeviceContext*` / `ID3D11Resource*` pointers with zero static `d3d11.lib`, `dxgi.lib`, or `nvngx` imports.
 
-### 0.2 Structurally Verified AOB Resolver (28 Targets)
-No hardcoded build addresses exist anywhere in `src/`. `src/aob.h` and `src/sigs/*.h` resolve all 28 targets (`SWIFTCAST_TARGETS`: 25 lossless feature/helper targets plus `T_BONESPIN`, `T_GPU_V28`, and `T_GPU_GTAO`, `T_COUNT = 28`) using **structural validation beyond raw byte matching**:
+### 0.2 Structurally Verified AOB Resolver (27 Targets)
+No hardcoded build addresses exist anywhere in `src/`. `src/aob.h` and `src/sigs/*.h` resolve all 27 targets (`SWIFTCAST_TARGETS`: 25 lossless feature/helper targets plus `T_BONESPIN` and `T_GPU_V28`, `T_COUNT = 27`) using **structural validation beyond raw byte matching**:
 
 1. **Function & Section Bounds**: Verifies `.pdata` primary function entries (`pdata_primary()`) and checks referenced globals lie inside valid `.data`/`.rdata` ranges with expected write permissions (`data_ok()`).
 2. **Call-Graph Edge Verification**:
    - `T_GPU_EXEC`: confirms `RenderThread_Frame +0x10C` calls `ExecuteCommands`.
    - `T_GPU_QUERY`: cross-checks `QueryRingPoll`'s `Device*` global equals `ExecuteCommands`'s `Device*` global.
    - `T_GPU_DLSS`: validates `Dlss.UpdateSettings +0x17 -> Dlss.Init +0x32 -> NGX_Init` and the `+0x238 ReleaseFeature` entry point.
-   - `T_GPU_V28` & `T_GPU_GTAO`: validates `evBypassOk` (Cutscene + GPose predicate calls in `ShadowManager.UpdateShadows`), `ShadowView28_RenderSlot`, `ShadowConfig` per-slot DSV offset (`+0x62` Retail / `+0x66` Bench), and `GtaoExecute`'s shader-select diamond. If `evBypassOk` fails, both `T_GPU_V28` and `T_GPU_GTAO` fail-safe to `SKIPPED`.
+   - `T_GPU_V28`: validates `evBypassOk` (Cutscene + GPose predicate calls in `ShadowManager.UpdateShadows`), `ShadowView28_RenderSlot`, and `ShadowConfig` per-slot DSV offset (`+0x62` Retail / `+0x66` Bench). If `evBypassOk` fails, `T_GPU_V28` fails-safe to `SKIPPED`.
    - `T_BONESPIN`: locates the spinlock acquire entry and its stock yield thunk call target.
    - `T_ICM` vs `T_RAYTRI`: disambiguates twin loops by verifying whether they call `SST2` or `IntersectRayTriangleWithNormal`.
    - `T_CMDSORT`: confirms both `GatherCommands` sort call sites target the same function.
@@ -614,15 +614,13 @@ while (pending) {
 - **Observed Behavior**: Saves `1,025,810 / 3,259,670` (**`31.5%`**, CPU+GPU Full `1,096,197`) CS UAV unbind calls plus `640,815` batched SRV unbinds per benchmark run, and millions of redundant viewport/scissor calls per live Retail session.
 
 ### 4.5 Opt-In Perceptual GPU Boost & 4-Way Auto-Bypass
-Standalone subsystem (`src/features/gpu_perceptual.h`, outside `SWIFTCAST_FEATURES`) designed for GPU-heavy lighting scenes. Every option defaults strictly **OFF** (`gpu_v28_shadow_throttle=0`, `gpu_gtao_standard=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`), installs passive-standby `make_switch` relays pointing to `tramp` when OFF, and stays forced OFF in `VERIFY_EQUIVALENCE`.
+Standalone subsystem (`src/features/gpu_perceptual.h`, outside `SWIFTCAST_FEATURES`) designed for GPU-heavy lighting scenes without altering any in-game graphics quality presets. Every option defaults strictly **OFF** (`gpu_v28_shadow_throttle=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`), installs a passive-standby `make_switch` relay pointing to `tramp` when OFF, and stays forced OFF in `VERIFY_EQUIVALENCE`. (An earlier prototype that switched `GTAO: High` to `GTAO: Standard` was removed in `v1.3.1` because it duplicated an in-game graphics option.)
 
 - **Smart Local Light Shadows (`gpu_v28_shadow_throttle`)**:
   - Hooks `ShadowView28_RenderSlot` (`VIEW_64..83`) while leaving `ShadowView28_Dispatch` returning `1` so shadowed lighting shaders remain selected without popping.
   - Guards on dedicated per-slot DSV allocation (`per_slot_dsv != 0` at `shadowCfg + 0x62` Retail / `+0x66` Bench).
   - Skips unchanged static local-light shadow redraws with a `~32`-frame staggered heartbeat, spaces refreshes at `2`/`3`/`4`-frame intervals while `dirty_objs > 0` (`ShadowManager + 0x4B8`) followed by a crisp settle render when `dirty_objs -> 0`, and includes a same-frame repeat guard for `C5.0`.
   - Invalidates immediately on any light pointer, DSV resource, flags/type, position/rotation/scale, range, or `resScale` delta. Converts the engine's `0/1` double-buffer `mapFrameIdx` into a lock-free monotonic 32-bit frame counter (`frameClock`) so multi-frame intervals, heartbeats, and bypass cooldowns track actual rendered frames accurately.
-- **Lighter Ambient Shading (`gpu_gtao_standard`)**:
-  - 7-byte x64 hook on `GtaoExecute`'s shader-select diamond (`[rdi+0x126]`) swapping `GtaoMainPass_High.shcd` (`+0x10`) to the game's built-in `GtaoMainPass.shcd` (`+0x08`) while keeping `GtaoPrefilterDepth`, `GtaoDenoise`, `GtaoDenoiseLastPass`, and `GtaoTAA` intact.
 - **4-Way Automatic `1/1` Quality Bypass (`eval_bypass_mask` + `note_camera`)**:
   - Evaluated once per frame and cached lock-free in `bypassCache`, automatically restoring full stock quality during:
     1. **Cutscenes** (`ShadowManager+0x1ED` + `EventFramework::IsInCutscene`),
@@ -715,9 +713,9 @@ The optional tray UI (`ui_tray=1`, `src/ui/ui_*.h`) renders on a low-priority th
 - **Fixed `680 x 628 DIP` 5-Tab Window (`ui_state.h`, `ui_render.h`)**:
   - `General (TAB_BASIC)`: Clean 3-card layout with the `Performance Optimization` master toggle card, 5 clickable `Categories` rows (batch-toggling live and next-launch features) plus the `DLSS Enhancement` summary/toggle row, and the `Input Latency` card (the redundant bottom system strip was removed). The `dxgi_status()` pill shows plain states (`Active`/`Pending`/`Game Default`/`Restart needed`).
   - `Details (TAB_DETAIL)`: 2 columns, 5 clickable group headers, and 25 individual tiles (`Scene Rendering` 8, `Graphics Card` 4, `Memory & Multitasking` 2, `Character Animation` 5, `Terrain & Collision` 6) with plain-language titles and tooltips.
-  - `Extra Boost (TAB_BOOST)`: Clean overview card explaining GPU-bound scope (no confusing top-right on/off badge), live toggles for `Smart Local Light Shadows` (with `2`/`3`/`4`-frame `Moving Refresh` selector) and `Lighter Ambient Shading (GTAO)`, and `Automatic Quality Protection & Live Status` (displaying the `Full Quality Active` accent pill only while actively bypassing, alongside live shadow-skip, GTAO-swap, and protected-frame counters). Isolated from the lossless master toggle, batch toggles, and global hotkey; resets to `0/2/0` on two-step `Reset Defaults`.
+  - `Extra Boost (TAB_BOOST)`: 3-card layout with an overview card explaining GPU-bound scope (no confusing top-right on/off badge), live toggle for `Smart Local Light Shadows` (with `2`/`3`/`4`-frame `Moving Refresh` selector), and `Automatic Quality Protection & Live Status` (displaying the `Full Quality Active` accent pill only while actively bypassing, alongside live shadow-skip and protected-frame counters). Isolated from the lossless master toggle, batch toggles, and global hotkey; resets to `0/2` on two-step `Reset Defaults`.
   - `DLSS (TAB_DLSS)`: `DLSS Version` (`NVIDIA Driver`/`Game Built-in`/`Custom File` + Browse), `Dynamic Resolution` (`Fixed Scale (Rec.)`/`Game Setting`), 8 upscaling modes, `Render Scale` (`33-100%`, default `75%`), `Quality Preset` (`Auto`/`C`/`E`/`J`/`K`/`L`/`M`), `Screen Sharpening (Excludes UI)` (`Strength` / `Motion Clarity` shown as integer `%`), and live status (`OptiScaler Detected`, `Restart Needed`, active resolution).
-  - `Info (TAB_INFO)`: Version/language (`Auto`/`Korean`/`English`), Open Logs, Copy Diagnostics, two-step Reset Defaults, and legal notice. Internal engineering telemetry (`SOURCE_HASH`, `AOB 28/28`, raw DXGI queue counters `before`/`applied`/`flip`/`wantLat`, perceptual state/counters, detected OptiScaler filenames, and overwriter module names) is reserved for `Copy Diagnostics` (`format_diag()`) and log files rather than cluttering the UI.
+  - `Info (TAB_INFO)`: Version/language (`Auto`/`Korean`/`English`), Open Logs, Copy Diagnostics, two-step Reset Defaults, and legal notice. Internal engineering telemetry (`SOURCE_HASH`, `AOB 27/27`, raw DXGI queue counters `before`/`applied`/`flip`/`wantLat`, perceptual state/counters, detected OptiScaler filenames, and overwriter module names) is reserved for `Copy Diagnostics` (`format_diag()`) and log files rather than cluttering the UI.
 - **Activity Dots (`feat_seen` / `feat_activity`)**: Cache-line-isolated byte flags set via read-then-write (`if (!seen) seen = 1`) with zero atomics/locks, polled every second by the UI thread.
 - **Native Click-Through Toasts & Global Hotkey**: Direct2D `UpdateLayeredWindow` popups (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED`) surface launch status and global hotkey toggles (`ui_hotkey=ctrl+shift+f12` default; `none` disables; `ui_toast=0` disables all toasts) without stealing focus.
 - **Test Isolation**: In `ui_selftest` (`g_test == true`), `WM_MOUSEMOVE` accepts only synthetic `kTestMouseTag` messages and `WM_KEYDOWN` ignores physical `VK_SHIFT`/`VK_CONTROL` states so desktop input cannot flake tests. `dlss_selftest.exe --no-game` verifies PE64 parsing (`kernel32.dll`), preset clamping, synthetic `hk_DlssUpdate` + `RenderManager` resize, OptiScaler detection, and WARP D3D11 RCAS on headless CI runners.
@@ -756,15 +754,16 @@ Reported with official `ls.dat` scores alongside PresentMon `15-395s` gameplay-o
 ### 8.3 Retail 1440p DLAA Live Benchmark: Crowd CPU Bottleneck vs Indoor Lighting GPU Bottleneck
 Captured on RTX 5070 (`2560x1440` DLAA, 25s PresentMon windows + Tier-3 `gpu_probe` baselines).
 
-**Indoor Housing (100% GPU-bound, 14 active `VIEW_28` lights / ~4,270 shadow draws/f = `1.976 ms` `VIEW_28` + `0.626 ms` `GTAO MainPass_High`)**
+**Indoor Housing (100% GPU-bound, 14 active `VIEW_28` lights, `VIEW_28` Tier-3 `gpu_probe` share = `1.976 ms/f`)**
 
 | Configuration | Avg FPS (`ms`) | 1% Low | 0.1% Low | Max Spike | Display / GPU Latency |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | Vanilla (`DLSS 3.5.10`, Lat 3) | `104.50` (`9.569 ms`) | `97.5 FPS` | `85.1 FPS` | `22.22 ms` | `46.46 / 28.67 ms` |
 | Lossless `25/25` (`DLSS 310.9.16` K + RCAS 20%, Lat 2) | `101.29` (`9.873 ms`) | `93.2 FPS` | `91.0 FPS` | `11.20 ms` (`-49.6%`) | `37.89 / 19.75 ms` |
-| Lossless `25/25` + **Extra Boost ON** | **`138.59` (`7.216 ms`, `+36.8%` vs Lossless / `+32.6%` vs Vanilla)** | **`133.4 FPS` (`+43.1%`)** | **`121.6 FPS`** | **`8.74 ms` (`-60.7%`)** | **`29.94 (-35.6%) / 14.43 ms (-49.7%)`** |
+| Lossless `25/25` + **`VIEW_28` Only** (live toggle, `GTAO: High` kept) | **`87 -> 112 FPS` (`+28.7%`, `-2.56 ms/f`)** | `-` | `-` | `-` | `-` |
+| *(Historical `v1.3.0`: `VIEW_28` + Standard GTAO, 25s PresentMon)* | *`138.59` (`7.216 ms`, `+36.8%` vs Lossless / `+32.6%` vs Vanilla)* | *`133.4 FPS` (`+43.1%`)* | *`121.6 FPS`* | *`8.74 ms` (`-60.7%`)* | *`29.94 (-35.6%) / 14.43 ms (-49.7%)`* |
 
-The `-2.657 ms/f` gain in Indoor Housing matches the Tier-3 `gpu_probe` `VIEW_28 + GTAO` sum (`2.602 ms`) within `0.05 ms`, and `/gpose` automatically triggered full-quality bypass (`745` protected frames verified live).
+In the historical `v1.3.0` run, the `-2.657 ms/f` gain matched the Tier-3 `gpu_probe` `VIEW_28 + GTAO` sum (`2.602 ms`) within `0.05 ms`, and `/gpose` automatically triggered full-quality bypass (`745` protected frames verified live). With the GTAO preset-lowering option removed in `v1.3.1`, `VIEW_28` alone retains the bulk of the indoor gain (`87 -> 112 FPS`, `+28.7%`) while leaving all in-game quality presets untouched.
 
 **Limsa Lominsa Aetheryte Plaza (Daytime Crowd CPU-bound, `VIEW_28` = `0.015 ms`)**
 
@@ -773,8 +772,8 @@ The `-2.657 ms/f` gain in Indoor Housing matches the Tier-3 `gpu_probe` `VIEW_28
 | Vanilla | `90.81` (`11.012 ms`) | `67.7 FPS` | `44.3 FPS` | `10.93 / 6.43 ms` | `19.82 ms` |
 | Lossless `25/25` (Extra Boost OFF) | **`155.02` (`6.451 ms`, `+70.7%`)** | **`116.6 FPS` (`+72.2%`)** | **`65.6 FPS` (`+48.1%`)** | **`6.39 (-41.5%) / 6.03 ms`** | **`12.45 ms` (`-37.2%`)** |
 
-- **Why `Extra Boost` Is Opt-In**: In sunlit outdoor city crowds (`CPUBusy > GPUBusy`, `VIEW_28` = `0.015 ms`), frame rate is governed by CPU submission rather than local-light shadow GPU work, so the lossless CPU/GPU optimizations provide the entire `+70.7%` jump. In GPU-saturated indoor/lighting scenes, `Extra Boost` unlocks an additional `+36.8%` FPS while cutscenes and `/gpose` automatically revert to `1/1` stock quality.
-- **Live Session Telemetry (`28/28` AOB, `0` fallbacks)**: `gpu_shadow_cache` recorded `51,976` hits / `18,702` SRV swaps / **`restores=0`**, `staging_pool` achieved **`99.75%` hit rate** (`8,371,987` hits, `20,638` misses, `0` overflows), and `posttick` completed `222` audits with `0` failures.
+- **Why `Extra Boost` Is Opt-In**: In sunlit outdoor city crowds (`CPUBusy > GPUBusy`, `VIEW_28` = `0.015 ms`), frame rate is governed by CPU submission rather than local-light shadow GPU work, so the lossless CPU/GPU optimizations provide the entire `+70.7%` jump. In GPU-saturated indoor/lighting scenes, `VIEW_28` alone unlocks `+28.7%` extra FPS while cutscenes and `/gpose` automatically revert to `1/1` stock quality.
+- **Live Session Telemetry (`27/27` AOB target set in `v1.3.1`, `0` fallbacks in `v1.3.0` baseline)**: `gpu_shadow_cache` recorded `51,976` hits / `18,702` SRV swaps / **`restores=0`**, `staging_pool` achieved **`99.75%` hit rate** (`8,371,987` hits, `20,638` misses, `0` overflows), and `posttick` completed `222` audits with `0` failures.
 
 ---
 
