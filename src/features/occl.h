@@ -21,6 +21,7 @@ struct alignas(64) OcclCur { std::atomic<const OcclSnap*> p{nullptr}; };
 static OcclCur g_occlCur;
 static std::atomic<long long> g_occlPrepCalls{0};
 static bool g_occlSnapOn;          // PrepareOcclusion hooked: occl kernels read the copy
+static int g_occlXaddPatched = 0;  // C-C8: number of runtime-switchable lock xadd bypasses installed (0 or 4)
 static std::atomic<int> g_cullMod{-1};   // CullingManager & 63, logged from the first PrepareOcclusion call (its rcx)
 
 // occl diagnosis (report section 5.4): CullingManager is a 16-byte aligned heap object; log where it landed. The
@@ -139,8 +140,33 @@ static bool occl_snapshot_setup(uint8_t* base)
     if (!range_ok(base, kRangePrepW)) return false;
     g_feat[F_OCCLSNAP].on.store(1);                   // before the hook can run
     o_Prep = (PFN_Prep)install_hook(base, kHookPrep, (void*)&hk_Prep);
-    if (o_Prep) { feat_ready(F_OCCLSNAP, true); feat_add_patch(F_OCCLSNAP, base + kHookPrep.rva); feat_track(F_OCCLSNAP); } else g_feat[F_OCCLSNAP].on.store(0);
-    if (o_Prep) logf("occl snapshot: PrepareOcclusion post-copy of mgr+0x25B0..0x263F (2 x 64-byte aligned buffers)");
+    if (o_Prep) {
+        feat_ready(F_OCCLSNAP, true);
+        feat_add_patch(F_OCCLSNAP, base + kHookPrep.rva);
+        // C-C8: install 4 runtime-switchable bypass relays for dead write-only lock xadd counters (+0x2648/+0x264C)
+        g_occlXaddPatched = 0;
+        if (g_res.occlXaddOk) {
+            for (int i = 0; i < 4; ++i) {
+                uint8_t* site = base + g_res.occlXaddSites[i];
+                uint8_t* og = stub_alloc(base, 32);
+                if (!og) break;
+                memcpy(og, site, 8);
+                write_abs_jmp(og + 8, site + 8);
+                FlushInstructionCache(GetCurrentProcess(), og, 22);
+                uint8_t* sw = make_switch(base, site + 8);
+                if (!sw) break;
+                if (!patch_rel32(site, 0xE9, sw, 8)) break;
+                feat_add_slot(F_OCCLSNAP, (void* volatile*)(sw + 8), site + 8, og);
+                feat_add_patch(F_OCCLSNAP, site, 8);
+                ++g_occlXaddPatched;
+            }
+        }
+        feat_track(F_OCCLSNAP);
+        logf("occl snapshot: PrepareOcclusion post-copy of mgr+0x25B0..0x263F (2 x 64-byte aligned buffers, %d xadd bypasses)",
+             g_occlXaddPatched);
+    } else {
+        g_feat[F_OCCLSNAP].on.store(0);
+    }
     return o_Prep != nullptr;
 }
 
@@ -170,10 +196,10 @@ static bool occlsnap_install(uint8_t* base, const CpuCaps&)
     if (!o_Prep) g_occlSnapOn = occl_snapshot_setup(base);
     return g_occlSnapOn;
 }
-static int occlsnap_requested() { return g_cfg.occl && g_cfg.occlSnap; }
+static int occlsnap_requested() { return g_cfg.occlSnap; }
 static void occlsnap_on_toggle(bool on) { if (!on) occl_snapshot_off(); }
 static bool occlsnap_installed() { return g_occlSnapOn; }
-static int occlsnap_extra_json(char* dst, size_t cap) { return snprintf(dst, cap, ", \"occl_prepare_calls\": %lld", g_occlPrepCalls.load()); }
+static int occlsnap_extra_json(char* dst, size_t cap) { return snprintf(dst, cap, ", \"occl_prepare_calls\": %lld, \"occl_xadd_bypasses\": %d", g_occlPrepCalls.load(), g_occlXaddPatched); }
 #ifdef VERIFY_EQUIVALENCE
 static FStats* occlsnap_fstats() { return &g_vSnap; }
 #endif

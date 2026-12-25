@@ -470,6 +470,8 @@ static void load_config_from(const wchar_t* iniPath, const wchar_t* baseDir, con
     g_cfg.flipTearing = ini_int(L"dxgi_tearing", 1);
     g_cfg.flipBuffers = ini_int(L"dxgi_buffers", 2);
     g_cfg.flipRebind = ini_int(L"dxgi_rebind_rtv", 1);
+    // D-LAT: intentionally keep omitted dxgi_max_latency at 0 for partial profiling/benchmark INIs (default 2 when INI is missing).
+    // Retail Blt (dxgi_flip=0) latency sweep (3 vs 2 vs 1) is measured separately before changing any Retail default.
     g_cfg.maxLatency = ini_int(L"dxgi_max_latency", iniMissing ? 2 : 0);
     g_cfg.dlssOverride = ini_int(L"dlss_override", 0) != 0 ? 1 : 0;
     g_cfg.dlssDllSource = ini_int(L"dlss_dll_source", 0);

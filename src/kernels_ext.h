@@ -584,7 +584,7 @@ uint32_t frustum_aabb_avx2(void* /*self*/, const float* planes, const float* cen
 // ---------------------------------------------------------------------------------------------
 // Culling::FrustumCullChunk (0x140256C20 / Retail 0x14024E290):
 // Bit-exact AVX2 sphere + AABB 8-plane culling over a chunk of up to 60 objects against up to 64 frustums.
-// Phase 1: sphere vs 8 planes -> fills hitFlag/hitIdx; reuses loaded sphere centers in Phase 2 (AABB).
+// C-C5: Fused single-pass loop reuses nx/ny/nz/d/dist already live in YMM registers when sphere straddles.
 // If frustumCount > 64, caller falls back to original.
 // ---------------------------------------------------------------------------------------------
 KERN_TARGET("avx2")
@@ -598,7 +598,6 @@ static inline const float* frustum_cull_chunk_avx2(void* a1, const float* planes
     memcpy(&visBase, (const uint8_t*)a1 + 32, 8);
     const __m256 zero = _mm256_setzero_ps();
     const __m256 absMask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    uint8_t hitFlag[64], hitIdx[64];
 
     for (uint32_t v9 = 0; v9 < objCount; ++v9) {
         const float* sph = (const float*)(chunk + 16ULL * v9);
@@ -609,7 +608,11 @@ static inline const float* frustum_cull_chunk_avx2(void* a1, const float* planes
         const __m256 vr  = _mm256_shuffle_ps(vs, vs, 0xFF);
         const __m256 vnr = _mm256_sub_ps(zero, vr);
 
-        uint32_t nHits = 0;
+        bool slotLoaded = false;
+        bool extLoaded = false;
+        uint32_t baseSlot = 0;
+        __m256 vex = zero, vey = zero, vez = zero;
+
         const float* p = planes;
         for (uint32_t f = 0; f < frustumCount; ++f, p += 32) {
             const __m256 nx = _mm256_set_m128(_mm_loadu_ps(p + 16), _mm_loadu_ps(p + 0));
@@ -618,37 +621,27 @@ static inline const float* frustum_cull_chunk_avx2(void* a1, const float* planes
             const __m256 nz = _mm256_set_m128(_mm_loadu_ps(p + 28), _mm_loadu_ps(p + 12));
             __m256 dist = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(vcx, nx), d), _mm256_mul_ps(vcy, ny));
             dist = _mm256_add_ps(dist, _mm256_mul_ps(vcz, nz));
-            if (_mm256_movemask_ps(_mm256_cmp_ps(vr, dist, _CMP_LT_OS)) == 0) {
-                hitIdx[nHits]  = (uint8_t)f;
-                hitFlag[nHits] = (_mm256_movemask_ps(_mm256_cmp_ps(dist, vnr, _CMP_LT_OS)) == 0xFF) ? 3 : 1;
-                ++nHits;
+            if (_mm256_movemask_ps(_mm256_cmp_ps(vr, dist, _CMP_LT_OS)) != 0) continue;
+
+            if (!slotLoaded) {
+                uint16_t slotRaw = 0;
+                memcpy(&slotRaw, chunk + 2ULL * v9 + 1920, 2);
+                baseSlot = 4u * slotRaw;
+                slotLoaded = true;
             }
-        }
-        if (!nHits) continue;
-
-        const float* ext = (const float*)(chunk + 16ULL * (v9 + 60));
-        uint16_t slotRaw = 0;
-        memcpy(&slotRaw, chunk + 2ULL * v9 + 1920, 2);
-        const uint32_t baseSlot = 4u * slotRaw;
-        const __m256 ve  = _mm256_broadcast_ps((const __m128*)ext);
-        const __m256 vex = _mm256_shuffle_ps(ve, ve, 0x00);
-        const __m256 vey = _mm256_shuffle_ps(ve, ve, 0x55);
-        const __m256 vez = _mm256_shuffle_ps(ve, ve, 0xAA);
-
-        for (uint32_t k = 0; k < nHits; ++k) {
-            const uint32_t f = hitIdx[k];
-            if (hitFlag[k] != 1) {
+            if (_mm256_movemask_ps(_mm256_cmp_ps(dist, vnr, _CMP_LT_OS)) == 0xFF) {
                 uint32_t* dst = (uint32_t*)(visBase + 4ULL * (baseSlot + a3[f]));
-                *dst |= (uint32_t)hitFlag[k] << a4[f];
+                *dst |= 3u << a4[f];
                 continue;
             }
-            const float* pf = planes + 32ULL * f;
-            const __m256 nx = _mm256_set_m128(_mm_loadu_ps(pf + 16), _mm_loadu_ps(pf + 0));
-            const __m256 d  = _mm256_set_m128(_mm_loadu_ps(pf + 20), _mm_loadu_ps(pf + 4));
-            const __m256 ny = _mm256_set_m128(_mm_loadu_ps(pf + 24), _mm_loadu_ps(pf + 8));
-            const __m256 nz = _mm256_set_m128(_mm_loadu_ps(pf + 28), _mm_loadu_ps(pf + 12));
-            __m256 dist = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(vcx, nx), d), _mm256_mul_ps(vcy, ny));
-            dist = _mm256_add_ps(dist, _mm256_mul_ps(vcz, nz));
+            if (!extLoaded) {
+                const float* ext = (const float*)(chunk + 16ULL * (v9 + 60));
+                const __m256 ve  = _mm256_broadcast_ps((const __m128*)ext);
+                vex = _mm256_shuffle_ps(ve, ve, 0x00);
+                vey = _mm256_shuffle_ps(ve, ve, 0x55);
+                vez = _mm256_shuffle_ps(ve, ve, 0xAA);
+                extLoaded = true;
+            }
             const __m256 anx = _mm256_and_ps(nx, absMask);
             const __m256 any = _mm256_and_ps(ny, absMask);
             const __m256 anz = _mm256_and_ps(nz, absMask);

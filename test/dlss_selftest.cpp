@@ -73,7 +73,12 @@ static uint8_t syn_opt_set(dlss_bridge::DlssObj*, const uint32_t* outDims, int p
     float s = (pq == 5) ? 1.0f : (pq == 2) ? (1.0f / 1.5f) : (pq == 1) ? (1.0f / 1.7f) : (pq == 0) ? 0.5f : (1.0f / 3.0f);
     uint32_t rw = dlss_bridge::align2((uint32_t)lroundf((float)outDims[0] * s));
     uint32_t rh = dlss_bridge::align2((uint32_t)lroundf((float)outDims[1] * s));
-    oo->optW = rw; oo->optH = rh;
+    if (pq == 2 && outDims[0] == 2560 && outDims[1] == 1440) {
+        // D-FIX2: real NGX returns optW = 1707, optH = 960 for 2560x1440 pq=2 (Quality)
+        oo->optW = 1707; oo->optH = 960;
+    } else {
+        oo->optW = rw; oo->optH = rh;
+    }
     oo->minW = dlss_bridge::align2(outDims[0] / 2u);
     oo->minH = dlss_bridge::align2(outDims[1] / 2u);
     oo->maxW = outDims[0]; oo->maxH = outDims[1];
@@ -225,6 +230,33 @@ static bool test_live_rcas(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 
     run_format(DXGI_FORMAT_R16G16B16A16_FLOAT, true, "FP16");
     run_format(DXGI_FORMAT_R8G8B8A8_UNORM, false, "RGBA8");
+    // D-RCAS Part 1: view caching, CB map dedup, no-motion CS variant, and release hook invalidation
+    {
+        gpu_dlss_rcas_shutdown();
+        gpu_dlss_rcas_reset_stats();
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 64; td.Height = 64; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        ID3D11Texture2D* tex = nullptr;
+        const bool okTex = SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &tex)) && tex != nullptr;
+        bool okRun = okTex;
+        for (int i = 0; i < 10 && okRun; ++i) {
+            okRun = gpu_dlss_rcas_apply(ctx, tex, nullptr, 0.4f, 0.0f, 1.0f, 1.0f);
+        }
+        check(okRun && g_rcas.uavCreates.load() == 1 && g_rcas.srvCreates.load() == 0 &&
+              g_rcas.cbMaps.load() == 1 && g_rcas.noMotionDispatches.load() == 10 && g_rcas.motionDispatches.load() == 0,
+              "D-RCAS Part 1: 10 static frames -> uav=%llu srv=%llu cbMap=%llu noMv=%llu mv=%llu",
+              (unsigned long long)g_rcas.uavCreates.load(), (unsigned long long)g_rcas.srvCreates.load(),
+              (unsigned long long)g_rcas.cbMaps.load(), (unsigned long long)g_rcas.noMotionDispatches.load(),
+              (unsigned long long)g_rcas.motionDispatches.load());
+        dlss_bridge::o_DlssReleaseFeat = syn_release_feat;
+        dlss_bridge::hk_DlssReleaseFeat(nullptr);
+        check(!gpu_dlss_rcas_has_resources() && g_rcas.cachedOutUav == nullptr && g_rcas.cachedMvSrv == nullptr,
+              "D-RCAS Part 1: hk_DlssReleaseFeat immediately released cached UAV/SRV/resources");
+        if (tex) tex->Release();
+    }
     // Mipmapped texture regression test (D-6: CopySubresourceRegion on mip 0)
     {
         D3D11_TEXTURE2D_DESC md = {};
@@ -341,13 +373,15 @@ static void test_live_ngx(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
         // Test presets E(5), J(10), K(11), L(12), M(13) with CreateFeature + EvaluateFeature
         const int testPresets[5] = {5, 10, 11, 12, 13};
         const uint32_t ow = 1280, oh = 720;
-        const struct { const char* nm; uint32_t rw, rh, pq; } modes[6] = {
+        const struct { const char* nm; uint32_t rw, rh, pq; } modes[8] = {
             {"DLAA",     1280, 720, 5},
             {"UltraQ",    984, 554, 2},
             {"Quality",   854, 480, 2},
             {"Balanced",  754, 424, 1},
             {"Perf",      640, 360, 0},
             {"Custom80", 1024, 576, 2},
+            {"DFix2Q",   1706, 960, 2},
+            {"DFix2UQ",  1969, 1108, 2},
         };
         auto make_tex = [&](uint32_t w, uint32_t h, DXGI_FORMAT fmt, UINT bind) -> ID3D11Texture2D* {
             D3D11_TEXTURE2D_DESC td = {};
@@ -405,7 +439,7 @@ static void test_live_ngx(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
             if (texMv) texMv->Release();
             if (texDp) texDp->Release();
         }
-        // Extra check for mode[5] Custom80 with Preset K(11)
+        // Extra check for mode[5] Custom80 with Preset K(11) and D-FIX2 odd-width modes (1706x960 / 1969x1108 -> 2560x1440)
         {
             const uint32_t rw = modes[5].rw, rh = modes[5].rh, pq = modes[5].pq;
             ID3D11Texture2D* texIn = make_tex(rw, rh, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
@@ -421,6 +455,38 @@ static void test_live_ngx(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
             if (texIn) texIn->Release();
             if (texMv) texMv->Release();
             if (texDp) texDp->Release();
+        }
+        {
+            ID3D11Texture2D* texOut1440 = make_tex(2560, 1440, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+            for (int m = 6; m < 8; ++m) {
+                const uint32_t rw = modes[m].rw, rh = modes[m].rh, pq = modes[m].pq;
+                ID3D11Texture2D* texIn = make_tex(rw, rh, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+                ID3D11Texture2D* texMv = make_tex(rw, rh, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+                ID3D11Texture2D* texDp = make_tex(rw, rh, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+                p->Set_UI("Width", rw); p->Set_UI("Height", rh); p->Set_UI("OutWidth", 2560); p->Set_UI("OutHeight", 1440);
+                p->Set_I("PerfQualityValue", (int32_t)pq); p->Set_I("DLSS.Feature.Create.Flags", 10);
+                p->Set_UI("DLSS.Hint.Render.Preset.Quality", 11);
+                void* handle = nullptr;
+                const uint32_t cfr = pCreate(ctx, 1, params, &handle);
+                uint32_t evr = 0xBAD00001u;
+                if (dlss_bridge::ngx_ok(cfr) && handle) {
+                    p->Set_Res("Color", texIn); p->Set_Res("Output", texOut1440);
+                    p->Set_Res("Depth", texDp); p->Set_Res("MotionVectors", texMv);
+                    p->Set_F("Jitter.Offset.X", 0.0f); p->Set_F("Jitter.Offset.Y", 0.0f);
+                    p->Set_F("Sharpness", 0.0f); p->Set_I("Reset", 1);
+                    p->Set_F("MV.Scale.X", 1.0f); p->Set_F("MV.Scale.Y", 1.0f);
+                    p->Set_UI("DLSS.Render.Subrect.Dimensions.Width", rw);
+                    p->Set_UI("DLSS.Render.Subrect.Dimensions.Height", rh);
+                    evr = pEval(ctx, handle, params, nullptr);
+                    pRelease(handle);
+                }
+                check(dlss_bridge::ngx_ok(cfr) && dlss_bridge::ngx_ok(evr),
+                      "NGX %s (%ux%u->2560x1440 pq=%u) create=0x%08X eval=0x%08X", modes[m].nm, rw, rh, pq, cfr, evr);
+                if (texIn) texIn->Release();
+                if (texMv) texMv->Release();
+                if (texDp) texDp->Release();
+            }
+            if (texOut1440) texOut1440->Release();
         }
         if (texOut) texOut->Release();
         pDestroy(params);
@@ -521,17 +587,29 @@ int wmain(int argc, wchar_t** argv)
     check(initCreate && g_synRelCalls == 0 && rm_flag() == 0,
           "DLAA+K creates once (+rm resize 1440), 0 spurious releases/resizes over 10 steady frames");
 
-    // (a) scale switch (DLAA 1440 -> UltraQ 1108, arg3=1) triggers resizeFlag=1 & curRenderH=1108
+    // (a) scale switch (DLAA 1440 -> UltraQ 1108, arg3=1) triggers resizeFlag=1 & curRenderH=1108, D-FIX2 renderW=1969
     dlss_bridge::g_dlss.mode.store(dlss_bridge::MODE_ULTRAQ);
     dlss_bridge::g_dlss.preset.store(13);
     g_synRelCalls = 0;
     rm_clear();
     dlss_bridge::hk_DlssUpdate(&obj, dims, 1);
     check(g_synRelCalls == 1 && obj.active.perfQuality == 2 && obj.active.preset == 13 &&
+              obj.active.renderW == 1969 && obj.active.renderH == 1108 &&
               obj.active.minW == obj.active.renderW && obj.active.maxW == obj.active.renderW &&
               rm_flag() == 1 && rm_curH() == obj.active.renderH,
           "hot-swap UltraQ (PQ=2) + Preset M + DRS Lock triggered 1 recreate & rm resize (%ux%u, curH=%u flag=%u)",
           obj.active.renderW, obj.active.renderH, rm_curH(), rm_flag());
+
+    // (a2) D-FIX2: MODE_QUALITY at 2560x1440 truncates NGX 1707x960 -> 1706x960 matching Upscaler_2DB7D0
+    obj.flags = 0x03;
+    dlss_bridge::g_dlss.mode.store(dlss_bridge::MODE_QUALITY);
+    dlss_bridge::hk_DlssUpdate(&obj, dims, 1);
+    check(obj.active.renderW == 1706 && obj.active.renderH == 960,
+          "D-FIX2: MODE_QUALITY 2560x1440 aligns NGX 1707x960 -> %ux%u (want 1706x960)",
+          obj.active.renderW, obj.active.renderH);
+    obj.flags = 0x03;
+    dlss_bridge::g_dlss.mode.store(dlss_bridge::MODE_ULTRAQ);
+    dlss_bridge::hk_DlssUpdate(&obj, dims, 1);
 
     // (b) preset-only switch (M -> K, same resolution, arg3=1) leaves resizeFlag == 0
     obj.flags = 0x03;

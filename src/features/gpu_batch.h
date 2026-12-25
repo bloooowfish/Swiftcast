@@ -4,10 +4,13 @@
 
 typedef int64_t(__fastcall* PFN_CommandSetRenderTarget)(void* immCtx, const void* cmd);
 typedef int64_t(__fastcall* PFN_CommandSetScissorRects)(void* immCtx, const void* cmd);
+typedef void(__fastcall* PFN_CommandSetViewport)(void* immCtx, const int32_t* rect, float minDepth, float maxDepth);
 
 static PFN_CommandSetRenderTarget o_CommandSetRenderTarget = nullptr;
 static PFN_CommandSetScissorRects o_CommandSetScissorRects = nullptr;
+static PFN_CommandSetViewport o_CommandSetViewport = nullptr;
 static HookDef kHookGpuSetRt = {"CommandSetRenderTarget", 0, 11, -1, 0, aob::P_GPU_SET_RT, -1};
+static HookDef kHookGpuSetVp = {"CommandSetViewport", 0, 11, 7, 11, aob::P_GPU_SET_VP, -1};
 static uint32_t g_gpuSetScissorRva = 0;
 static uint32_t g_gpuUavLoop8Rva = 0;
 static uint32_t g_gpuUavLoop9Rva = 0;
@@ -18,6 +21,8 @@ static std::atomic<long long> g_gpuBatchRtCalls{0};
 static std::atomic<long long> g_gpuBatchSrvUnbinds{0};
 static std::atomic<long long> g_gpuBatchUavCalls{0};
 static std::atomic<long long> g_gpuBatchUavSaved{0};
+static std::atomic<long long> g_gpuBatchVpSaved{0};
+static std::atomic<long long> g_gpuBatchScissorSaved{0};
 
 #ifdef VERIFY_EQUIVALENCE
 static FStats g_vGpuBatch;
@@ -83,6 +88,87 @@ static uint32_t gpu_batch_ref_srv_mask(const uint8_t* immCtx, size_t cacheOff, u
         }
     }
     return refMask;
+}
+
+// G-P2 quick subset: zero-stale-state scissor/viewport dirty filtering using D3D11 user-mode RSGet* reads.
+static inline void gpu_apply_scissor_filtered(uint8_t* immCtx, const int32_t raw[4])
+{
+    if (!immCtx || !raw) return;
+    const uint8_t* rtv0 = *(const uint8_t* const*)(immCtx + 0x28);
+    ID3D11DeviceContext* d3dCtx = *(ID3D11DeviceContext**)(immCtx + 0x17B8);
+    if (!d3dCtx) {
+        if (o_CommandSetScissorRects && rtv0) {
+            struct ScissorCmd { uint32_t op; int32_t l, t, r, b; } sc = {3u, raw[0], raw[1], raw[2], raw[3]};
+            o_CommandSetScissorRects(immCtx, &sc);
+        }
+        return;
+    }
+    int32_t maxW = 0;
+    int32_t maxH = 0;
+    if (rtv0) {
+        const uint16_t mip = *(const uint16_t*)(immCtx + 0x90);
+        maxW = (int32_t)(*(const uint32_t*)(rtv0 + 0x40) >> mip);
+        maxH = (int32_t)(*(const uint32_t*)(rtv0 + 0x44) >> mip);
+    }
+    D3D11_RECT rc;
+    rc.left   = raw[0] > 0 ? raw[0] : 0;
+    rc.top    = raw[1] > 0 ? raw[1] : 0;
+    rc.right  = raw[2] < maxW ? raw[2] : maxW;
+    rc.bottom = raw[3] < maxH ? raw[3] : maxH;
+    if (rc.right < rc.left) { rc.left = 0; rc.right = 0; }
+    if (rc.bottom < rc.top) { rc.top = 0; rc.bottom = 0; }
+    *(D3D11_RECT*)(immCtx + 0x08) = rc;
+
+    UINT nSc = 2;
+    D3D11_RECT curSc[2] = {};
+    d3dCtx->RSGetScissorRects(&nSc, curSc);
+    if (nSc == 1u && memcmp(&curSc[0], &rc, sizeof(D3D11_RECT)) == 0) {
+        nt_add(g_gpuBatchScissorSaved, 1);
+        return;
+    }
+    d3dCtx->RSSetScissorRects(1u, &rc);
+}
+
+static inline void gpu_apply_viewport_filtered(ID3D11DeviceContext* d3dCtx, const int32_t raw[4],
+                                               float minDepth, float maxDepth)
+{
+    if (!d3dCtx || !raw) return;
+    D3D11_VIEWPORT vp;
+    vp.TopLeftX = (float)raw[0] + 0.5f;
+    vp.TopLeftY = (float)raw[1] + 0.5f;
+    vp.Width    = (float)(raw[2] - raw[0]);
+    vp.Height   = (float)(raw[3] - raw[1]);
+    vp.MinDepth = minDepth;
+    vp.MaxDepth = maxDepth;
+
+    UINT nVp = 2;
+    D3D11_VIEWPORT curVp[2] = {};
+    d3dCtx->RSGetViewports(&nVp, curVp);
+    if (nVp == 1u && memcmp(&curVp[0], &vp, sizeof(D3D11_VIEWPORT)) == 0) {
+        nt_add(g_gpuBatchVpSaved, 1);
+        return;
+    }
+    d3dCtx->RSSetViewports(1u, &vp);
+}
+
+static int64_t __fastcall hk_CommandSetScissorRects(void* immCtxPtr, const void* cmdPtr)
+{
+    feat_seen(F_GPU_BATCH);
+    uint8_t* a1 = (uint8_t*)immCtxPtr;
+    const uint8_t* a2 = (const uint8_t*)cmdPtr;
+    if (!a1 || !a2) return o_CommandSetScissorRects(immCtxPtr, cmdPtr);
+    gpu_apply_scissor_filtered(a1, (const int32_t*)(a2 + 4));
+    return 0;
+}
+
+static void __fastcall hk_CommandSetViewport(void* immCtxPtr, const int32_t* rect, float minDepth, float maxDepth)
+{
+    feat_seen(F_GPU_BATCH);
+    uint8_t* a1 = (uint8_t*)immCtxPtr;
+    if (!a1 || !rect) { o_CommandSetViewport(immCtxPtr, rect, minDepth, maxDepth); return; }
+    ID3D11DeviceContext* d3dCtx = *(ID3D11DeviceContext**)(a1 + 0x17B8);
+    if (!d3dCtx) { o_CommandSetViewport(immCtxPtr, rect, minDepth, maxDepth); return; }
+    gpu_apply_viewport_filtered(d3dCtx, rect, minDepth, maxDepth);
 }
 
 static int64_t __fastcall hk_CommandSetRenderTarget(void* immCtxPtr, const void* cmdPtr)
@@ -220,22 +306,18 @@ static int64_t __fastcall hk_CommandSetRenderTarget(void* immCtxPtr, const void*
 #endif
         const UINT numRtv = *(const UINT*)(a2 + 4);
         d3dCtx->OMSetRenderTargets(numRtv, rtvViews, dsvView);
+        // Keep immCtx+0x17B0 (all-RT-unbound flag checked by op 8/9) exact when SetRT changes bound views.
+        *(uint8_t*)(a1 + 0x17B0) = (numRtv == 0u && dsvView == nullptr && nTargets == 0u) ? 1u : 0u;
     }
 
     const uint8_t* rtv0 = (const uint8_t*)rtvTex[0];
-    const uint32_t w = rtv0 ? (*(const uint32_t*)(rtv0 + 72) >> rtvMip) : 0u;
-    const uint32_t h = rtv0 ? (*(const uint32_t*)(rtv0 + 76) >> rtvMip) : 0u;
-    struct ScissorCmd { uint32_t op; int32_t left, top, right, bottom; } sc = {3u, 0, 0, (int32_t)w, (int32_t)h};
-    o_CommandSetScissorRects(immCtxPtr, &sc);
-
-    D3D11_VIEWPORT vp = {};
-    vp.TopLeftX = 0.5f;
-    vp.TopLeftY = 0.5f;
-    vp.Width = (float)w;
-    vp.Height = (float)h;
-    vp.MinDepth = 0.0f;
-    vp.MaxDepth = 1.0f;
-    d3dCtx->RSSetViewports(1, &vp);
+    const int32_t rawRect[4] = {
+        0, 0,
+        rtv0 ? (int32_t)(*(const uint32_t*)(rtv0 + 72) >> rtvMip) : 0,
+        rtv0 ? (int32_t)(*(const uint32_t*)(rtv0 + 76) >> rtvMip) : 0
+    };
+    gpu_apply_scissor_filtered(a1, rawRect);
+    gpu_apply_viewport_filtered(d3dCtx, rawRect, 0.0f, 1.0f);
     return 0;
 }
 
@@ -334,10 +416,73 @@ static bool gpu_batch_install_uav_switch(uint8_t* base, uint32_t siteRva, uint8_
 static void gpu_batch_bind(const aob::Result& r)
 {
     kHookGpuSetRt.rva = r.gpuSetRt;
+    kHookGpuSetVp.rva = r.gpuSetVp;
     g_gpuSetScissorRva = r.gpuSetScissor;
     g_gpuUavLoop8Rva = r.gpuUavLoop8;
     g_gpuUavLoop9Rva = r.gpuUavLoop9;
     g_gpuUavExitRva = r.gpuUavExit;
+}
+
+static bool gpu_batch_install_inline(uint8_t* base, const HookDef& h, void* detour,
+                                     void* volatile** outSlot, void** outTramp, uint8_t** outTarget)
+{
+    uint8_t* target = base + h.rva;
+    if (!h.rva || !prologue_ok(base, h)) return false;
+    uint8_t* tramp = stub_alloc(base, 64);
+    if (!tramp) return false;
+    const uint8_t steal = h.steal;
+    memcpy(tramp, target, steal);
+    if (h.ripDispOff >= 0) {
+        int32_t disp = 0; memcpy(&disp, target + h.ripDispOff, 4);
+        const intptr_t abs = (intptr_t)(target + h.ripInsnEnd) + disp;
+        const intptr_t nd = abs - (intptr_t)(tramp + h.ripInsnEnd);
+        if (nd < INT32_MIN || nd > INT32_MAX) return false;
+        const int32_t nd32 = (int32_t)nd;
+        memcpy(tramp + h.ripDispOff, &nd32, 4);
+    }
+    write_abs_jmp(tramp + steal, target + steal);
+    size_t ro = steal + 14;
+    while (((uintptr_t)(tramp + ro + 6)) & 7) tramp[ro++] = 0xCC;
+    uint8_t* relay = tramp + ro;
+    write_abs_jmp(relay, detour);
+    int32_t rel = 0;
+    if (!rel32(target + 5, relay, &rel)) return false;
+    uint8_t patch[16];
+    patch[0] = 0xE9; memcpy(patch + 1, &rel, 4);
+    for (int i = 5; i < steal; ++i) patch[i] = 0xCC;
+    FlushInstructionCache(GetCurrentProcess(), tramp, ro + 14);
+    if (!patch_code(target, patch, steal)) return false;
+    *outSlot = (void* volatile*)(relay + 6);
+    *outTramp = tramp;
+    *outTarget = target;
+    return true;
+}
+
+static bool gpu_batch_install_raw(uint8_t* base, uint32_t rva, uint8_t steal, const uint8_t* expBytes,
+                                  void* detour, void* volatile** outSlot, void** outTramp, uint8_t** outTarget)
+{
+    if (!rva) return false;
+    uint8_t* target = base + rva;
+    if (memcmp(target, expBytes, steal) != 0) return false;
+    uint8_t* tramp = stub_alloc(base, 64);
+    if (!tramp) return false;
+    memcpy(tramp, target, steal);
+    write_abs_jmp(tramp + steal, target + steal);
+    size_t ro = steal + 14;
+    while (((uintptr_t)(tramp + ro + 6)) & 7) tramp[ro++] = 0xCC;
+    uint8_t* relay = tramp + ro;
+    write_abs_jmp(relay, detour);
+    int32_t rel = 0;
+    if (!rel32(target + 5, relay, &rel)) return false;
+    uint8_t patch[16];
+    patch[0] = 0xE9; memcpy(patch + 1, &rel, 4);
+    for (int i = 5; i < steal; ++i) patch[i] = 0xCC;
+    FlushInstructionCache(GetCurrentProcess(), tramp, ro + 14);
+    if (!patch_code(target, patch, steal)) return false;
+    *outSlot = (void* volatile*)(relay + 6);
+    *outTramp = tramp;
+    *outTarget = target;
+    return true;
 }
 
 static bool gpu_batch_install(uint8_t* base, const CpuCaps&)
@@ -378,52 +523,51 @@ static bool gpu_batch_install(uint8_t* base, const CpuCaps&)
 
     g_gpuBatchInstalled = false;
     o_CommandSetScissorRects = (PFN_CommandSetScissorRects)(base + g_gpuSetScissorRva);
-    // Install CommandSetRenderTarget inline hook manually so all 3 relay slots register together on F_GPU_BATCH.
-    uint8_t* target = base + kHookGpuSetRt.rva;
-    if (!prologue_ok(base, kHookGpuSetRt)) {
+    void* volatile* rtSlot = nullptr; void* rtTramp = nullptr; uint8_t* rtTarget = nullptr;
+    if (!gpu_batch_install_inline(base, kHookGpuSetRt, (void*)&hk_CommandSetRenderTarget, &rtSlot, &rtTramp, &rtTarget)) {
         logf("gpu_cmd_batch: CommandSetRenderTarget signature mismatch - NOT patched");
         return false;
     }
-    uint8_t* tramp = stub_alloc(base, 64);
-    if (!tramp) return false;
-    const uint8_t steal = kHookGpuSetRt.steal;
-    memcpy(tramp, target, steal);
-    write_abs_jmp(tramp + steal, target + steal);
-    size_t ro = steal + 14;
-    while (((uintptr_t)(tramp + ro + 6)) & 7) tramp[ro++] = 0xCC;
-    uint8_t* relay = tramp + ro;
-    write_abs_jmp(relay, (void*)&hk_CommandSetRenderTarget);
-    int32_t relRt = 0;
-    if (!rel32(target + 5, relay, &relRt)) return false;
-    uint8_t patch[16];
-    patch[0] = 0xE9; memcpy(patch + 1, &relRt, 4);
-    for (int i = 5; i < steal; ++i) patch[i] = 0xCC;
-    FlushInstructionCache(GetCurrentProcess(), tramp, ro + 14);
-    if (!patch_code(target, patch, steal)) return false;
-    o_CommandSetRenderTarget = (PFN_CommandSetRenderTarget)tramp;
+    o_CommandSetRenderTarget = (PFN_CommandSetRenderTarget)rtTramp;
 
     uint8_t* sw8 = nullptr; uint8_t* og8 = nullptr;
     uint8_t* sw9 = nullptr; uint8_t* og9 = nullptr;
     const bool ok8 = gpu_batch_install_uav_switch(base, g_gpuUavLoop8Rva, 9, g_gpuUavLoop8Rva + 9, g_gpuUavExitRva, stUav, &sw8, &og8);
     const bool ok9 = ok8 && gpu_batch_install_uav_switch(base, g_gpuUavLoop9Rva, 13, g_gpuUavLoop9Rva + 13, g_gpuUavExitRva, stUav, &sw9, &og9);
     if (!ok9) {
-        InterlockedExchangePointer((PVOID volatile*)(relay + 6), tramp);
+        InterlockedExchangePointer((PVOID volatile*)rtSlot, rtTramp);
         if (sw8) InterlockedExchangePointer((PVOID volatile*)(sw8 + 8), og8);
         logf("gpu_cmd_batch: UAV switch patch failed - reverted SetRT relay");
         return false;
     }
 
-    feat_add_slot(F_GPU_BATCH, (void* volatile*)(relay + 6), (void*)&hk_CommandSetRenderTarget, tramp);
+    feat_add_slot(F_GPU_BATCH, rtSlot, (void*)&hk_CommandSetRenderTarget, rtTramp);
     feat_add_slot(F_GPU_BATCH, (void* volatile*)(sw8 + 8), stUav, og8);
     feat_add_slot(F_GPU_BATCH, (void* volatile*)(sw9 + 8), stUav, og9);
-    feat_add_patch(F_GPU_BATCH, target, steal);
+    feat_add_patch(F_GPU_BATCH, rtTarget, kHookGpuSetRt.steal);
     feat_add_patch(F_GPU_BATCH, base + g_gpuUavLoop8Rva, 9);
     feat_add_patch(F_GPU_BATCH, base + g_gpuUavLoop9Rva, 13);
+
+    // G-P2 quick subset: optional Viewport/Scissor dirty-filter hooks (slots 4 and 5)
+    void* volatile* vpSlot = nullptr; void* vpTramp = nullptr; uint8_t* vpTarget = nullptr;
+    if (gpu_batch_install_inline(base, kHookGpuSetVp, (void*)&hk_CommandSetViewport, &vpSlot, &vpTramp, &vpTarget)) {
+        o_CommandSetViewport = (PFN_CommandSetViewport)vpTramp;
+        feat_add_slot(F_GPU_BATCH, vpSlot, (void*)&hk_CommandSetViewport, vpTramp);
+        feat_add_patch(F_GPU_BATCH, vpTarget, kHookGpuSetVp.steal);
+    }
+    static const uint8_t kScisPro[5] = {0x48, 0x89, 0x5C, 0x24, 0x08};
+    void* volatile* scSlot = nullptr; void* scTramp = nullptr; uint8_t* scTarget = nullptr;
+    if (gpu_batch_install_raw(base, g_gpuSetScissorRva, 5, kScisPro, (void*)&hk_CommandSetScissorRects, &scSlot, &scTramp, &scTarget)) {
+        o_CommandSetScissorRects = (PFN_CommandSetScissorRects)scTramp;
+        feat_add_slot(F_GPU_BATCH, scSlot, (void*)&hk_CommandSetScissorRects, scTramp);
+        feat_add_patch(F_GPU_BATCH, scTarget, 5);
+    }
+
     feat_ready(F_GPU_BATCH, true);
     feat_track(F_GPU_BATCH);
     g_gpuBatchInstalled = true;
-    logf("gpu_cmd_batch: installed (SetRT +0x%X, UAV8 +0x%X, UAV9 +0x%X -> exit +0x%X)",
-         kHookGpuSetRt.rva, g_gpuUavLoop8Rva, g_gpuUavLoop9Rva, g_gpuUavExitRva);
+    logf("gpu_cmd_batch: installed (SetRT +0x%X, Scissor +0x%X, VP +0x%X, UAV8 +0x%X, UAV9 +0x%X -> exit +0x%X)",
+         kHookGpuSetRt.rva, g_gpuSetScissorRva, kHookGpuSetVp.rva, g_gpuUavLoop8Rva, g_gpuUavLoop9Rva, g_gpuUavExitRva);
     return true;
 }
 
@@ -431,18 +575,21 @@ static bool gpu_batch_is_installed() { return g_gpuBatchInstalled; }
 
 static int gpu_batch_extra_json(char* dst, size_t cap)
 {
-    return snprintf(dst, cap, ", \"gpu_batch_rt\": %lld, \"gpu_batch_srv_unbinds\": %lld, \"gpu_batch_uav_calls\": %lld, \"gpu_batch_uav_saved\": %lld",
+    return snprintf(dst, cap,
+                    ", \"gpu_batch_rt\": %lld, \"gpu_batch_srv_unbinds\": %lld, \"gpu_batch_uav_calls\": %lld, \"gpu_batch_uav_saved\": %lld, \"gpu_batch_vp_saved\": %lld, \"gpu_batch_scissor_saved\": %lld",
                     g_gpuBatchRtCalls.load(std::memory_order_relaxed),
                     g_gpuBatchSrvUnbinds.load(std::memory_order_relaxed),
                     g_gpuBatchUavCalls.load(std::memory_order_relaxed),
-                    g_gpuBatchUavSaved.load(std::memory_order_relaxed));
+                    g_gpuBatchUavSaved.load(std::memory_order_relaxed),
+                    g_gpuBatchVpSaved.load(std::memory_order_relaxed),
+                    g_gpuBatchScissorSaved.load(std::memory_order_relaxed));
 }
 
 static void gpu_batch_log_res(const aob::Result& r)
 {
     if (r.ok[aob::T_GPU_BATCH])
-        logf("aob: gpu_batch SetRT +0x%X Scissor +0x%X UAV8 +0x%X UAV9 +0x%X Exit +0x%X",
-             r.gpuSetRt, r.gpuSetScissor, r.gpuUavLoop8, r.gpuUavLoop9, r.gpuUavExit);
+        logf("aob: gpu_batch SetRT +0x%X Scissor +0x%X VP +0x%X UAV8 +0x%X UAV9 +0x%X Exit +0x%X",
+             r.gpuSetRt, r.gpuSetScissor, r.gpuSetVp, r.gpuUavLoop8, r.gpuUavLoop9, r.gpuUavExit);
 }
 
 #ifdef VERIFY_EQUIVALENCE

@@ -23,3 +23,4 @@
 #include "gpu_query.h"
 #include "gpu_batch.h"
 #include "gpu_dlss.h"
+#include "bone_spin.h"

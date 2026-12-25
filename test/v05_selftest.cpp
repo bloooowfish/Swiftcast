@@ -1026,8 +1026,9 @@ int main(int argc, char** argv)
     test_pose_v07(base);
 
     char js[12288]; status_json(js, sizeof(js));
-    check(strstr(js, "\"resolved\": 25") && strstr(js, "worker_chain_wake") && strstr(js, "staging_pool") && strstr(js, "frustum_avx2"),
-          "status_json reports resolved=25, worker_chain_wake, staging_pool, frustum_avx2");
+    char wantRes[32]; snprintf(wantRes, sizeof(wantRes), "\"resolved\": %d", (int)aob::T_COUNT);
+    check(strstr(js, wantRes) && strstr(js, "worker_chain_wake") && strstr(js, "staging_pool") && strstr(js, "frustum_avx2"),
+          "status_json reports resolved=%d, worker_chain_wake, staging_pool, frustum_avx2", (int)aob::T_COUNT);
 
     printf("\nv05_selftest (%s %s): %s (%d failed checks)\n",
            argc > 1 && _stricmp(argv[1], "retail") == 0 ? "retail" : "bench", BUILD_KIND, g_fail ? "FAIL" : "PASS", g_fail);

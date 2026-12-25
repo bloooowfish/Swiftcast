@@ -191,11 +191,21 @@ static void cycle(int n, bool verbose)
     check(wr1.left == wr0.left && wr1.top == wr0.top && rc1.right == rc0.right && rc1.bottom == rc0.bottom,
           "cycle %d: TAB_BASIC -> TAB_DETAIL keeps exact window position and size", n);
     bool grpOk = (ui::GRP_COUNT == 5) &&
-                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 4 && ui::g_grpCount[2] == 2 && ui::g_grpCount[3] == 4 && ui::g_grpCount[4] == 6) &&
-                 (ui::g_grpHdrR[2].l > ui::g_grpHdrR[0].r);
+                 (ui::g_grpCount[0] == 8 && ui::g_grpCount[1] == 4 && ui::g_grpCount[2] == 3 && ui::g_grpCount[3] == 4 && ui::g_grpCount[4] == 6) &&
+                 (ui::g_grpHdrR[2].l > ui::g_grpHdrR[0].r) &&
+                 (ui::g_detailHintY + 20.0f <= ui::kWinH - 34.0f);
     for (int g = 0; g < ui::GRP_COUNT && grpOk; ++g)
         grpOk = ui::g_grpHdrR[g].r > ui::g_grpHdrR[g].l && ui::g_grpHdrR[g].b > ui::g_grpHdrR[g].t;
-    check(grpOk, "cycle %d: TAB_DETAIL has 5 group headers (8/4/2/4/6 features across 2 columns)", n);
+    check(grpOk, "cycle %d: TAB_DETAIL has 5 group headers (8/4/3/4/6 features across 2 columns, hintY=%.1f)", n, ui::g_detailHintY);
+    {
+        const int prevW = ui::g_warnCount;
+        ui::g_warnCount = 1;
+        ui::layout();
+        const bool warnFitOk = (ui::g_detailHintY + 20.0f <= ui::kWinH - 34.0f);
+        ui::g_warnCount = prevW;
+        ui::layout();
+        check(warnFitOk, "cycle %d: TAB_DETAIL fits inside 680x628 with mismatch banner active (no footer overlap)", n);
+    }
     // hover tooltip popover on a tile, then clear via WM_MOUSELEAVE (avoid TrackMouseEvent racing physical cursor)
     POINT sstPt = {};
     const bool hasSstPt = ui::hit_point(ui::H_TILE, F_SST, &sstPt);
@@ -610,8 +620,10 @@ int wmain(int argc, wchar_t** argv)
     g_latBefore = 3; g_latApplied = 2;
     sim_mixed();
     char st[8192]; status_json(st, sizeof(st));
-    if (!noGame)
-        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, "\"resolved\": 25"), "status json: Retail, 25 resolved (%zu bytes)", strlen(st));
+    if (!noGame) {
+        char wantRes[32]; snprintf(wantRes, sizeof(wantRes), "\"resolved\": %d", (int)aob::T_COUNT);
+        check(strstr(st, "\"exe\": \"Retail\"") && strstr(st, wantRes), "status json: Retail, %d resolved (%zu bytes)", (int)aob::T_COUNT, strlen(st));
+    }
     else {
         check(strstr(st, "\"resolved\": 0") != nullptr, "status json (--no-game): 0 resolved (%zu bytes)", strlen(st));
         for (int t = 0; t < aob::T_COUNT; ++t) {
@@ -1023,7 +1035,9 @@ int wmain(int argc, wchar_t** argv)
         // 2) subsequent launch: active (no issues)
         g_cfg.firstRun = 0;
         ui::format_startup_toast(t, ARRAYSIZE(t), b, ARRAYSIZE(b), &tone, &hold);
-        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, L"24/24") != nullptr;
+        wchar_t wantActive[16] = {};
+        swprintf_s(wantActive, L"%d/%d", (int)F_COUNT, (int)F_COUNT);
+        const bool sActive = tone == ui::TOAST_ON && hold == ui::kToastStartupMs && wcsstr(b, wantActive) != nullptr;
 
         // 3) subsequent launch: all off (no issues)
         for (int f = 0; f < F_COUNT; ++f) g_feat[f].on.store(0);

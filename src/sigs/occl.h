@@ -17,4 +17,9 @@ static const ConstCheck kOcclConsts[] = {
 static const Sig kPrep = {"PREP", 1,
     "4C 8B DC 49 89 5B 18 57 48 81 EC C0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 "
     "C4 48 89 44 24 60"};
+
+// C-C8: Write-only occlusion counters lock xadd dword ptr [rbx+0x2648], eax (2 hits)
+static const Sig kOcclXadd48 = {"OCCL_X48", 2, "F0 0F C1 83 48 26 00 00"};
+// C-C8: Write-only occlusion counters lock xadd dword ptr [rbx+0x264C], edi (2 hits)
+static const Sig kOcclXadd4C = {"OCCL_X4C", 2, "F0 0F C1 BB 4C 26 00 00"};
 } // namespace aobsig

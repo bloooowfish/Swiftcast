@@ -793,9 +793,78 @@ int main(int argc, char** argv)
     }
 #endif
 
+    // C-C3: BoneSpinlock multi-threaded contention + runtime toggle + VERIFY check
+    {
+        g_feat[F_BONESPIN].requested = 1;
+        check(bone_spin_install(base, {true, true, true, true}), "bone_spin_install succeeded");
+        // DONT_RESOLVE_DLL_REFERENCES leaves the game's IAT unresolved, so exercise SwitchToThread fallback offline.
+        o_BoneYieldThunk = nullptr;
+        auto fnSpin = (PFN_BoneSpinAcquire)(base + kHookBoneSpin.rva);
+        volatile long lock = 0;
+        long long sharedCounter = 0;
+        auto worker = [&](int iters) {
+            for (int i = 0; i < iters; ++i) {
+                fnSpin(&lock);
+                ++sharedCounter;
+                _InterlockedExchange(&lock, 0L);
+            }
+        };
+        std::vector<HANDLE> ths;
+        struct SpinCtx { PFN_BoneSpinAcquire fn; volatile long* lock; long long* ctr; };
+        SpinCtx sc = {fnSpin, &lock, &sharedCounter};
+        auto tproc = [](LPVOID p) -> DWORD {
+            auto* c = (SpinCtx*)p;
+            for (int i = 0; i < 5000; ++i) {
+                c->fn(c->lock);
+                ++(*c->ctr);
+                _InterlockedExchange(c->lock, 0L);
+            }
+            return 0;
+        };
+        for (int t = 0; t < 4; ++t) ths.push_back(CreateThread(nullptr, 0, tproc, &sc, 0, nullptr));
+        for (HANDLE h : ths) { WaitForSingleObject(h, INFINITE); CloseHandle(h); }
+        (void)worker;
+        check(sharedCounter == 20000 && lock == 0L, "C-C3 bone_spinlock 4-thread contention: counter=%lld/20000", sharedCounter);
+#ifdef VERIFY_EQUIVALENCE
+        const long long bsV0 = g_vBoneSpin.verified.load(), bsOk0 = g_vBoneSpin.ok.load(), bsMm0 = g_vBoneSpin.mismatches.load();
+        g_finTestCorrupt = 4194304u;
+        fnSpin(&lock);
+        _InterlockedExchange(&lock, 0L);
+        g_finTestCorrupt = 0;
+        check(bsV0 > 0 && bsOk0 == bsV0 && bsMm0 == 0 && g_vBoneSpin.mismatches.load() >= 1,
+              "VERIFY bone_spinlock: clean %lld/%lld mm=%lld, negative corrupt caught", bsOk0, bsV0, bsMm0);
+        g_vBoneSpin.mismatches.store(0);
+        g_verifyFail.store(false);
+#endif
+        check(feature_set(F_BONESPIN, false) == 1 && feature_set(F_BONESPIN, true) == 1,
+              "C-C3 bone_spinlock runtime OFF/ON toggle");
+    }
+
+    // C-C8: Occlusion 4 write-only lock xadd switch relays
+    {
+        g_cfg.occlSnap = 1;
+        g_feat[F_OCCLSNAP].requested = 1;
+        const bool snapOk = occl_snapshot_setup(base);
+        check(snapOk && g_occlXaddPatched == 4 && g_feat[F_OCCLSNAP].nslot == 4,
+              "C-C8 occl_snapshot installed 4 runtime-switchable lock xadd bypass relays (%d)", g_occlXaddPatched);
+        // Verify ON state jumps to site+8, OFF state jumps to relocated og stub with F0 0F C1
+        bool onOk = true, offOk = true;
+        for (int i = 0; i < 4; ++i) {
+            onOk = onOk && (*g_feat[F_OCCLSNAP].slot[i] == (void*)(base + g_res.occlXaddSites[i] + 8));
+        }
+        feature_set(F_OCCLSNAP, false);
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t* og = (const uint8_t*)*g_feat[F_OCCLSNAP].slot[i];
+            offOk = offOk && og && og[0] == 0xF0 && og[1] == 0x0F && og[2] == 0xC1;
+        }
+        feature_set(F_OCCLSNAP, true);
+        check(onOk && offOk, "C-C8 runtime toggle switches all 4 sites between skip (ON) and original lock xadd (OFF)");
+    }
+
     char js[12288]; status_json(js, sizeof(js));
-    check(strstr(js, "\"resolved\": 25") && strstr(js, "cull_opt") && strstr(js, "skinning_avx2"),
-          "status_json reports resolved=25, cull_opt, skinning_avx2");
+    char wantRes[32]; snprintf(wantRes, sizeof(wantRes), "\"resolved\": %d", (int)aob::T_COUNT);
+    check(strstr(js, wantRes) && strstr(js, "cull_opt") && strstr(js, "skinning_avx2") && strstr(js, "bone_spinlock"),
+          "status_json reports resolved=%d, cull_opt, skinning_avx2, bone_spinlock", (int)aob::T_COUNT);
 
     printf("\nv08_selftest (%s %s): %s (%d failed checks)\n",
            argc > 1 && _stricmp(argv[1], "retail") == 0 ? "retail" : "bench", BUILD_KIND, g_fail ? "FAIL" : "PASS", g_fail);

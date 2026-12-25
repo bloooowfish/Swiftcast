@@ -668,8 +668,11 @@ static void layout()
                        g_basicDlssTogR.l - 10.0f, g_basicDlssCard.t + 33.0f};
 
     // TAB_DETAIL (680x628): optional compact banner + 5 clickable group headers across 2 columns + 24 tiles + hint line
-    const float cgap = 12.0f, cw = (g_curW - 2 * kPad - cgap) / 2.0f, th = 26.0f, tgap = 3.0f;
+    const int maxRows = g_colCount[0] > g_colCount[1] ? g_colCount[0] : g_colCount[1];
     const bool detWarn = (g_warnCount > 0);
+    const float cgap = 12.0f, cw = (g_curW - 2 * kPad - cgap) / 2.0f;
+    const float th = (maxRows > 12) ? (detWarn ? 22.0f : 24.0f) : 26.0f;
+    const float tgap = (maxRows > 12 && detWarn) ? 2.0f : 3.0f;
     const float hdrH = detWarn ? 20.0f : 22.0f, hdrGap = 2.0f;
     const float detTop = detWarn ? 144.0f : 106.0f;
     const float grpGap = detWarn ? 7.0f : 9.0f;

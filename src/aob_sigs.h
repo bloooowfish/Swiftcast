@@ -21,3 +21,4 @@
 #include "sigs/skinning.h"
 #include "sigs/gpu_opt.h"
 #include "sigs/dlss.h"
+#include "sigs/bone_spin.h"

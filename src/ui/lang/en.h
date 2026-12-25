@@ -201,6 +201,7 @@ static constexpr LangStrings kLangEn = {
         .gpuShadow   = {L"Reuse Light Shadows",   L"Reuses unchanged nearby light shadows within the same frame instead of redrawing them."},
         .gpuQuery    = {L"Skip GPU Check Waits",  L"Checks graphics card progress without forcing unfinished work to flush and stall."},
         .gpuBatch    = {L"Batch Slot Cleanup",    L"Clears used graphics slots in grouped calls instead of one by one between render passes."},
+        .boneSpin    = {L"Smoother Bone Locks",   L"Waits lightly when animation threads share a lock instead of hammering CPU cache lines."},
     },
 };
 
