@@ -5,6 +5,7 @@
 #include "icm.h"
 #include "q40.h"
 #include "occl.h"
+#include "gpu_perceptual.h"
 #include "posttick.h"
 #include "pcb_wrap.h"
 #include "pcb_decode.h"
@@ -23,5 +24,4 @@
 #include "gpu_query.h"
 #include "gpu_batch.h"
 #include "gpu_dlss.h"
-#include "gpu_perceptual.h"
 #include "bone_spin.h"

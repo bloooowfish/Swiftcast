@@ -996,9 +996,9 @@ static void test_gpu_shadow(uint8_t* base)
     // M-3: Runtime OFF of BOTH copy & shadow keeps RtFrame relay active for 1 cleanup frame, frees pool, then detaches
     feature_set(F_GPU_COPY, false);
     feature_set(F_GPU_SHADOW, false);
-    const bool relayKept = (g_gpuExecNeedRelease.load() == 1) && (*g_gpuRtRelaySlot == g_gpuRtDetourPtr);
+    const bool relayKept = (g_gpuShadowNeedRelease.load() == 1) && (*g_gpuRtRelaySlot == g_gpuRtDetourPtr);
     ((PFN_GpuRtFrame)*g_gpuRtRelaySlot)(g_fakeImm, listSingle, _countof(listSingle));
-    const bool relayDetached = (g_shPoolCount == 0) && (g_gpuExecNeedRelease.load() == 0) &&
+    const bool relayDetached = (g_shPoolCount == 0) && (g_gpuShadowNeedRelease.load() == 0) &&
                                (*g_gpuRtRelaySlot == (void*)o_GpuRtFrame);
     check(relayKept && relayDetached,
           "M-3: GPU both-OFF keeps RtFrame relay 1 frame, frees pool, then detaches (kept=%d det=%d)",

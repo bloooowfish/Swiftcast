@@ -200,18 +200,20 @@ struct LangStrings {
     const wchar_t* msgDlssCustomFmt;
     const wchar_t* msgDlssBadDll;
 
-    // Extra Boost (opt-in perceptual GPU) tab
+    // Extra Boost (opt-in perceptual GPU/CPU) tab
     const wchar_t* boostTitle;
     const wchar_t* boostPillProtected;
     const wchar_t* boostDesc;
-    const wchar_t* boostHint;
     const wchar_t* boostV28Title;
     const wchar_t* boostV28Desc;
     const wchar_t* boostV28IvTitle;
     const wchar_t* boostV28IvLabels[3];
-    const wchar_t* boostProtectTitle;
-    const wchar_t* boostProtectModes;
-    const wchar_t* boostStatsFmt;
+    const wchar_t* boostCsmTitle;
+    const wchar_t* boostCsmDesc;
+    const wchar_t* boostRefractTitle;
+    const wchar_t* boostRefractDesc;
+    const wchar_t* boostCrowdTitle;
+    const wchar_t* boostCrowdDesc;
     const wchar_t* boostStateReady;
     const wchar_t* boostStateOn;
     const wchar_t* boostStateOff;
@@ -261,10 +263,12 @@ constexpr bool lang_complete(const LangStrings& l)
         && l.dlssRcasTitle && l.dlssRcasSharp && l.dlssRcasMotion && l.dlssRcasDesc
         && l.msgDlssSaved && l.msgDlssRestart && l.msgDlssCustomFmt && l.msgDlssBadDll
         && l.boostTitle && l.boostPillProtected
-        && l.boostDesc && l.boostHint && l.boostV28Title && l.boostV28Desc
+        && l.boostDesc && l.boostV28Title && l.boostV28Desc
         && l.boostV28IvTitle && l.boostV28IvLabels[0] && l.boostV28IvLabels[1] && l.boostV28IvLabels[2]
-        && l.boostProtectTitle && l.boostProtectModes
-        && l.boostStatsFmt && l.boostStateReady && l.boostStateOn && l.boostStateOff
+        && l.boostCsmTitle && l.boostCsmDesc
+        && l.boostRefractTitle && l.boostRefractDesc
+        && l.boostCrowdTitle && l.boostCrowdDesc
+        && l.boostStateReady && l.boostStateOn && l.boostStateOff
         && l.boostStateSkipped && l.boostStateOverwritten && l.boostStateStandby
         && l.msgBoostSaved && l.msgBoostUnavailable;
 #define SWIFTCAST_FT_CHK(E, fld, ...) && l.feat.fld.name && l.feat.fld.desc

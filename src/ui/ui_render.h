@@ -760,8 +760,26 @@ static void paint_boost()
     const bool v28Inst = g_p.v28Installed;
     const bool v28Int = v28Inst && v28_intact();
     const bool v28Ctrl = v28Res && (!v28Inst || v28Int);
+
+    const bool csmRes = g_p.csmResolved;
+    const bool csmInst = g_p.csmInstalled;
+    const bool csmInt = csmInst && csm_intact() && gpu_exec_perceptual_intact();
+    const bool csmCtrl = csmRes && (!csmInst || csmInt);
+
+    const bool refractRes = g_p.refractResolved;
+    const bool refractInst = g_p.refractInstalled;
+    const bool refractInt = refractInst && gpu_exec_perceptual_intact();
+    const bool refractCtrl = refractRes && (!refractInst || refractInt);
+
+    const bool crowdRes = g_p.crowdResolved;
+    const bool crowdInst = g_p.crowdInstalled;
+    const bool crowdInt = crowdInst && crowd_anim_host_ready();
+    const bool crowdCtrl = crowdRes && (!crowdInst || crowdInt);
+
     const uint32_t bMask = g_p.activeBypassMask.load(std::memory_order_relaxed);
-    const bool anyOn = (g_wantV28 != 0 && v28Ctrl);
+    const bool anyBoostOn = (g_wantV28 != 0 && v28Ctrl) || (g_wantCsm != 0 && csmCtrl) ||
+                            (g_wantRefract != 0 && refractCtrl) || (g_wantCrowd != 0 && crowdCtrl);
+    const bool protNow = (anyBoostOn && bMask != 0);
 
     auto draw_seg = [&](const RectF4& r, int id, const wchar_t* lbl, bool sel, bool en, bool first, bool last) {
         const bool hot = en && hit_is(id);
@@ -784,18 +802,36 @@ static void paint_boost()
         else { *outTxt = S().boostStateOff; *outCol = g_th.text3; }
     };
 
-    // Card 0: Overview
+    auto draw_option_card = [&](const RectF4& C, int id, const wchar_t* title, const wchar_t* desc,
+                                bool res, bool inst, bool intact, bool ctrl, int want, int8_t act, float knob) {
+        const bool hot = ctrl && hit_is(id);
+        fill_rr(C, 8, hot ? (g_press == id ? g_th.card : g_th.cardHover) : g_th.card);
+        stroke_rr(C, 8, g_th.stroke);
+        if (g_focus == id) focus_ring(C, 8);
+        const float lx = C.l + 16.0f, rx = C.r - 16.0f;
+        toggle(rx - 40.0f, C.t + 12.0f, 40.0f, 20.0f, ctrl ? knob : 0.0f, ctrl);
+        const wchar_t* sp = nullptr; D2D1_COLOR_F sc = g_th.text3;
+        state_pill(res, inst, intact, want, &sp, &sc);
+        const float pw = pill(rx - 50.0f, C.t + 11.0f, sp, sc, g_gx.sm, true, 22.0f);
+        if (act >= 0)
+            circle(lx + 4.0f, C.t + 22.0f, 3.0f, act > 0 ? g_th.ok : g_th.text3);
+        const float txOff = (act >= 0) ? 14.0f : 0.0f;
+        text(g_gx.name, title, lx + txOff, C.t + 10.0f, rx - 58.0f - pw, C.t + 34.0f, ctrl ? g_th.text : g_th.text3);
+        text(g_gx.bodyWrap, desc, lx, C.t + 36.0f, rx, C.b - 6.0f, g_th.text2);
+    };
+
+    // Card 0: Overview (accent protection pill shown ONLY when anyBoostOn && bMask != 0)
     {
         const RectF4& C = g_boostCard[0];
         fill_rr(C, 8, g_th.card);
-        stroke_rr(C, 8, g_th.stroke);
+        stroke_rr(C, 8, protNow ? D2D1::ColorF(g_th.accent.r, g_th.accent.g, g_th.accent.b, 0.55f) : g_th.stroke);
         const float lx = C.l + 16.0f, rx = C.r - 16.0f;
-        text(g_gx.name, S().boostTitle, lx, C.t + 10.0f, rx, C.t + 34.0f, g_th.text);
-        text(g_gx.body, S().boostDesc, lx, C.t + 38.0f, rx, C.t + 56.0f, g_th.text2);
-        text(g_gx.sm, S().boostHint, lx, C.t + 57.0f, rx, C.b - 6.0f, g_th.text3);
+        const float pw = protNow ? (pill(rx, C.t + 8.0f, S().boostPillProtected, g_th.accent, g_gx.sm, true, 20.0f) + 10.0f) : 0.0f;
+        text(g_gx.name, S().boostTitle, lx, C.t + 7.0f, rx - pw, C.t + 29.0f, g_th.text);
+        text(g_gx.bodyWrap, S().boostDesc, lx, C.t + 31.0f, rx, C.b - 4.0f, g_th.text2);
     }
 
-    // Card 1: G-P0 Smart Local Light Shadows (VIEW_28)
+    // Card 1: Option 1 - Smart Local Light Shadows (VIEW_28 + 2/3/4 frame interval)
     {
         const RectF4& C = g_boostCard[1];
         const int id = H_BOOST_V28 * 100;
@@ -805,15 +841,15 @@ static void paint_boost()
         stroke_rr(C, 8, g_th.stroke);
         if (g_focus == id) focus_ring(g_boostV28TogR, 8);
         const float lx = C.l + 16.0f, rx = C.r - 16.0f;
-        toggle(rx - 40.0f, C.t + 16.0f, 40.0f, 20.0f, v28Ctrl ? g_boostV28Knob : 0.0f, v28Ctrl);
+        toggle(rx - 40.0f, C.t + 12.0f, 40.0f, 20.0f, v28Ctrl ? g_boostV28Knob : 0.0f, v28Ctrl);
         const wchar_t* sp = nullptr; D2D1_COLOR_F sc = g_th.text3;
         state_pill(v28Res, v28Inst, v28Int, g_wantV28, &sp, &sc);
-        const float pw = pill(rx - 50.0f, C.t + 15.0f, sp, sc, g_gx.sm, true, 22.0f);
+        const float pw = pill(rx - 50.0f, C.t + 11.0f, sp, sc, g_gx.sm, true, 22.0f);
         if (g_boostV28Act >= 0)
-            circle(lx + 4.0f, C.t + 26.0f, 3.0f, g_boostV28Act > 0 ? g_th.ok : g_th.text3);
+            circle(lx + 4.0f, C.t + 22.0f, 3.0f, g_boostV28Act > 0 ? g_th.ok : g_th.text3);
         const float txOff = (g_boostV28Act >= 0) ? 14.0f : 0.0f;
-        text(g_gx.name, S().boostV28Title, lx + txOff, C.t + 14.0f, rx - 58.0f - pw, C.t + 38.0f, v28Ctrl ? g_th.text : g_th.text3);
-        text(g_gx.bodyWrap, S().boostV28Desc, lx, C.t + 46.0f, rx, g_boostV28TogR.b - 6.0f, g_th.text2);
+        text(g_gx.name, S().boostV28Title, lx + txOff, C.t + 10.0f, rx - 58.0f - pw, C.t + 34.0f, v28Ctrl ? g_th.text : g_th.text3);
+        text(g_gx.bodyWrap, S().boostV28Desc, lx, C.t + 37.0f, rx, g_boostV28TogR.b - 2.0f, g_th.text2);
 
         const bool ivEn = v28Ctrl && g_wantV28 != 0;
         text(g_gx.body, S().boostV28IvTitle, lx, g_boostIvR[0].t, g_boostIvR[0].l - 12.0f, g_boostIvR[0].b, ivEn ? g_th.text : g_th.text3);
@@ -821,22 +857,17 @@ static void paint_boost()
             draw_seg(g_boostIvR[i], H_BOOST_V28_IV * 100 + i, S().boostV28IvLabels[i], g_wantV28Iv == (i + 2), ivEn, i == 0, i == 2);
     }
 
-    // Card 2: Automatic Full-Quality Protection & Live Counters
-    {
-        const RectF4& C = g_boostCard[2];
-        const bool protNow = (anyOn && bMask != 0);
-        fill_rr(C, 8, g_th.card);
-        stroke_rr(C, 8, protNow ? D2D1::ColorF(g_th.accent.r, g_th.accent.g, g_th.accent.b, 0.55f) : g_th.stroke);
-        const float lx = C.l + 16.0f, rx = C.r - 16.0f;
-        const float pw = protNow ? (pill(rx, C.t + 14.0f, S().boostPillProtected, g_th.accent, g_gx.sm, true, 22.0f) + 10.0f) : 0.0f;
-        text(g_gx.name, S().boostProtectTitle, lx, C.t + 14.0f, rx - pw, C.t + 36.0f, g_th.text);
-        text(g_gx.body, S().boostProtectModes, lx, C.t + 42.0f, rx, C.t + 64.0f, g_th.text2);
-        wchar_t stats[192];
-        _snwprintf_s(stats, _countof(stats), _TRUNCATE, S().boostStatsFmt,
-                     g_p.v28Skips.load(std::memory_order_relaxed),
-                     g_p.bypassFrames.load(std::memory_order_relaxed));
-        text(g_gx.sm, stats, lx, C.t + 70.0f, rx, C.b - 10.0f, g_th.text3);
-    }
+    // Card 2: Option 2 - Distant Sun Shadow Pacing (CSM2+3)
+    draw_option_card(g_boostCard[2], H_BOOST_CSM * 100, S().boostCsmTitle, S().boostCsmDesc,
+                     csmRes, csmInst, csmInt, csmCtrl, g_wantCsm, g_boostCsmAct, g_boostCsmKnob);
+
+    // Card 3: Option 3 - Refraction Copy Coalescing (CB.0)
+    draw_option_card(g_boostCard[3], H_BOOST_REFRACT * 100, S().boostRefractTitle, S().boostRefractDesc,
+                     refractRes, refractInst, refractInt, refractCtrl, g_wantRefract, g_boostRefractAct, g_boostRefractKnob);
+
+    // Card 4: Option 4 - Distant Crowd Animation Pacing
+    draw_option_card(g_boostCard[4], H_BOOST_CROWD * 100, S().boostCrowdTitle, S().boostCrowdDesc,
+                     crowdRes, crowdInst, crowdInt, crowdCtrl, g_wantCrowd, g_boostCrowdAct, g_boostCrowdKnob);
 }
 
 static void paint(HWND h, HDC dstDC)

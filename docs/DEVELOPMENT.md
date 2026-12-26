@@ -2,7 +2,7 @@
 
 # Swiftcast Technical Reference
 
-This document provides a code-level engineering reference for Swiftcast's architecture, all 25 lossless optimizations (21 CPU kernels/scheduling/synchronization improvements + 4 D3D11 GPU pipeline optimizations), the standalone opt-in perceptual GPU boost with 4-way auto-bypass, the standalone native NVIDIA NGX DLSS bridge and HUD-less RCAS pass, DXGI frame latency limiting, and the 5-tab Direct2D system tray UI — including **stock inefficiencies, implementation details, engineering pitfalls and fixes, equivalence verification, and empirical benchmark results**.
+This document provides a code-level engineering reference for Swiftcast's architecture, all 25 lossless optimizations (21 CPU kernels/scheduling/synchronization improvements + 4 D3D11 GPU pipeline optimizations), the standalone opt-in Extra Boost suite (4 non-menu options) with 4-way auto-bypass, the standalone native NVIDIA NGX DLSS bridge and HUD-less RCAS pass, DXGI frame latency limiting, and the 5-tab Direct2D system tray UI — including **stock inefficiencies, implementation details, engineering pitfalls and fixes, equivalence verification, and empirical benchmark results**.
 
 ## Contents
 - [0. Core Architecture & Engineering Principles](#0-core-architecture--engineering-principles)
@@ -41,7 +41,7 @@ This document provides a code-level engineering reference for Swiftcast's archit
   - [4.2 gpu_shadow_cache](#42-gpu_shadow_cache-local-light-dynamic-shadow-cache)
   - [4.3 gpu_query_dnf](#43-gpu_query_dnf-non-flushing-gpu-query-poll)
   - [4.4 gpu_cmd_batch](#44-gpu_cmd_batch-bitmask-driven-srvuav-batched-unbinds--viewportscissor-filtering)
-  - [4.5 Opt-In Perceptual GPU Boost & 4-Way Auto-Bypass](#45-opt-in-perceptual-gpu-boost--4-way-auto-bypass)
+  - [4.5 Opt-In Extra Boost Suite (4 Non-Menu Options) & 4-Way Auto-Bypass](#45-opt-in-extra-boost-suite-4-non-menu-options--4-way-auto-bypass)
 - [5. Native NVIDIA NGX DLSS Bridge & HUD-Less RCAS](#5-native-nvidia-ngx-dlss-bridge--hud-less-rcas)
   - [5.1 Stock Pipeline Layout & OptiScaler Auto-Yield](#51-stock-pipeline-layout--optiscaler-auto-yield)
   - [5.2 Driver OTA Discovery, Cache Staging & Preloaded-Module Bug Fix](#52-driver-ota-discovery-cache-staging--preloaded-module-bug-fix)
@@ -63,7 +63,7 @@ This document provides a code-level engineering reference for Swiftcast's archit
 - **Strict Static PE Import Boundary (`GDI32.dll`, `KERNEL32.dll`, `USER32.dll`)**:
   - CI (`.github/workflows/ci.yml`) and release workflows (`.github/workflows/release-please.yml`) parse the PE import directory of every compiled DLL and assert it equals `['GDI32.dll', 'KERNEL32.dll', 'USER32.dll']`.
   - System DLLs used by the tray UI and helpers (`shell32.dll`, `ole32.dll`, `d2d1.dll`, `dwrite.dll`, `dwmapi.dll`, `comdlg32.dll`, `advapi32.dll`) are dynamically loaded with full `GetSystemDirectoryW` paths via `LoadLibraryW` + `GetProcAddress`.
-  - GPU optimizations (`gpu_exec.h`, `gpu_query.h`, `gpu_batch.h`), the DLSS bridge (`gpu_dlss.h`), and RCAS (`gpu_dlss_rcas.h`) call COM vtables directly on game-owned `ID3D11Device*` / `ID3D11DeviceContext*` / `ID3D11Resource*` pointers with zero static `d3d11.lib`, `dxgi.lib`, or `nvngx` imports.
+  - GPU optimizations (`gpu_exec.h`, `gpu_query.h`, `gpu_batch.h`), the DLSS bridge (`gpu_dlss.h`), and RCAS (`gpu_dlss_rcas.h`) call COM vtables directly on game-owned `ID3D11Device*` / `ID3D11DeviceContext*` / `ID3D11Resource*` pointers with zero static `d3d11.lib`, `dxgi.lib`, or `nvngx` imports. Both `gpu_csm_depth_blit_shaders.h` and `gpu_dlss_rcas_cs.h` embed offline-precompiled DXBC bytecode so `d3dcompiler_47.dll` is never loaded or imported at runtime.
 
 ### 0.2 Structurally Verified AOB Resolver (27 Targets)
 No hardcoded build addresses exist anywhere in `src/`. `src/aob.h` and `src/sigs/*.h` resolve all 27 targets (`SWIFTCAST_TARGETS`: 25 lossless feature/helper targets plus `T_BONESPIN` and `T_GPU_V28`, `T_COUNT = 27`) using **structural validation beyond raw byte matching**:
@@ -73,7 +73,7 @@ No hardcoded build addresses exist anywhere in `src/`. `src/aob.h` and `src/sigs
    - `T_GPU_EXEC`: confirms `RenderThread_Frame +0x10C` calls `ExecuteCommands`.
    - `T_GPU_QUERY`: cross-checks `QueryRingPoll`'s `Device*` global equals `ExecuteCommands`'s `Device*` global.
    - `T_GPU_DLSS`: validates `Dlss.UpdateSettings +0x17 -> Dlss.Init +0x32 -> NGX_Init` and the `+0x238 ReleaseFeature` entry point.
-   - `T_GPU_V28`: validates `evBypassOk` (Cutscene + GPose predicate calls in `ShadowManager.UpdateShadows`), `ShadowView28_RenderSlot`, and `ShadowConfig` per-slot DSV offset (`+0x62` Retail / `+0x66` Bench). If `evBypassOk` fails, `T_GPU_V28` fails-safe to `SKIPPED`.
+   - `T_GPU_V28`: validates `evBypassOk` (Cutscene + GPose predicate calls in `ShadowManager.UpdateShadows`), `ShadowView28_RenderSlot`, and `ShadowConfig` per-slot DSV offset (`+0x62` Retail / `+0x66` Bench). If `evBypassOk` fails, `T_GPU_V28` fails-safe to `SKIPPED`. Separately, `resolve_gpu_csm()` validates `csmOk` (`P_SHADOW_CSM_VF6` plus the `+0x1CD -> Camera_Base::UpdateConstants` 7-byte `40 55 57 48 8D AC 24` prologue check) while keeping `T_COUNT = 27`.
    - `T_BONESPIN`: locates the spinlock acquire entry and its stock yield thunk call target.
    - `T_ICM` vs `T_RAYTRI`: disambiguates twin loops by verifying whether they call `SST2` or `IntersectRayTriangleWithNormal`.
    - `T_CMDSORT`: confirms both `GatherCommands` sort call sites target the same function.
@@ -613,20 +613,30 @@ while (pending) {
 
 - **Observed Behavior**: Saves `1,025,810 / 3,259,670` (**`31.5%`**, CPU+GPU Full `1,096,197`) CS UAV unbind calls plus `640,815` batched SRV unbinds per benchmark run, and millions of redundant viewport/scissor calls per live Retail session.
 
-### 4.5 Opt-In Perceptual GPU Boost & 4-Way Auto-Bypass
-Standalone subsystem (`src/features/gpu_perceptual.h`, outside `SWIFTCAST_FEATURES`) designed for GPU-heavy lighting scenes without altering any in-game graphics quality presets. Every option defaults strictly **OFF** (`gpu_v28_shadow_throttle=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`), installs a passive-standby `make_switch` relay pointing to `tramp` when OFF, and stays forced OFF in `VERIFY_EQUIVALENCE`. (An earlier prototype that switched `GTAO: High` to `GTAO: Standard` was removed in `v1.3.1` because it duplicated an in-game graphics option.)
+### 4.5 Opt-In Extra Boost Suite (4 Non-Menu Options) & 4-Way Auto-Bypass
+Standalone subsystem (`src/features/gpu_perceptual.h`, coordinated with `gpu_exec.h` and `skinning.h`, outside `SWIFTCAST_FEATURES`) designed for GPU- and crowd-heavy scenes without lowering any in-game graphics menu option and **without hiding housing furniture or indirect lights** (respecting Square Enix's Patch `7.51` display-culling rollback and indirect-lighting behavior). Every option defaults strictly **OFF** (`gpu_v28_shadow_throttle=0`, `gpu_v28_moving_interval=2`, `gpu_csm_far_throttle=0`, `gpu_refract_coalesce=0`, `cpu_crowd_anim_throttle=0`, `gpu_perceptual_auto_bypass=1`), installs passive-standby relays when OFF, and stays forced OFF in `VERIFY_EQUIVALENCE`. (An earlier prototype that switched `GTAO: High` to `GTAO: Standard` was removed in `v1.3.1` because it duplicated an in-game graphics option.)
 
-- **Smart Local Light Shadows (`gpu_v28_shadow_throttle`)**:
-  - Hooks `ShadowView28_RenderSlot` (`VIEW_64..83`) while leaving `ShadowView28_Dispatch` returning `1` so shadowed lighting shaders remain selected without popping.
-  - Guards on dedicated per-slot DSV allocation (`per_slot_dsv != 0` at `shadowCfg + 0x62` Retail / `+0x66` Bench).
-  - Skips unchanged static local-light shadow redraws with a `~32`-frame staggered heartbeat, spaces refreshes at `2`/`3`/`4`-frame intervals while `dirty_objs > 0` (`ShadowManager + 0x4B8`) followed by a crisp settle render when `dirty_objs -> 0`, and includes a same-frame repeat guard for `C5.0`.
-  - Invalidates immediately on any light pointer, DSV resource, flags/type, position/rotation/scale, range, or `resScale` delta. Converts the engine's `0/1` double-buffer `mapFrameIdx` into a lock-free monotonic 32-bit frame counter (`frameClock`) so multi-frame intervals, heartbeats, and bypass cooldowns track actual rendered frames accurately.
+1. **Smart Local Light Shadows (`gpu_v28_shadow_throttle`)**:
+   - Hooks `ShadowView28_RenderSlot` (`VIEW_64..83`) while leaving `ShadowView28_Dispatch` returning `1` so shadowed lighting shaders remain selected without popping.
+   - Guards on dedicated per-slot DSV allocation (`per_slot_dsv != 0` at `shadowCfg + 0x62` Retail / `+0x66` Bench).
+   - Skips unchanged static local-light shadow redraws with a `~32`-frame staggered heartbeat, spaces refreshes at `2`/`3`/`4`-frame intervals while `dirty_objs > 0` (`ShadowManager + 0x4B8`) followed by a crisp settle render when `dirty_objs -> 0`, and includes a same-frame repeat guard for `C5.0`.
+   - Invalidates immediately on any light pointer, DSV resource, flags/type, position/rotation/scale, range, or `resScale` delta. Converts the engine's `0/1` double-buffer `mapFrameIdx` into a lock-free monotonic 32-bit frame counter (`frameClock`).
+2. **Distant Sun Shadow Pacing (`gpu_csm_far_throttle`)**:
+   - Hooks `CSM` camera virtual method `vf6` (`kShadowCsmVf6`, validated `csmOk` alongside `Camera_Base::UpdateConstants` 7-byte prologue `40 55 57 48 8D AC 24` without changing `T_COUNT == 27`).
+   - Leaves near cascades `CSM0` and `CSM1` 100% `1/1`. Alternates `CSM2` (even refresh / odd freeze) and `CSM3` (odd refresh / even freeze), freezing `[cam+0x10..0x9B]` and calling `UpdateConstants` on reused frames via a main-to-render double-buffer plan (`csmBufPlan[1 - (dev[+0x900] & 1)][slot]`).
+   - Caches full-atlas depth snapshots (`CopyResource`) in 2 persistent textures and restores only the reused cascade strip via a precompiled `SV_Depth` shader (`gpu_csm_snapshot_slot` / `gpu_csm_restore_tile`), saving and restoring all touched D3D11 pipeline state objects.
+3. **Refraction Copy Coalescing (`gpu_refract_coalesce`)**:
+   - Scoped across the `CB.*` translucent/refraction pass (`CB.0..CB.C`, `(key & 0xFF000000u) == 0xCB000000u`) using an 8-entry table (`g_refractTab`).
+   - Executes the 1st full copy, coalesces subsequent identical `(dst, dstSub, src, srcSub)` copies across `CB.0 -> CB.4 -> CB.8 -> CB.C` even after draws to `src`, preserves 100% of draws, invalidates on clears/writes to `dst` (not `src`), and leaves copies outside `0xCB` untouched.
+4. **Distant Crowd Animation Pacing (`cpu_crowd_anim_throttle`)**:
+   - Lives inside `src/features/skinning.h` (`namespace crowd_anim`, `#ifndef VERIFY_EQUIVALENCE`) factoring `dst = worldRows * (BoneModel * InvBind)` via `crowd_build_local` + `crowd_apply_world` (exact for both `transpose4x3 == 0` and `1` using 16-byte-safe loads/stores across the 48-byte stride).
+   - Uses a lazy `HeapAlloc` 16-shard x 32-slot cache (static `SRWLOCK_INIT`, zero allocation while OFF; freed in `crowd_anim_shutdown()` on detach). Reuses same-frame multi-view bone math across all distances (3-bone `flags0` + `ms0` fingerprint validating bone indices against `hkaSkeleton + 0x30`, `*(pose0) + 0x30`, while keeping `hkaPose + 0x38` `syncWord38` separate as the sync flag word) and alternate-frame `1/2` bone math only when view-space distance `>= 22m`, always updating `worldRows` and running `calcBoneFn` outside locks. Safely bypasses multi-pose (`boneIdx >> 12 != 0`) and `count > 256`.
 - **4-Way Automatic `1/1` Quality Bypass (`eval_bypass_mask` + `note_camera`)**:
-  - Evaluated once per frame and cached lock-free in `bypassCache`, automatically restoring full stock quality during:
+  - Evaluated once per frame and cached lock-free in `bypassCache`, automatically restoring full stock quality and invalidating cached histories (`v28ResetGen`, `csmResetGen`, `crowdResetGen`) across all 4 options during:
     1. **Cutscenes** (`ShadowManager+0x1ED` + `EventFramework::IsInCutscene`),
     2. **Group Pose (`/gpose`)** (`UIModule::IsInGPose`),
     3. **High-Res / Supersampled Captures** (`Device+0x7A` resize request, resolution transitions, or `SwapChain > ClientRect + 16 px` with a `180`-frame settle cooldown),
-    4. **Camera Cuts** (`dot < 0.85` or `|dc3w| > 3.0` on `CullingManager+0x25B0` with a `4`-frame cooldown and `VIEW_28` history reset).
+    4. **Camera Cuts** (`dot < 0.85` or `|dc3w| > 3.0` on `CullingManager+0x25B0` with a `4`-frame cooldown; fires whenever any of the 4 options is ON).
 
 ---
 
@@ -712,8 +722,8 @@ The optional tray UI (`ui_tray=1`, `src/ui/ui_*.h`) renders on a low-priority th
 
 - **Fixed `680 x 628 DIP` 5-Tab Window (`ui_state.h`, `ui_render.h`)**:
   - `General (TAB_BASIC)`: Clean 3-card layout with the `Performance Optimization` master toggle card, 5 clickable `Categories` rows (batch-toggling live and next-launch features) plus the `DLSS Enhancement` summary/toggle row, and the `Input Latency` card (the redundant bottom system strip was removed). The `dxgi_status()` pill shows plain states (`Active`/`Pending`/`Game Default`/`Restart needed`).
-  - `Details (TAB_DETAIL)`: 2 columns, 5 clickable group headers, and 25 individual tiles (`Scene Rendering` 8, `Graphics Card` 4, `Memory & Multitasking` 2, `Character Animation` 5, `Terrain & Collision` 6) with plain-language titles and tooltips.
-  - `Extra Boost (TAB_BOOST)`: 3-card layout with an overview card explaining GPU-bound scope (no confusing top-right on/off badge), live toggle for `Smart Local Light Shadows` (with `2`/`3`/`4`-frame `Moving Refresh` selector), and `Automatic Quality Protection & Live Status` (displaying the `Full Quality Active` accent pill only while actively bypassing, alongside live shadow-skip and protected-frame counters). Isolated from the lossless master toggle, batch toggles, and global hotkey; resets to `0/2` on two-step `Reset Defaults`.
+  - `Details (TAB_DETAIL)`: 2 columns, 5 clickable group headers, and 25 individual tiles (`Scene Rendering` 8, `Graphics Card` 4, `Memory & Multitasking` 3, `Character Animation` 4, `Terrain & Collision` 6) with plain-language titles and tooltips.
+  - `Extra Boost (TAB_BOOST)`: 5-card compact layout (`g_boostCard[0..4]`) fitting inside `680 x 628 DIP` even when the mismatch banner is active: an overview card (showing the `Full Quality Active` accent pill only when `anyBoostOn && bMask != 0`, with no misleading off badge) plus 4 independent opt-in toggle cards (`Smart Local Light Shadows` with `2`/`3`/`4`-frame selector, `Distant Sun Shadow Pacing`, `Refraction Copy Coalescing`, `Distant Crowd Animation Pacing`). All 4 are isolated from the lossless master toggle, batch toggles, and global hotkey; two-step `Reset Defaults` resets all 4 to `0` (interval `2`).
   - `DLSS (TAB_DLSS)`: `DLSS Version` (`NVIDIA Driver`/`Game Built-in`/`Custom File` + Browse), `Dynamic Resolution` (`Fixed Scale (Rec.)`/`Game Setting`), 8 upscaling modes, `Render Scale` (`33-100%`, default `75%`), `Quality Preset` (`Auto`/`C`/`E`/`J`/`K`/`L`/`M`), `Screen Sharpening (Excludes UI)` (`Strength` / `Motion Clarity` shown as integer `%`), and live status (`OptiScaler Detected`, `Restart Needed`, active resolution).
   - `Info (TAB_INFO)`: Version/language (`Auto`/`Korean`/`English`), Open Logs, Copy Diagnostics, two-step Reset Defaults, and legal notice. Internal engineering telemetry (`SOURCE_HASH`, `AOB 27/27`, raw DXGI queue counters `before`/`applied`/`flip`/`wantLat`, perceptual state/counters, detected OptiScaler filenames, and overwriter module names) is reserved for `Copy Diagnostics` (`format_diag()`) and log files rather than cluttering the UI.
 - **Activity Dots (`feat_seen` / `feat_activity`)**: Cache-line-isolated byte flags set via read-then-write (`if (!seen) seen = 1`) with zero atomics/locks, polled every second by the UI thread.
