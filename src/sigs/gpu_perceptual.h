@@ -15,4 +15,10 @@ static const Sig kShadowV28Disp = {"SHADOW_V28_DISP", 1,
     "02 48 8B F1 A8 01 74 27 48 8B 15 ?? ?? ?? ?? 33 DB 44 8B C3 48 8D 82 90 "
     "00 00 00"};
 
+// ShadowCsmCamera_Vf6 entry (bench 0x14026c5f0 / retail 0x140263c30, 63 B, expectHits=1)
+static const Sig kShadowCsmVf6 = {"SHADOW_CSM_VF6", 1,
+    "4C 8B DC 49 89 5B 18 49 89 73 20 57 48 81 EC F0 00 00 00 48 8B 05 ?? ?? ?? ?? "
+    "48 33 C4 48 89 84 24 E8 00 00 00 48 0F BF 91 A6 02 00 00 48 8B F1 "
+    "66 0F 6F 05 ?? ?? ?? ?? 48 8B 3D ?? ?? ?? ??"};
+
 } // namespace aobsig

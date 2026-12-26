@@ -621,19 +621,29 @@ while (pending) {
 
 - **실측 동작**: EVERCOLD BENCH 1회 실행당 `1,025,810 / 3,259,670` (**`31.5%`**, CPU+GPU Full `1,096,197`건)의 D3D11 UAV 언바인드 호출과 `640,815`건의 SRV 일괄 언바인드를 처리했고, 리테일 세션에서 수백만 회의 중복 뷰포트/시저 호출을 생략했습니다.
 
-### 4.5 선택적 추가 프레임 가속 및 4중 자동 화질 보호
-게임 그래픽 품질 옵션은 그대로 둔 채 GPU 조명 부하가 큰 환경을 위한 독립 서브시스템(`src/features/gpu_perceptual.h`, `SWIFTCAST_FEATURES` 외부)입니다. 모든 항목은 기본값이 **꺼짐**(`gpu_v28_shadow_throttle=0`, `gpu_v28_moving_interval=2`, `gpu_perceptual_auto_bypass=1`)이며, OFF 상태에서 `tramp`을 가리키는 수동 대기 `make_switch` 릴레이로 설치되고 `VERIFY_EQUIVALENCE` 빌드에서는 항상 꺼집니다. (`GTAO: 고품질`을 `표준`으로 전환하던 초기 옵션은 인게임 그래픽 설정과 중복되어 `v1.3.1`에서 제거했습니다.)
+### 4.5 선택적 추가 프레임 가속(비메뉴 4종) 및 4중 자동 화질 보호
+인게임 그래픽 메뉴 옵션을 낮추지 않고 **하우징 가구나 간접 조명도 숨기지 않는**(스퀘어에닉스 패치 `7.51` 표시 제한 철회 및 간접광 동작 존중) GPU 및 군중 밀집 구간용 독립 서브시스템(`src/features/gpu_perceptual.h`, `gpu_exec.h`, `skinning.h`, `SWIFTCAST_FEATURES` 외부)입니다. 모든 항목은 기본값이 **꺼짐**(`gpu_v28_shadow_throttle=0`, `gpu_v28_moving_interval=2`, `gpu_csm_far_throttle=0`, `gpu_refract_coalesce=0`, `cpu_crowd_anim_throttle=0`, `gpu_perceptual_auto_bypass=1`)이며, OFF 상태에서 수동 대기 릴레이로 설치되고 `VERIFY_EQUIVALENCE` 빌드에서는 항상 꺼집니다. (`GTAO: 고품질`을 `표준`으로 전환하던 초기 옵션은 인게임 그래픽 설정과 중복되어 `v1.3.1`에서 제거했습니다.)
 
-- **주변 조명 그림자 간격 조절 (`gpu_v28_shadow_throttle`)**:
-  - `ShadowView28_Dispatch`가 계속 `1`을 반환하도록 유지(그림자 적용 셰이더 선택 보존)한 채 `ShadowView28_RenderSlot`(`VIEW_64..83`)을 후킹합니다.
-  - 슬롯별 전용 DSV 할당(`per_slot_dsv != 0`: Retail `shadowCfg + 0x62` / Bench `+0x66`) 가드를 통과한 경우에만 동작하며, 정적 장면에서는 약 `32`프레임 분산 하트비트로 재그리기를 건너뛰고 `dirty_objs > 0`(`ShadowManager + 0x4B8`)일 때는 `2`/`3`/`4`프레임 주기로 갱신한 뒤 `dirty_objs -> 0` 전환 시 즉시 정착 렌더를 1회 수행합니다. `C5.0` 동일 프레임 재호출 가드도 포함합니다.
-  - 광원 포인터, DSV 리소스, 플래그/타입, 위치/회전/스케일, 범위, `resScale` 변경 시 즉시 무효화하며, 엔진의 `0/1` 더블버퍼 `mapFrameIdx`를 락프리 단조 32비트 카운터(`frameClock`)로 변환해 다중 프레임 간격과 쿨다운이 실제 프레임 수 기준으로 동작합니다.
+1. **주변 조명 그림자 간격 조절 (`gpu_v28_shadow_throttle`)**:
+   - `ShadowView28_Dispatch`가 계속 `1`을 반환하도록 유지(그림자 적용 셰이더 선택 보존)한 채 `ShadowView28_RenderSlot`(`VIEW_64..83`)을 후킹합니다.
+   - 슬롯별 전용 DSV 할당(`per_slot_dsv != 0`: Retail `shadowCfg + 0x62` / Bench `+0x66`) 가드를 통과한 경우에만 동작하며, 정적 장면에서는 약 `32`프레임 분산 하트비트로 재그리기를 건너뛰고 `dirty_objs > 0`(`ShadowManager + 0x4B8`)일 때는 `2`/`3`/`4`프레임 주기로 갱신한 뒤 `dirty_objs -> 0` 전환 시 즉시 정착 렌더를 1회 수행합니다. `C5.0` 동일 프레임 재호출 가드도 포함합니다.
+   - 광원 포인터, DSV 리소스, 플래그/타입, 위치/회전/스케일, 범위, `resScale` 변경 시 즉시 무효화하며, 엔진의 `0/1` 더블버퍼 `mapFrameIdx`를 락프리 단조 32비트 카운터(`frameClock`)로 변환해 사용합니다.
+2. **원거리 태양 그림자 간격 조절 (`gpu_csm_far_throttle`)**:
+   - `CSM` 카메라 가상 함수 `vf6`(`kShadowCsmVf6`, `T_COUNT == 27` 유지, `Camera_Base::UpdateConstants` 7바이트 프롤로그 `40 55 57 48 8D AC 24` 검증)를 후킹합니다.
+   - 근거리 `CSM0`/`CSM1`은 100% `1/1` 유지하고, `CSM2`(짝수 갱신/홀수 동결)와 `CSM3`(홀수 갱신/짝수 동결)만 메인->렌더 더블버퍼 계획(`csmBufPlan[1 - (dev[+0x900] & 1)][slot]`)으로 교대 처리하며 재사용 프레임에서는 `[cam+0x10..0x9B]`를 동결하고 `UpdateConstants`를 호출합니다.
+   - 깊이 아틀라스 2장에 `CopyResource` 스냅샷을 저장하고 재사용 스트립만 사전 컴파일된 `SV_Depth` 셰이더(`gpu_csm_snapshot_slot` / `gpu_csm_restore_tile`)로 복원하며, 건드린 모든 D3D11 파이프라인 상태를 저장/복원합니다.
+3. **굴절 배경 중복 복사 병합 (`gpu_refract_coalesce`)**:
+   - `CB.0` 굴절 패스(`(key & 0xFFC00000u) == 0xCB000000u`) 내부에서만 8슬롯 테이블(`g_refractTab`)로 동작합니다.
+   - 첫 전체 복사는 실행하고, `src` 드로우 이후 반복되는 동일 `(dst, dstSub, src, srcSub)` 복사는 병합하며, 모든 드로우를 100% 보존하고 `dst`에 대한 클리어/쓰기만 무효화합니다. `0xCB000000u` 바깥 복사는 전혀 건드리지 않습니다.
+4. **원거리 군중 애니메이션 간격 조절 (`cpu_crowd_anim_throttle`)**:
+   - `src/features/skinning.h`(`namespace crowd_anim`, `#ifndef VERIFY_EQUIVALENCE`)에서 `dst = worldRows * (BoneModel * InvBind)`를 `crowd_build_local` + `crowd_apply_world`로 분해(`transpose4x3 == 0` 및 `1` 지원, 48 B 스트라이드 16 B 정렬 안전 로드/스토어).
+   - 정적 `SRWLOCK_INIT` 기반 16샤드 x 32슬롯 지연 `HeapAlloc` 캐시(OFF 시 할당 0, 분리 시 `crowd_anim_shutdown()`에서 해제). 모든 거리에서 동일 프레임 다중 뷰 재사용(3본 `flags0` + `ms0` 지문 검증), 뷰 공간 거리 `22m` 이상일 때만 격프레임 `1/2` 재사용하며 `worldRows`는 항상 새로 곱하고 `calcBoneFn`은 락 밖에서 호출합니다. 다중 포즈(`boneIdx >> 12 != 0`)와 `count > 256`은 안전하게 우회합니다.
 - **4중 자동 원본 화질 보호 (`eval_bypass_mask` + `note_camera`)**:
-  - 프레임당 1회 평가 후 `bypassCache`에 락프리 캐시해 다음 4가지 상황에서 자동으로 원본 `1/1` 화질을 복원합니다.
+  - 프레임당 1회 평가 후 `bypassCache`에 락프리 캐시해 다음 4가지 상황에서 4개 옵션 모두 자동으로 원본 `1/1` 화질을 복원하고 캐시 이력(`v28ResetGen`, `csmResetGen`, `crowdResetGen`)을 초기화합니다.
     1. **컷신** (`ShadowManager+0x1ED` 및 `EventFramework::IsInCutscene`),
     2. **단체 자세(`/gpose`)** (`UIModule::IsInGPose`),
     3. **고해상도 촬영 / Bazooka Lens** (`Device+0x7A` 리사이즈 요청, 해상도 전환, 또는 `SwapChain > ClientRect + 16 px`, `180`프레임 쿨다운),
-    4. **카메라 전환** (`CullingManager+0x25B0`에서 `dot < 0.85` 또는 `|dc3w| > 3.0`, `4`프레임 쿨다운 및 `VIEW_28` 이력 초기화).
+    4. **카메라 전환** (`CullingManager+0x25B0`에서 `dot < 0.85` 또는 `|dc3w| > 3.0`, `4`프레임 쿨다운, 4개 옵션 중 하나만 켜져 있어도 동작).
 
 ---
 
@@ -722,7 +732,7 @@ static void apply_max_latency(IUnknown* dev, const char* where) {
 - **고정 `680 x 628 DIP` 5탭 레이아웃 (`ui_state.h`, `ui_render.h`)**:
   - `기본 (TAB_BASIC)`: `성능 최적화` 마스터 토글 카드, `부문별 최적화` 5개 원클릭 토글 행(라이브 항목 + 다음 실행 항목 일괄 전환) 및 `DLSS 향상 설정` 요약/토글 행, `입력 반응 속도` 설정 카드의 3카드 구성으로 정리했습니다(하단 중복 시스템 스트립 제거). `dxgi_status()` 배지는 일반 사용자용 상태(`적용됨`/`대기 중`/`게임 기본`/`재시작 시 적용`)만 간결히 노출합니다.
   - `세부 항목 (TAB_DETAIL)`: 2열 5그룹 클릭 가능 부문 제목과 25개 개별 타일(`화면 그리기` 8종, `그래픽 카드 처리` 4종, `메모리 및 다중 작업` 2종, `캐릭터 애니메이션` 5종, `지형 및 충돌` 6종)을 전문용어 없는 평이한 명칭과 툴팁으로 제공합니다.
-  - `추가 가속 (TAB_BOOST)`: 3카드 구성으로 GPU 병목 구간용 안내 카드(우상단 혼동 배지 제거), `주변 조명 그림자 간격 조절`(`2`/`3`/`4프레임` 움직임 갱신 주기 선택 포함) 실시간 토글, **자동 원본 화질 보호 및 실시간 상태** 카드(실제 우회 중일 때만 `원본 화질 보호 중` 강조 배지 표시, 그림자 생략/보호된 프레임 카운터 표시). 무손실 마스터 토글, 일괄 토글, 전역 단축키와 분리되어 있으며 2단계 기본값 복원 시 `0/2`로 초기화됩니다.
+  - `추가 가속 (TAB_BOOST)`: `680 x 628 DIP` 안에 경고 배너 포함 시에도 모두 들어가는 5카드 구성(`g_boostCard[0..4]`)입니다. 상단 안내 카드(혼동되는 우상단 꺼짐 배지 제거, `anyBoostOn && bMask != 0`일 때만 `원본 화질 보호 중` 강조 배지 표시)와 비메뉴 선택 옵션 4개 카드(`주변 조명 그림자 간격 조절` + `2`/`3`/`4프레임` 주기 선택, `원거리 태양 그림자 간격 조절`, `굴절 배경 중복 복사 병합`, `원거리 군중 애니메이션 간격 조절`)로 구성됩니다. 무손실 마스터 토글, 일괄 토글, 전역 단축키와 분리되어 있으며 2단계 기본값 복원 시 4개 모두 `0`(주기 `2`)으로 초기화됩니다.
   - `DLSS (TAB_DLSS)`: `DLSS 버전`(`드라이버 최신`/`게임 순정`/`파일 선택` + 찾아보기), `동적 해상도`(`해상도 고정 (권장)`/`게임 설정 따름`), 8종 화질 및 배율 모드, `렌더링 해상도 배율`(`33~100%`, 기본 `75%`), `화질 프리셋`(`자동`/`C`/`E`/`J`/`K`/`L`/`M`), `화면 선명화 (UI 제외)`(`선명도` / `움직임 보정`, `%` 정수 단위 표기), 실시간 상태 안내(`OptiScaler 감지`, `재시작 필요`, 활성 해상도).
   - `정보 (TAB_INFO)`: 버전/언어(`자동`/`한국어`/`English`), 로그 폴더 열기, 진단 정보 복사, 2단계 기본값 복원, 프로그램 정보/고지. `SOURCE_HASH`, `AOB 27/27`, 원시 DXGI 큐 카운터(`before`/`applied`/`flip`/`wantLat`), 체감 가속 상태/카운터, 감지된 OptiScaler 파일명 및 덮어쓴 모듈명 같은 내부 기술 지표는 일반 화면을 어지럽히지 않도록 `진단 정보 복사`(`format_diag()`)와 로그 파일에만 수록합니다.
 - **타일별 활동 점 (`feat_seen` / `feat_activity`)**: 64바이트 캐시 라인으로 분리된 플래그를 락/원자 연산 없이 read-then-write(`if (!seen) seen = 1`)로 표시하고 UI 스레드가 1초 주기로 읽어 녹색/회색 점으로 나타냅니다.

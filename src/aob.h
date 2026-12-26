@@ -412,7 +412,7 @@ enum PatId { P_SST2, P_ICM, P_ICM_THUNK, P_ICM_CB0, P_ICM_CB1, P_ICM_CB2, P_ICM_
              P_QS_TO_MAT4, P_SKIN_LOOP, P_GPU_RT_FRAME, P_GPU_EXEC_CMD, P_GPU_QUERY_RING, P_GPU_SET_RT, P_GPU_SET_VP,
              P_DLSS_UPDATE, P_DLSS_INIT, P_DLSS_OPT_SET, P_DLSS_QUEUE_CRT, P_DLSS_CRT_CB, P_NGX_INIT, P_NGX_EVAL_EXT,
              P_BONE_SPIN, P_OCCL_X48, P_OCCL_X4C,
-             P_SHADOW_CS_GPOSE, P_SHADOW_V28_DISP, P_COUNT };
+             P_SHADOW_CS_GPOSE, P_SHADOW_V28_DISP, P_SHADOW_CSM_VF6, P_COUNT };
 static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kSst2, &aobsig::kIcm, &aobsig::kIcmThunk, &aobsig::kIcmCb0, &aobsig::kIcmCb1, &aobsig::kIcmCb2, &aobsig::kIcmCb3,
     &aobsig::kPtLoopA, &aobsig::kPtLoopC, &aobsig::kPtLoopB, &aobsig::kQ40, &aobsig::kQ32K, &aobsig::kQ32C, &aobsig::kOccl,
@@ -428,7 +428,7 @@ static const aobsig::Sig* const kSigs[P_COUNT] = {
     &aobsig::kDlssUpdate, &aobsig::kDlssInit, &aobsig::kDlssOptSet, &aobsig::kDlssQueueCrt, &aobsig::kDlssCrtCb,
     &aobsig::kNgxInit, &aobsig::kNgxEvalExt,
     &aobsig::kBoneSpin, &aobsig::kOcclXadd48, &aobsig::kOcclXadd4C,
-    &aobsig::kShadowCsGpose, &aobsig::kShadowV28Disp};
+    &aobsig::kShadowCsGpose, &aobsig::kShadowV28Disp, &aobsig::kShadowCsmVf6};
 
 struct Result {
     bool compiled = false;
@@ -471,6 +471,10 @@ struct Result {
     uint32_t evGetFramework = 0, evFrameworkPtr = 0, evIsInCutscene = 0, evIsInGPose = 0;
     uint32_t v28Dispatch = 0, v28RenderSlot = 0, v28ShadowMgrPtr = 0, v28RtMgrPtr = 0, v28ShadowCfgPtr = 0;
     uint8_t v28PerSlotDsvOff = 0;
+    bool csmOk = false;
+    char csmWhy[160] = {};
+    uint32_t csmVf6Rva = 0;
+    uint32_t csmUpdateConstRva = 0;
     int resolved() const { int n = 0; for (int i = 0; i < T_COUNT; ++i) n += ok[i]; return n; }
 };
 
@@ -1303,6 +1307,55 @@ static inline void resolve_gpu_v28(const Image& im, Result* r)
              slotFn, smPtr, rtMgr, foundCfg, foundOff);
 }
 
+static inline void resolve_gpu_csm(const Image& im, Result* r)
+{
+    if (!r->evBypassOk) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: auto-bypass unresolved (%s)", r->evBypassWhy);
+        return;
+    }
+    if (!r->ok[T_GPU_EXEC]) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: needs gpu_exec (%s)", r->why[T_GPU_EXEC]);
+        return;
+    }
+    uint32_t vf6 = 0;
+    if (!hit_one(P_SHADOW_CSM_VF6, &vf6, r->csmWhy)) return;
+    if (pdata_primary(im, vf6) != vf6) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: ShadowCsmCamera_Vf6 0x%X is not a function entry", vf6);
+        return;
+    }
+    const uint64_t textEnd = (uint64_t)im.textRva + im.textSize;
+    if ((uint64_t)vf6 + 0x1E0u > textEnd) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: ShadowCsmCamera_Vf6 extends past .text");
+        return;
+    }
+    static const uint8_t kVf6Pro[11] = {
+        0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x18, 0x49, 0x89, 0x73, 0x20
+    };
+    if (memcmp(im.base + vf6, kVf6Pro, sizeof(kVf6Pro)) != 0) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: ShadowCsmCamera_Vf6 prologue differs at 0x%X", vf6);
+        return;
+    }
+    if (im.base[vf6 + 0x1CDu] != 0xE8 || im.base[vf6 + 0x1D2u] != 0xEB || im.base[vf6 + 0x1D3u] != 0x91) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: ShadowCsmCamera_Vf6 UpdateConstants tail differs at 0x%X", vf6);
+        return;
+    }
+    const uint32_t upd = rel32_target(im, vf6 + 0x1CDu);
+    if (!upd || pdata_primary(im, upd) != upd || (uint64_t)upd + 7u > textEnd) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: Camera_Base::UpdateConstants 0x%X invalid", upd);
+        return;
+    }
+    // Bench 0x2681A0 / Retail 0x25F7E0: 40 55 57 48 8D AC 24 (push rbp; push rdi; lea rbp, [rsp+...])
+    static const uint8_t kUpdPro[7] = {0x40, 0x55, 0x57, 0x48, 0x8D, 0xAC, 0x24};
+    if (memcmp(im.base + upd, kUpdPro, sizeof(kUpdPro)) != 0) {
+        snprintf(r->csmWhy, sizeof(r->csmWhy), "SKIPPED: Camera_Base::UpdateConstants prologue differs at 0x%X", upd);
+        return;
+    }
+    r->csmVf6Rva = vf6;
+    r->csmUpdateConstRva = upd;
+    r->csmOk = true;
+    snprintf(r->csmWhy, sizeof(r->csmWhy), "OK (vf6 +0x%X, updateConst +0x%X)", vf6, upd);
+}
+
 #undef AOB_FAIL
 
 static inline bool resolve(const uint8_t* base, Result* r)
@@ -1348,6 +1401,7 @@ static inline bool resolve(const uint8_t* base, Result* r)
     resolve_bonespin(im, r);
     resolve_perceptual_bypass(im, r);
     resolve_gpu_v28(im, r);
+    resolve_gpu_csm(im, r);
     return r->resolved() == T_COUNT;
 }
 

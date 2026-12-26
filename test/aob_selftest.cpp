@@ -53,6 +53,7 @@ struct Expect {
     uint64_t evGetFramework, evFrameworkPtr, evIsInCutscene, evIsInGPose;
     uint64_t v28RenderSlot, v28ShadowMgrPtr, v28RtMgrPtr, v28ShadowCfgPtr;
     uint8_t v28PerSlotDsvOff;
+    uint64_t csmVf6, csmUpdateConst;
 };
 
 // target order: sst2 icm posttick q40 q32k q32c occl prep pcbwrap pcbdec raysphere pose cmd_sort raytri alloc pt_skip chainwake staging frustum cull_opt skinning gpu_exec gpu_query gpu_batch gpu_dlss bonespin gpu_v28
@@ -85,6 +86,7 @@ static const Expect kBench = {
     0x1401FEBE0,
     0x140BC5500, 0x142BFC830, 0x140BD54C0, 0x140B5D0B0,
     0x1402E1230, 0x142A25540, 0x142A25550, 0x142A25530, 0x66,
+    0x14026C5F0, 0x1402681A0,
 };
 static const Expect kRetail = {
     "Retail", kRetailExe, 0x6B05C702u, 0x3822000u,
@@ -115,6 +117,7 @@ static const Expect kRetail = {
     0x1401FE4E0,
     0x140B7A9B0, 0x142AE2BE0, 0x140B8A630, 0x140B0C850,
     0x1402D2CA0, 0x14290D480, 0x14290D490, 0x14290D470, 0x62,
+    0x140263C30, 0x14025F7E0,
 };
 
 struct Row { uint32_t rva[aob::T_COUNT]; bool ok[aob::T_COUNT]; uint32_t hits[aob::P_COUNT]; double ms; };
@@ -246,6 +249,18 @@ static bool run_exe(const Expect& e, Row* row)
           "perceptual subtargets: ef 0x%X cs 0x%X gp 0x%X | v28Slot 0x%X sm 0x%X rt 0x%X cfg 0x%X/+0x%X",
           r.evFrameworkPtr, r.evIsInCutscene, r.evIsInGPose,
           r.v28RenderSlot, r.v28ShadowMgrPtr, r.v28RtMgrPtr, r.v28ShadowCfgPtr, r.v28PerSlotDsvOff);
+    {
+        static const uint8_t kCsmVf6Pro[11] = {0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x18, 0x49, 0x89, 0x73, 0x20};
+        static const uint8_t kCsmUpdPro[7]  = {0x40, 0x55, 0x57, 0x48, 0x8D, 0xAC, 0x24};
+        const bool vf6Ok = r.csmVf6Rva != 0 && r.csmVf6Rva == R(e.csmVf6) &&
+                           memcmp(base + r.csmVf6Rva, kCsmVf6Pro, sizeof(kCsmVf6Pro)) == 0;
+        const bool updOk = r.csmUpdateConstRva != 0 && r.csmUpdateConstRva == R(e.csmUpdateConst) &&
+                           memcmp(base + r.csmUpdateConstRva, kCsmUpdPro, sizeof(kCsmUpdPro)) == 0;
+        check(r.csmOk && vf6Ok && updOk,
+              "csm subtargets: ok=%d vf6 0x%X (want 0x%llX) upd 0x%X (want 0x%llX) prologues ok",
+              r.csmOk ? 1 : 0, r.csmVf6Rva, (unsigned long long)R(e.csmVf6),
+              r.csmUpdateConstRva, (unsigned long long)R(e.csmUpdateConst));
+    }
     int qok = 0;
     for (int i = 0; i < aob::kQ32KFields; ++i) qok += r.q32kRef[i] == R(e.q32[i]);
     check(qok == aob::kQ32KFields, "q32k_init constants: %d/%d decoded operands equal the capstone decode", qok, aob::kQ32KFields);
@@ -451,6 +466,26 @@ static void failsafe(const Expect& e)
     const uint8_t savedCsGp = c[csGpAt]; c[csGpAt] ^= 0x5A;
     expect_only("SHADOW_CS_GPOSE fixed byte changed (0 hits)", {aob::T_GPU_V28});
     c[csGpAt] = savedCsGp;
+    // 24) CSM vf6 prologue mutated -> csmOk=false while T_COUNT stays intact
+    {
+        const uint32_t vf6At = R(e.csmVf6) + 2;
+        const uint8_t savedVf6 = c[vf6At]; c[vf6At] ^= 0x5A;
+        aob::Result rc; aob::resolve(c, &rc);
+        check(!rc.csmOk && rc.resolved() == aob::T_COUNT,
+              "CSM vf6 prologue mutated: csmOk=false while %d/%d T_COUNT intact (%s)",
+              rc.resolved(), (int)aob::T_COUNT, rc.csmWhy);
+        c[vf6At] = savedVf6;
+    }
+    // 25) CSM UpdateConstants prologue mutated -> csmOk=false while T_COUNT stays intact
+    {
+        const uint32_t updAt = R(e.csmUpdateConst) + 3;
+        const uint8_t savedUpd = c[updAt]; c[updAt] ^= 0x5A;
+        aob::Result rc; aob::resolve(c, &rc);
+        check(!rc.csmOk && rc.resolved() == aob::T_COUNT,
+              "CSM UpdateConstants prologue mutated: csmOk=false while %d/%d T_COUNT intact (%s)",
+              rc.resolved(), (int)aob::T_COUNT, rc.csmWhy);
+        c[updAt] = savedUpd;
+    }
     expect_only("copy restored", {});
     VirtualFree(c, 0, MEM_RELEASE);
 }

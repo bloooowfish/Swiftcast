@@ -99,7 +99,7 @@ static void switch_tab(HWND h, int t)
     const int k = g_focus >= 0 ? g_focus / 100 : -1;
     if (k == H_MASTER || k == H_SEG || k == H_TILE || k == H_LANG ||
         k == H_GRP || k == H_BASIC_GRP || k == H_BASIC_DLSS || k == H_BASIC_GO ||
-        (k >= H_BOOST_V28 && k <= H_BOOST_V28_IV) ||
+        (k >= H_BOOST_V28 && k <= H_BOOST_CROWD) ||
         (k >= H_DLSS_MASTER && k <= H_DLSS_MOTION) ||
         (k == H_BTN && (g_focus % 100 == B_ALL || g_focus % 100 == B_LOG || g_focus % 100 == B_COPY || g_focus % 100 == B_RESET ||
                         g_focus % 100 == B_WEB || g_focus % 100 == B_RELEASE)))
@@ -238,6 +238,40 @@ static void activate(HWND h, int id)
             gpu_perceptual::set_moving_interval(g_wantV28Iv);
             auto_save(S().msgBoostSaved);
         }
+    } else if (kind == H_BOOST_CSM) {
+        const bool ctrl = gpu_perceptual::g_p.csmResolved &&
+                          (!gpu_perceptual::g_p.csmInstalled ||
+                           (gpu_perceptual::csm_intact() && gpu_exec_perceptual_intact()));
+        if (!ctrl) {
+            set_msg(S().msgBoostUnavailable);
+        } else {
+            g_wantCsm = g_wantCsm ? 0 : 1;
+            if (gpu_perceptual::g_p.csmInstalled) gpu_perceptual_set_csm(g_wantCsm != 0);
+            anim_start(h);
+            auto_save(S().msgBoostSaved);
+        }
+    } else if (kind == H_BOOST_REFRACT) {
+        const bool ctrl = gpu_perceptual::g_p.refractResolved &&
+                          (!gpu_perceptual::g_p.refractInstalled || gpu_exec_perceptual_intact());
+        if (!ctrl) {
+            set_msg(S().msgBoostUnavailable);
+        } else {
+            g_wantRefract = g_wantRefract ? 0 : 1;
+            if (gpu_perceptual::g_p.refractInstalled) gpu_perceptual_set_refract(g_wantRefract != 0);
+            anim_start(h);
+            auto_save(S().msgBoostSaved);
+        }
+    } else if (kind == H_BOOST_CROWD) {
+        const bool ctrl = gpu_perceptual::g_p.crowdResolved &&
+                          (!gpu_perceptual::g_p.crowdInstalled || crowd_anim_host_ready());
+        if (!ctrl) {
+            set_msg(S().msgBoostUnavailable);
+        } else {
+            g_wantCrowd = g_wantCrowd ? 0 : 1;
+            if (gpu_perceptual::g_p.crowdInstalled) gpu_perceptual_set_crowd(g_wantCrowd != 0);
+            anim_start(h);
+            auto_save(S().msgBoostSaved);
+        }
     } else if (kind == H_BASIC_DLSS || kind == H_DLSS_MASTER) {
         if (!dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load()) {
             const int nv = dlss_bridge::g_dlss.overrideOn.load() ? 0 : 1;
@@ -367,9 +401,15 @@ static void activate(HWND h, int id)
             dlss_bridge::g_dlss.fallbackAutoPreset.store(false, std::memory_order_release);
             g_wantV28 = 0;
             g_wantV28Iv = 2;
+            g_wantCsm = 0;
+            g_wantRefract = 0;
+            g_wantCrowd = 0;
             gpu_perceptual::set_moving_interval(2);
             gpu_perceptual::g_p.autoBypass.store(1, std::memory_order_relaxed);
             if (gpu_perceptual::g_p.v28Installed) gpu_perceptual_set_v28(false);
+            if (gpu_perceptual::g_p.csmInstalled) gpu_perceptual_set_csm(false);
+            if (gpu_perceptual::g_p.refractInstalled) gpu_perceptual_set_refract(false);
+            if (gpu_perceptual::g_p.crowdInstalled) gpu_perceptual_set_crowd(false);
             layout();
             anim_start(h);
             logf("ui: reset to defaults");
@@ -436,6 +476,16 @@ static int focus_list(int* out)
             if (g_wantV28 != 0)
                 for (int i = 0; i < 3; ++i) out[n++] = H_BOOST_V28_IV * 100 + i;
         }
+        const bool csmCtrl = gpu_perceptual::g_p.csmResolved &&
+                             (!gpu_perceptual::g_p.csmInstalled ||
+                              (gpu_perceptual::csm_intact() && gpu_exec_perceptual_intact()));
+        if (csmCtrl) out[n++] = H_BOOST_CSM * 100;
+        const bool refractCtrl = gpu_perceptual::g_p.refractResolved &&
+                                 (!gpu_perceptual::g_p.refractInstalled || gpu_exec_perceptual_intact());
+        if (refractCtrl) out[n++] = H_BOOST_REFRACT * 100;
+        const bool crowdCtrl = gpu_perceptual::g_p.crowdResolved &&
+                               (!gpu_perceptual::g_p.crowdInstalled || crowd_anim_host_ready());
+        if (crowdCtrl) out[n++] = H_BOOST_CROWD * 100;
     } else if (g_tab == TAB_DLSS) {
         const bool ctrlOn = !dlss_bridge::g_dlss.conflictOptiScaler.load() && dlss_bridge::g_dlss.resolved.load();
         if (ctrlOn) {
@@ -733,6 +783,9 @@ static void open_window()
         g_wantV28 = gpu_perceptual::g_p.v28On.load() != 0 ? 1 : 0;
         g_wantV28Iv = gpu_perceptual::g_p.movingInterval.load();
         if (g_wantV28Iv < 2 || g_wantV28Iv > 4) g_wantV28Iv = 2;
+        g_wantCsm = gpu_perceptual::g_p.csmOn.load() != 0 ? 1 : 0;
+        g_wantRefract = gpu_perceptual::g_p.refractOn.load() != 0 ? 1 : 0;
+        g_wantCrowd = gpu_perceptual::g_p.crowdOn.load() != 0 ? 1 : 0;
     }
     g_dirty = false; g_msg[0] = 0; g_resetArmUntil = 0; g_tab = TAB_BASIC;
     g_flashTile = -1; g_flashUntil = 0; g_tooltipTile = -1; g_tooltipR = {};
@@ -748,6 +801,9 @@ static void open_window()
     g_dlssKnob = dlss_bridge::g_dlss.overrideOn.load() != 0 ? 1.0f : 0.0f;
     g_rcasKnob = dlss_bridge::g_dlss.rcasOn.load() != 0 ? 1.0f : 0.0f;
     g_boostV28Knob = g_wantV28 != 0 ? 1.0f : 0.0f;
+    g_boostCsmKnob = g_wantCsm != 0 ? 1.0f : 0.0f;
+    g_boostRefractKnob = g_wantRefract != 0 ? 1.0f : 0.0f;
+    g_boostCrowdKnob = g_wantCrowd != 0 ? 1.0f : 0.0f;
 
     int posX = CW_USEDEFAULT, posY = CW_USEDEFAULT;
     const bool hasPos = load_win_pos(&posX, &posY);

@@ -19,7 +19,7 @@ enum Tab : int { TAB_BASIC = 0, TAB_DETAIL = 1, TAB_BOOST = 2, TAB_DLSS = 3, TAB
 enum HitKind : int {
     H_NONE, H_TAB, H_MASTER, H_TILE, H_SEG, H_LANG, H_BTN, H_PILL,
     H_GRP, H_BASIC_GRP, H_BASIC_DLSS, H_BASIC_GO,
-    H_BOOST_V28, H_BOOST_V28_IV,
+    H_BOOST_V28, H_BOOST_V28_IV, H_BOOST_CSM, H_BOOST_REFRACT, H_BOOST_CROWD,
     H_DLSS_MASTER, H_DLSS_SRC, H_DLSS_BROWSE, H_DLSS_DRS, H_DLSS_MODE,
     H_DLSS_SCALE, H_DLSS_PRESET, H_DLSS_RCAS, H_DLSS_SHARP, H_DLSS_MOTION
 };
@@ -75,8 +75,8 @@ static bool g_d2dOk;
 
 // activity sampled on the 1 s refresh tick: -1 untracked/inactive, 0 idle, 1 seen in last second
 static int8_t g_act[F_COUNT];
-static int8_t g_boostV28Act = -1;
-static int g_wantV28 = 0, g_wantV28Iv = 2;
+static int8_t g_boostV28Act = -1, g_boostCsmAct = -1, g_boostRefractAct = -1, g_boostCrowdAct = -1;
+static int g_wantV28 = 0, g_wantV28Iv = 2, g_wantCsm = 0, g_wantRefract = 0, g_wantCrowd = 0;
 
 // global hotkey parsed from ui_hotkey (default ctrl+shift+f12; "none" disables)
 struct Hotkey {
@@ -507,6 +507,9 @@ static void activity_poll()
             g_act[f] = -1;
     }
     g_boostV28Act = (int8_t)gpu_perceptual::poll_v28_activity();
+    g_boostCsmAct = (int8_t)gpu_perceptual::poll_csm_activity();
+    g_boostRefractAct = (int8_t)gpu_perceptual::poll_refract_activity();
+    g_boostCrowdAct = (int8_t)gpu_perceptual::poll_crowd_activity();
 }
 
 static size_t format_diag(wchar_t* out, size_t cap)
@@ -542,9 +545,17 @@ static size_t format_diag(wchar_t* out, size_t cap)
             dlss_bridge::preset_label_a(dlss_bridge::g_dlss.preset.load()),
             dlss_bridge::g_dlss.drsLock.load(), dlss_bridge::g_dlss.rcasOn.load(),
             dlss_bridge::g_dlss.rcasSharpPct.load(), dlss_bridge::g_dlss.rcasMotionPct.load());
-        app(L"Perceptual: v28=%hs(on=%d iv=%d skips=%lld) autoBypass=%d mask=0x%X bypassFrames=%lld\r\n",
+        app(L"Perceptual: v28=%hs(on=%d iv=%d renders=%lld skips=%lld bypass=%lld) csm=%hs(on=%d renders=%lld skips=%lld draws=%lld bypass=%lld) refract=%hs(on=%d copies=%lld coal=%lld bypass=%lld) crowd=%hs(on=%d calls=%lld same=%lld alt=%lld miss=%lld bypass=%lld) autoBypass=%d mask=0x%X bypassFrames=%lld\r\n",
             gpu_perceptual::v28_state_str(), gpu_perceptual::g_p.v28On.load(), gpu_perceptual::g_p.movingInterval.load(),
-            gpu_perceptual::g_p.v28Skips.load(),
+            gpu_perceptual::g_p.v28Renders.load(), gpu_perceptual::g_p.v28Skips.load(), gpu_perceptual::g_p.v28Bypasses.load(),
+            gpu_perceptual::csm_state_str(), gpu_perceptual::g_p.csmOn.load(),
+            gpu_perceptual::g_p.csmRenders.load(), gpu_perceptual::g_p.csmSkips.load(),
+            gpu_perceptual::g_p.csmDrawsSkipped.load(), gpu_perceptual::g_p.csmBypasses.load(),
+            gpu_perceptual::refract_state_str(), gpu_perceptual::g_p.refractOn.load(),
+            gpu_perceptual::g_p.refractCopies.load(), gpu_perceptual::g_p.refractCoalesced.load(), gpu_perceptual::g_p.refractBypasses.load(),
+            gpu_perceptual::crowd_state_str(), gpu_perceptual::g_p.crowdOn.load(),
+            gpu_perceptual::g_p.crowdCalls.load(), gpu_perceptual::g_p.crowdSameFrameHits.load(),
+            gpu_perceptual::g_p.crowdAltFrameHits.load(), gpu_perceptual::g_p.crowdMisses.load(), gpu_perceptual::g_p.crowdBypasses.load(),
             gpu_perceptual::g_p.autoBypass.load(), gpu_perceptual::g_p.activeBypassMask.load(), gpu_perceptual::g_p.bypassFrames.load());
     }
     for (int f = 0; f < F_COUNT; ++f) {
@@ -581,7 +592,7 @@ static RectF4 g_basicDlssCard, g_basicDlssTogR, g_basicGoDlssR;
 static RectF4 g_dxCard, g_tabBar, g_langCard, g_actionCard, g_aboutCard, g_bannerR, g_pillR, g_tooltipR;
 static RectF4 g_dlssCard[4], g_dlssSrcR[3], g_dlssBrowseR, g_dlssDrsR[2], g_dlssModeR[8], g_dlssScaleR[4], g_dlssPresetR[7];
 static RectF4 g_dlssRcasR, g_dlssSharpR[2], g_dlssMotionR[2];
-static RectF4 g_boostCard[3], g_boostV28TogR, g_boostIvR[3];
+static RectF4 g_boostCard[5], g_boostV28TogR, g_boostIvR[3];
 static bool g_pillClickable;
 static int g_warnCount;
 static float g_detailHintY = 526.0f;
@@ -596,7 +607,7 @@ static float g_knob[F_COUNT];             // animated toggle knob position 0..1
 static float g_grpKnob[GRP_COUNT];        // animated group header toggle knob 0..1
 static float g_masterKnob;                // animated master toggle knob position 0..1
 static float g_dlssKnob, g_rcasKnob;      // animated DLSS tab toggles
-static float g_boostV28Knob;                   // animated Extra Boost tab toggle
+static float g_boostV28Knob, g_boostCsmKnob, g_boostRefractKnob, g_boostCrowdKnob; // animated Extra Boost tab toggles
 
 static void tab_size(int, float* w, float* h)
 {
@@ -706,15 +717,45 @@ static void layout()
     }
     g_detailHintY = maxBottom + 10.0f;
 
-    // TAB_BOOST (680x628): 3 clean stacked cards (overview, VIEW_28 local-light shadow throttle, auto-bypass & live counters)
+    // TAB_BOOST (680x628): 5 stacked cards (overview + 4 opt-in perceptual options), always ending <= kWinH - 38
     {
         const float bl = kPad, br = g_curW - kPad, rx = br - 16.0f;
-        g_boostCard[0] = {bl, 104.0f, br, 188.0f};
-        g_boostCard[1] = {bl, 200.0f, br, 346.0f};
-        g_boostV28TogR = {bl, 200.0f, br, 296.0f};
-        const float ivW = 112.0f, ivY = 304.0f, ivX0 = rx - 3.0f * ivW;
-        for (int i = 0; i < 3; ++i) g_boostIvR[i] = {ivX0 + i * ivW, ivY, ivX0 + (i + 1) * ivW, ivY + 28.0f};
-        g_boostCard[2] = {bl, 358.0f, br, 466.0f};
+        const float topY = (g_tab == TAB_BOOST && g_bannerR.b > g_bannerR.t) ? (g_bannerR.b + 8.0f) : 104.0f;
+        float h0 = 68.0f, h1 = 114.0f, h2 = 78.0f, gap = 7.0f;
+        const float maxB = kWinH - 38.0f;
+        const float avail = maxB - topY;
+        const float baseNeed = h0 + h1 + 3.0f * h2 + 4.0f * gap;
+        if (baseNeed > avail) {
+            gap = 5.0f;
+            float shrink = (h0 + h1 + 3.0f * h2 + 4.0f * gap) - avail;
+            if (shrink > 0.0f) {
+                const float d0 = shrink > 6.0f ? 6.0f : shrink;
+                h0 -= d0; shrink -= d0;
+            }
+            if (shrink > 0.0f) {
+                const float d1 = shrink > 10.0f ? 10.0f : shrink;
+                h1 -= d1; shrink -= d1;
+            }
+            if (shrink > 0.0f) {
+                const float d2 = shrink / 3.0f;
+                h2 -= d2;
+            }
+        }
+        float y = topY;
+        g_boostCard[0] = {bl, y, br, y + h0};
+        y = g_boostCard[0].b + gap;
+        g_boostCard[1] = {bl, y, br, y + h1};
+        const float ivH = 28.0f, ivPadB = h1 < 110.0f ? 6.0f : 8.0f;
+        const float ivY = g_boostCard[1].b - ivPadB - ivH;
+        const float ivW = 112.0f, ivX0 = rx - 3.0f * ivW;
+        g_boostV28TogR = {bl, g_boostCard[1].t, br, ivY - 4.0f};
+        for (int i = 0; i < 3; ++i) g_boostIvR[i] = {ivX0 + i * ivW, ivY, ivX0 + (i + 1) * ivW, ivY + ivH};
+        y = g_boostCard[1].b + gap;
+        g_boostCard[2] = {bl, y, br, y + h2};
+        y = g_boostCard[2].b + gap;
+        g_boostCard[3] = {bl, y, br, y + h2};
+        y = g_boostCard[3].b + gap;
+        g_boostCard[4] = {bl, y, br, y + h2};
     }
 
     // TAB_DLSS (680x628): 4 clean stacked cards (master/status, DLL+DRS, mode/scale/preset, RCAS)
@@ -789,6 +830,9 @@ static int hit(float x, float y)   // DIP
     } else if (g_tab == TAB_BOOST) {
         for (int i = 0; i < 3; ++i) if (in(g_boostIvR[i])) return H_BOOST_V28_IV * 100 + i;
         if (in(g_boostV28TogR)) return H_BOOST_V28 * 100;
+        if (in(g_boostCard[2])) return H_BOOST_CSM * 100;
+        if (in(g_boostCard[3])) return H_BOOST_REFRACT * 100;
+        if (in(g_boostCard[4])) return H_BOOST_CROWD * 100;
     } else if (g_tab == TAB_DLSS) {
         if (in(g_dlssCard[0])) return H_DLSS_MASTER * 100;
         for (int i = 0; i < 3; ++i) if (in(g_dlssSrcR[i])) return H_DLSS_SRC * 100 + i;
@@ -824,6 +868,9 @@ static bool hit_point(int kind, int idx, POINT* pt)
     else if (kind == H_TILE && g_tab == TAB_DETAIL && idx >= 0 && idx < F_COUNT) r = &g_tileR[idx];
     else if (kind == H_BOOST_V28 && g_tab == TAB_BOOST && idx == 0) r = &g_boostV28TogR;
     else if (kind == H_BOOST_V28_IV && g_tab == TAB_BOOST && idx >= 0 && idx < 3) r = &g_boostIvR[idx];
+    else if (kind == H_BOOST_CSM && g_tab == TAB_BOOST && idx == 0) r = &g_boostCard[2];
+    else if (kind == H_BOOST_REFRACT && g_tab == TAB_BOOST && idx == 0) r = &g_boostCard[3];
+    else if (kind == H_BOOST_CROWD && g_tab == TAB_BOOST && idx == 0) r = &g_boostCard[4];
     else if (kind == H_DLSS_MASTER && g_tab == TAB_DLSS && idx == 0) r = &g_dlssCard[0];
     else if (kind == H_DLSS_SRC && g_tab == TAB_DLSS && idx >= 0 && idx < 3) r = &g_dlssSrcR[idx];
     else if (kind == H_DLSS_BROWSE && g_tab == TAB_DLSS && idx == 0) r = &g_dlssBrowseR;
@@ -918,6 +965,9 @@ static bool save_ini()
     if (!put_i(L"dlss_rcas_motion", dlss_bridge::g_dlss.rcasMotionPct.load())) return false;
     if (!put_i(L"gpu_v28_shadow_throttle", g_wantV28 ? 1 : 0)) return false;
     if (!put_i(L"gpu_v28_moving_interval", g_wantV28Iv)) return false;
+    if (!put_i(L"gpu_csm_far_throttle", g_wantCsm ? 1 : 0)) return false;
+    if (!put_i(L"gpu_refract_coalesce", g_wantRefract ? 1 : 0)) return false;
+    if (!put_i(L"cpu_crowd_anim_throttle", g_wantCrowd ? 1 : 0)) return false;
     if (!put_i(L"gpu_perceptual_auto_bypass", gpu_perceptual::g_p.autoBypass.load() ? 1 : 0)) return false;
     if (!WritePrivateProfileStringW(L"swiftcast", L"ui_tray", L"1", g_iniPath)) return false;
     if (!WritePrivateProfileStringW(L"swiftcast", L"ui_lang", lang_ini_val(g_langMode), g_iniPath)) return false;
@@ -967,11 +1017,17 @@ static void load_want_from_ini()
     int biv = (int)GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_moving_interval", g_cfg.gpuV28Interval, g_iniPath);
     if (biv < 2) biv = 2; if (biv > 4) biv = 4;
     g_wantV28Iv = biv;
+    g_wantCsm = GetPrivateProfileIntW(L"swiftcast", L"gpu_csm_far_throttle", g_cfg.gpuCsmFar, g_iniPath) != 0 ? 1 : 0;
+    g_wantRefract = GetPrivateProfileIntW(L"swiftcast", L"gpu_refract_coalesce", g_cfg.gpuRefract, g_iniPath) != 0 ? 1 : 0;
+    g_wantCrowd = GetPrivateProfileIntW(L"swiftcast", L"cpu_crowd_anim_throttle", g_cfg.cpuCrowdAnim, g_iniPath) != 0 ? 1 : 0;
     gpu_perceptual::set_moving_interval(g_wantV28Iv);
     gpu_perceptual::g_p.autoBypass.store(
         GetPrivateProfileIntW(L"swiftcast", L"gpu_perceptual_auto_bypass", g_cfg.gpuAutoBypass, g_iniPath) != 0 ? 1 : 0,
         std::memory_order_relaxed);
     if (gpu_perceptual::g_p.v28Installed) gpu_perceptual_set_v28(g_wantV28 != 0);
+    if (gpu_perceptual::g_p.csmInstalled) gpu_perceptual_set_csm(g_wantCsm != 0);
+    if (gpu_perceptual::g_p.refractInstalled) gpu_perceptual_set_refract(g_wantRefract != 0);
+    if (gpu_perceptual::g_p.crowdInstalled) gpu_perceptual_set_crowd(g_wantCrowd != 0);
 }
 
 static void open_logs()
@@ -1011,7 +1067,7 @@ static void auto_save(const wchar_t* okMsg)
 
 static bool copy_diag()
 {
-    wchar_t buf[3072];
+    wchar_t buf[4096];
     const size_t len = format_diag(buf, ARRAYSIZE(buf));
     if (!len) return false;
     const size_t bytes = (len + 1) * sizeof(wchar_t);
@@ -1048,6 +1104,9 @@ static bool anim_step()
     step(g_dlssKnob, dlss_bridge::g_dlss.overrideOn.load() != 0 ? 1.0f : 0.0f);
     step(g_rcasKnob, dlss_bridge::g_dlss.rcasOn.load() != 0 ? 1.0f : 0.0f);
     step(g_boostV28Knob, g_wantV28 != 0 ? 1.0f : 0.0f);
+    step(g_boostCsmKnob, g_wantCsm != 0 ? 1.0f : 0.0f);
+    step(g_boostRefractKnob, g_wantRefract != 0 ? 1.0f : 0.0f);
+    step(g_boostCrowdKnob, g_wantCrowd != 0 ? 1.0f : 0.0f);
     if (g_flashTile >= 0) {
         if (GetTickCount64() < g_flashUntil) moving = true;
         else { g_flashTile = -1; g_flashUntil = 0; }

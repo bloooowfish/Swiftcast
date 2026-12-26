@@ -451,7 +451,8 @@ int wmain(int argc, wchar_t** argv)
         DeleteFileW(cfgIni);
         load_config_from(cfgIni, tmpDir);
         bool defOk = (GetFileAttributesW(cfgIni) != INVALID_FILE_ATTRIBUTES) && (g_cfg.maxLatency == 2) && (g_cfg.ui == 1) && (g_cfg.uiToast == 1) && (g_cfg.firstRun == 1) &&
-                     (g_cfg.gpuV28 == 0) && (g_cfg.gpuV28Interval == 2) && (g_cfg.gpuAutoBypass == 1);
+                     (g_cfg.gpuV28 == 0) && (g_cfg.gpuV28Interval == 2) && (g_cfg.gpuCsmFar == 0) &&
+                     (g_cfg.gpuRefract == 0) && (g_cfg.cpuCrowdAnim == 0) && (g_cfg.gpuAutoBypass == 1);
         for (int f = 0; f < F_COUNT && defOk; ++f) defOk = (g_cfg.feat[f] == kFeat[f].iniOnVal);
         wchar_t expLog[MAX_PATH]; swprintf_s(expLog, L"%s\\swiftcast_logs", tmpDir);
         wchar_t hkDef[64] = {}; GetPrivateProfileStringW(L"swiftcast", L"ui_hotkey", L"", hkDef, ARRAYSIZE(hkDef), cfgIni);
@@ -1119,32 +1120,74 @@ int wmain(int argc, wchar_t** argv)
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_info") && ui::g_paintErrors.load() == 0, "TAB_INFO (KO) rendered and captured");
-    // Extra Boost tab (KO): test opt-in toggle, interval selection, persistence, master isolation, and reset
+    // Extra Boost tab (KO): test all 4 opt-in cards, vertical fit (with & without banner),
+    // interval selection, INI round-trip, master isolation, format_diag telemetry, and Reset Defaults
     {
-        gpu_perceptual::g_p.v28Resolved = true;
-        gpu_perceptual::g_p.v28Installed = false;
+        gpu_perceptual::g_p.v28Resolved = true;     gpu_perceptual::g_p.v28Installed = false;
+        gpu_perceptual::g_p.csmResolved = true;     gpu_perceptual::g_p.csmInstalled = false;
+        gpu_perceptual::g_p.refractResolved = true; gpu_perceptual::g_p.refractInstalled = false;
+        gpu_perceptual::g_p.crowdResolved = true;   gpu_perceptual::g_p.crowdInstalled = false;
+        gpu_perceptual::g_p.activeBypassMask.store(0);
         ui::g_wantV28 = 0; ui::g_wantV28Iv = 2;
+        ui::g_wantCsm = 0; ui::g_wantRefract = 0; ui::g_wantCrowd = 0;
         click(ui::H_TAB, ui::TAB_BOOST);
         SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
+
+        // Vertical fit check: bottom card stays above footer (kWinH - 34) with and without warning banner
+        const int prevW = ui::g_warnCount;
+        ui::g_warnCount = 0; ui::layout();
+        const bool fitNoWarn = (ui::g_boostCard[4].b <= ui::kWinH - 34.0f);
+        ui::g_warnCount = 1; ui::layout();
+        const bool fitWithWarn = (ui::g_boostCard[4].b <= ui::kWinH - 34.0f);
+        ui::g_warnCount = prevW; ui::layout();
+        check(fitNoWarn && fitWithWarn,
+              "TAB_BOOST: all 5 cards fit above footer (bottom=%.1f no-warn, warn ok)", ui::g_boostCard[4].b);
+
+        // Toggle all 4 cards + V28 interval=3 + verify INI round-trip
         const bool v28OnOk = click(ui::H_BOOST_V28, 0) && ui::g_wantV28 == 1;
         const bool iv3Ok = click(ui::H_BOOST_V28_IV, 1) && ui::g_wantV28Iv == 3;
+        const bool csmOnOk = click(ui::H_BOOST_CSM, 0) && ui::g_wantCsm == 1;
+        const bool refractOnOk = click(ui::H_BOOST_REFRACT, 0) && ui::g_wantRefract == 1;
+        const bool crowdOnOk = click(ui::H_BOOST_CROWD, 0) && ui::g_wantCrowd == 1;
         const bool iniSaved = GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 1 &&
-                              GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_moving_interval", -1, ui::g_iniPath) == 3;
+                              GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_moving_interval", -1, ui::g_iniPath) == 3 &&
+                              GetPrivateProfileIntW(L"swiftcast", L"gpu_csm_far_throttle", -1, ui::g_iniPath) == 1 &&
+                              GetPrivateProfileIntW(L"swiftcast", L"gpu_refract_coalesce", -1, ui::g_iniPath) == 1 &&
+                              GetPrivateProfileIntW(L"swiftcast", L"cpu_crowd_anim_throttle", -1, ui::g_iniPath) == 1;
+
         // Verify lossless master toggle / B_ALL do NOT flip perceptual opt-ins
         ui::toggle_master("test isolation");
-        const bool isoOk = (ui::g_wantV28 == 1);
+        const bool isoOk = (ui::g_wantV28 == 1 && ui::g_wantCsm == 1 && ui::g_wantRefract == 1 && ui::g_wantCrowd == 1);
         ui::toggle_master("test isolation restore");
+
+        // Verify format_diag() includes all 4 boost telemetry lines and ZERO U+00B7
+        wchar_t diagB[4096] = {};
+        ui::format_diag(diagB, ARRAYSIZE(diagB));
+        const bool diagBoostOk = wcsstr(diagB, L"v28=") != nullptr &&
+                                 wcsstr(diagB, L"csm=") != nullptr &&
+                                 wcsstr(diagB, L"refract=") != nullptr &&
+                                 wcsstr(diagB, L"crowd=") != nullptr &&
+                                 wcschr(diagB, (wchar_t)0x00B7) == nullptr;
+        check(diagBoostOk, "TAB_BOOST: format_diag includes v28/csm/refract/crowd telemetry and 0 U+00B7");
+
         gpu_perceptual::g_p.v28Skips.store(1420);
         gpu_perceptual::g_p.bypassFrames.store(42);
         Sleep(250); redraw(); Sleep(150);
-        check(v28OnOk && iv3Ok && iniSaved && isoOk && shot(dir, L"ui_boost") && ui::g_paintErrors.load() == 0,
-              "TAB_BOOST (KO): toggle, interval=3, INI save, master isolation, screenshot ok");
-        // Verify two-step Reset Defaults clears perceptual opt-in back to 0/2
+        check(v28OnOk && iv3Ok && csmOnOk && refractOnOk && crowdOnOk && iniSaved && isoOk &&
+                  shot(dir, L"ui_boost") && ui::g_paintErrors.load() == 0,
+              "TAB_BOOST (KO): 4 toggles, interval=3, INI save, master isolation, screenshot ok");
+
+        // Verify two-step Reset Defaults clears all 4 perceptual opt-ins back to 0 (and interval=2)
         click(ui::H_TAB, ui::TAB_INFO);
         click(ui::H_BTN, ui::B_RESET);
-        const bool rstOk = click(ui::H_BTN, ui::B_RESET) && ui::g_wantV28 == 0 && ui::g_wantV28Iv == 2 &&
-                           GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 0;
-        check(rstOk, "TAB_BOOST: Reset Defaults resets perceptual opt-in to 0/2");
+        const bool rstOk = click(ui::H_BTN, ui::B_RESET) &&
+                           ui::g_wantV28 == 0 && ui::g_wantV28Iv == 2 &&
+                           ui::g_wantCsm == 0 && ui::g_wantRefract == 0 && ui::g_wantCrowd == 0 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"gpu_v28_shadow_throttle", -1, ui::g_iniPath) == 0 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"gpu_csm_far_throttle", -1, ui::g_iniPath) == 0 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"gpu_refract_coalesce", -1, ui::g_iniPath) == 0 &&
+                           GetPrivateProfileIntW(L"swiftcast", L"cpu_crowd_anim_throttle", -1, ui::g_iniPath) == 0;
+        check(rstOk, "TAB_BOOST: Reset Defaults resets all 4 perceptual opt-ins to 0 (interval=2)");
     }
     // DLSS tab (KO): enabled with active 310.9.16 status + Custom mode + RCAS ON
     dlss_bridge::g_dlss.resolved.store(true);
