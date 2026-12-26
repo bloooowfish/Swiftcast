@@ -1177,7 +1177,8 @@ static int64_t __fastcall hk_GpuExecCmd(void* immCtxPtr, uint32_t viewId, int* c
         if (!cmd) continue;
         const uint32_t op = *(const uint32_t*)cmd;
 #ifndef VERIFY_EQUIVALENCE
-        const bool inRefract = (entries[i].key & 0xFFC00000u) == 0xCB000000u;
+        // Span across TranslucentModels CB.* (CB.0..CB.C, 0x0032C..0x0032F) so post-draw backup copies coalesce.
+        const bool inRefract = (entries[i].key & 0xFF000000u) == 0xCB000000u;
         if (wasInRefract && !inRefract) gpu_refract_invalidate_all();
         wasInRefract = inRefract;
 

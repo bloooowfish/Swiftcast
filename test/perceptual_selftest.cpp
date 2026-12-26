@@ -776,34 +776,36 @@ int wmain(int argc, wchar_t** argv)
         *(uint32_t*)(cmdSetDstRt + 0) = 0;
         *(uint8_t**)(cmdSetDstRt + 8) = dstTw;
 
-        // 1) Inside 0xCB000000u: 1st copy executes, draw to src, 2nd identical copy coalesced,
-        //    clear dst invalidates, 3rd copy executes, draw count 100% preserved
+        // 1) Across CB.* (CB.0 -> CB.4 -> CB.8): 1st copy executes, draw to src, 2nd identical copy in CB.4 coalesced,
+        //    clear dst invalidates, 3rd copy in CB.8 executes, draw count 100% preserved
         GpuCmdEntry list1[] = {
             {0xCB000001u, 0, cmdSetOtherRt},
-            {0xCB000002u, 0, cmdCopy},       // executes (1)
+            {0xCB000002u, 0, cmdCopy},       // executes (1) in CB.0
             {0xCB000003u, 0, cmdDraw},       // draw to src (otherTw)
-            {0xCB000004u, 0, cmdCopy},       // coalesced!
-            {0xCB000005u, 0, cmdDraw},       // draw 2
-            {0xCB000006u, 0, cmdSetDstRt},   // bind dst
-            {0xCB000007u, 0, cmdClearDst},   // invalidates dst
-            {0xCB000008u, 0, cmdCopy},       // executes (2)
+            {0xCB400004u, 0, cmdCopy},       // coalesced in CB.4!
+            {0xCB800005u, 0, cmdDraw},       // draw 2 in CB.8
+            {0xCB800006u, 0, cmdSetDstRt},   // bind dst
+            {0xCB800007u, 0, cmdClearDst},   // invalidates dst
+            {0xCB800008u, 0, cmdCopy},       // executes (2) in CB.8
         };
         g_fakeExecDraws = 0; g_fakeExecCopies = 0; g_fakeExecOther = 0;
         int ctr = 0;
         hk_GpuExecCmd(fakeImm, 30u, &ctr, list1, _countof(list1));
         check(g_fakeExecCopies == 2 && g_fakeExecDraws == 2 && gpu_perceptual::g_p.refractCoalesced.load() == 1,
-              "CB.0 refract: 1st executes, 2nd coalesced, clear(dst) invalidates, 3rd executes, draws=2/2");
+              "CB.* refract: CB.0 executes, CB.4 coalesced, clear(dst) invalidates, CB.8 executes, draws=2/2");
 
-        // 2) Outside 0xCB000000u: identical copies are completely untouched
+        // 2) Outside 0xCB (0xCC / 0xAA): identical copies are completely untouched
         GpuCmdEntry list2[] = {
+            {0xCB000001u, 0, cmdCopy},       // recorded inside CB
+            {0xCC000001u, 0, cmdCopy},       // leaving CB invalidates table -> executes
             {0xAA000001u, 0, cmdCopy},
             {0xAA000002u, 0, cmdCopy},
         };
         g_fakeExecCopies = 0;
         gpu_perceptual::g_p.refractCoalesced.store(0);
         hk_GpuExecCmd(fakeImm, 30u, &ctr, list2, _countof(list2));
-        check(g_fakeExecCopies == 2 && gpu_perceptual::g_p.refractCoalesced.load() == 0,
-              "refract outside 0xCB000000u: identical copies untouched (copies=2 coalesced=0)");
+        check(g_fakeExecCopies == 4 && gpu_perceptual::g_p.refractCoalesced.load() == 0,
+              "refract outside 0xCB (0xCC/0xAA): leaving 0xCB clears table, copies untouched (copies=4 coalesced=0)");
     }
 
     // G-P3 Crowd animation factorization accuracy & cache behavior
@@ -831,6 +833,7 @@ int wmain(int argc, wchar_t** argv)
 
         const uint32_t kN = 7; // odd count exercises both 2-bone AVX2 and 1-bone fallback + dirty bone 3
         alignas(32) uint8_t skel[1024] = {};
+        alignas(32) uint8_t hkaSkel[128] = {};
         alignas(32) uint8_t pose[128] = {};
         alignas(32) uint8_t ms[64 * 48] = {};
         alignas(32) uint8_t flags[64 * 4] = {};
@@ -839,9 +842,11 @@ int wmain(int argc, wchar_t** argv)
         uint16_t bidx[kN] = {0, 1, 2, 3, 4, 5, 6};
         fill_rand_pose(ms, flags, 64, 0x12345u);
         for (uint32_t i = 0; i < kN * 12; ++i) invBind[i] = ((int)(i % 7) - 3) * 0.25f;
+        *(int32_t*)(hkaSkel + 0x30) = 64;     // real hkaSkeleton->m_bones.m_size
+        *(uint8_t**)(pose + 0) = hkaSkel;
         *(uint8_t**)(pose + 24) = ms;
         *(uint8_t**)(pose + 40) = flags;
-        *(uint16_t*)(pose + 0x38) = 64;
+        *(uint16_t*)(pose + 0x38) = 0x0001u;  // real Retail m_modelInSync value (must NOT be treated as bone count)
         *(uint8_t**)(skel + 328) = pose;
 
         bool accOk = true;

@@ -24,7 +24,7 @@ static constexpr float    kFarDistSq = kFarDist * kFarDist;
 struct CacheSlot {
     bool valid;
     bool hasSolvedMsFp;
-    uint16_t boneCount38;
+    uint16_t syncWord38; // hkaPose+0x38 m_modelInSync/m_localInSync flags (NOT bone count)
     uint32_t gen;
     uint32_t lastUpdateFrame;
     int32_t transpose4x3;
@@ -66,7 +66,7 @@ static void shutdown()
 static inline uint64_t hash_key(const uint8_t* skelObj, const float* invBind,
                                 const uint16_t* boneIdx, const float* defaultTf,
                                 const uint8_t* pose0, uint64_t count,
-                                int32_t transpose4x3, uint16_t boneCount38,
+                                int32_t transpose4x3, uint16_t syncWord38,
                                 uint64_t boneIdxHash)
 {
     uint64_t h = 14695981039346656037ULL;
@@ -78,20 +78,20 @@ static inline uint64_t hash_key(const uint8_t* skelObj, const float* invBind,
     mix((uintptr_t)pose0);
     mix(count);
     mix((uint64_t)(uint32_t)transpose4x3);
-    mix((uint64_t)boneCount38);
+    mix((uint64_t)syncWord38);
     mix(boneIdxHash);
     return h;
 }
 
 static inline bool sample_ms_fp(const uint16_t* boneIdx, uint64_t count,
                                 const uint8_t* ms0, const uint8_t* flags0,
-                                uint16_t boneCount38, uint64_t* outFp)
+                                int32_t numBones, uint64_t* outFp)
 {
     const uint32_t b0 = boneIdx[0] & 0xFFFu;
     const uint32_t b1 = boneIdx[count / 2u] & 0xFFFu;
     const uint32_t b2 = boneIdx[count - 1u] & 0xFFFu;
-    if (boneCount38 > 0u) {
-        if (b0 >= boneCount38 || b1 >= boneCount38 || b2 >= boneCount38) return false;
+    if (numBones <= 0 || b0 >= (uint32_t)numBones || b1 >= (uint32_t)numBones || b2 >= (uint32_t)numBones) {
+        return false;
     }
     if ((flags0[4ULL * b0] & 2u) != 0u ||
         (flags0[4ULL * b1] & 2u) != 0u ||
@@ -389,8 +389,12 @@ static void run(const kern::SkinLoopArgs* a)
         kern::skinning_build_loop(a);
         return;
     }
-    uint16_t boneCount38 = 0;
-    memcpy(&boneCount38, pose0 + 0x38, 2);
+    const uint8_t* hkaSkel = nullptr;
+    memcpy(&hkaSkel, pose0, 8);
+    int32_t numBones = 0;
+    if (hkaSkel) memcpy(&numBones, hkaSkel + 0x30, 4);
+    uint16_t syncWord38 = 0;
+    memcpy(&syncWord38, pose0 + 0x38, 2);
 
     uint64_t boneIdxHash = 14695981039346656037ULL;
     for (uint64_t k = 0; k < a->count; ++k) {
@@ -411,12 +415,12 @@ static void run(const kern::SkinLoopArgs* a)
 
     const uint32_t gen = gpu_perceptual::g_p.crowdResetGen.load(std::memory_order_acquire);
     const uint64_t keyHash = hash_key(a->skelObj, a->invBind, a->boneIdx, a->defaultTf,
-                                      pose0, a->count, a->transpose4x3, boneCount38, boneIdxHash);
+                                      pose0, a->count, a->transpose4x3, syncWord38, boneIdxHash);
     const uint32_t shardIdx = (uint32_t)((keyHash ^ (keyHash >> 32)) & (kNumShards - 1u));
     const size_t copyBytes = (size_t)a->count * kBoneFloats * sizeof(float);
 
     uint64_t curMsFp = 0;
-    const bool curMsValid = sample_ms_fp(a->boneIdx, a->count, ms0, flags0, boneCount38, &curMsFp);
+    const bool curMsValid = sample_ms_fp(a->boneIdx, a->count, ms0, flags0, numBones, &curMsFp);
 
     auto key_matches = [&](const CacheSlot& s) -> bool {
         return s.skelObj == a->skelObj &&
@@ -426,7 +430,7 @@ static void run(const kern::SkinLoopArgs* a)
                s.pose0 == pose0 &&
                s.count == a->count &&
                s.transpose4x3 == a->transpose4x3 &&
-               s.boneCount38 == boneCount38 &&
+               s.syncWord38 == syncWord38 &&
                s.boneIdxHash == boneIdxHash;
     };
 
@@ -465,7 +469,7 @@ static void run(const kern::SkinLoopArgs* a)
     crowd_apply_world(a, tmpL);
 
     uint64_t solvedMsFp = 0;
-    const bool hasSolvedMsFp = sample_ms_fp(a->boneIdx, a->count, ms0, flags0, boneCount38, &solvedMsFp);
+    const bool hasSolvedMsFp = sample_ms_fp(a->boneIdx, a->count, ms0, flags0, numBones, &solvedMsFp);
 
     if (gpu_perceptual::g_p.crowdResetGen.load(std::memory_order_acquire) != gen ||
         !gpu_perceptual::g_p.crowdOn.load(std::memory_order_relaxed)) {
@@ -507,7 +511,7 @@ static void run(const kern::SkinLoopArgs* a)
         CacheSlot& dst = wsh->slots[target];
         dst.valid = true;
         dst.hasSolvedMsFp = hasSolvedMsFp;
-        dst.boneCount38 = boneCount38;
+        dst.syncWord38 = syncWord38;
         dst.gen = gen;
         dst.lastUpdateFrame = curFrame;
         dst.transpose4x3 = a->transpose4x3;
