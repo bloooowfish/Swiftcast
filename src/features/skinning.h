@@ -248,3 +248,7 @@ static const FeatureOps kOps_Skinning = {skinning_bind, skinning_install, nullpt
     , skinning_fstats
 #endif
 };
+
+static bool crowd_anim_host_ready() { return false; }
+static bool crowd_anim_host_active() { return false; }
+static void crowd_anim_shutdown() {}

@@ -8,6 +8,12 @@
 #pragma once
 #include <math.h>
 
+static void gpu_exec_notify_perceptual(bool releaseCsm, bool resetFrame);
+static bool gpu_exec_perceptual_intact();
+static bool crowd_anim_host_ready();
+static bool crowd_anim_host_active();
+static void crowd_anim_shutdown();
+
 namespace gpu_perceptual {
 
 enum BypassBits : uint32_t {
@@ -39,6 +45,9 @@ struct V28SlotState {
     float params[3] = {};
     float resScale = 0.0f;
 };
+
+enum CsmAction : uint8_t { CSM_ACT_PASSTHROUGH = 0, CSM_ACT_REFRESH = 1, CSM_ACT_REUSE = 2 };
+struct CsmBufPlan { uint8_t action = CSM_ACT_PASSTHROUGH; uint32_t gen = 0; };
 
 struct State {
     // Resolution-bound engine pointers
@@ -106,6 +115,59 @@ struct State {
     std::atomic<long long> v28Bypasses{0};
     std::atomic<long long> bypassFrames{0};
     volatile uint8_t v28Seen = 0;
+
+    // CSM2+3 staggered cascade shadow hook & resolution state
+    bool csmResolved = false;
+    bool csmInstalled = false;
+    uint32_t csmVf6Rva = 0;
+    uint32_t csmUpdateConstRva = 0;
+    void* volatile* csmSlot = nullptr;
+    void* csmDetour = nullptr;
+    void* csmTramp = nullptr;
+    uint8_t* csmPatchAt = nullptr;
+    uint8_t csmPatchBytes[16] = {};
+    uint8_t csmPatchLen = 0;
+
+    // Refract coalesce & crowd animation flags
+    bool refractResolved = false;
+    bool refractInstalled = false;
+    bool crowdResolved = false;
+    bool crowdInstalled = false;
+
+    // Additional live opt-in switches (strictly default OFF)
+    std::atomic<uint8_t> csmOn{0};
+    std::atomic<uint8_t> refractOn{0};
+    std::atomic<uint8_t> crowdOn{0};
+
+    // Additional invalidation generations
+    std::atomic<uint32_t> csmResetGen{1};
+    std::atomic<uint32_t> crowdResetGen{1};
+
+    // Main-thread (1 - (dev[+0x900]&1)) -> Render-thread (dev[+0x900]&1) double-buffer CSM plan
+    SRWLOCK csmLock = SRWLOCK_INIT;
+    CsmBufPlan csmBufPlan[2][2] = {};
+    uint32_t csmMatReadyGen[2] = {};
+    std::atomic<uint32_t> csmGpuReadyGen[2] = {{0}, {0}};
+    alignas(16) uint8_t csmSavedMat[2][0x8C] = {};
+
+    // Additional telemetry & activity dots
+    std::atomic<long long> csmRenders{0};
+    std::atomic<long long> csmSkips{0};
+    std::atomic<long long> csmBypasses{0};
+    std::atomic<long long> csmDrawsSkipped{0};
+    volatile uint8_t csmSeen = 0;
+
+    std::atomic<long long> refractCopies{0};
+    std::atomic<long long> refractCoalesced{0};
+    std::atomic<long long> refractBypasses{0};
+    volatile uint8_t refractSeen = 0;
+
+    std::atomic<long long> crowdCalls{0};
+    std::atomic<long long> crowdSameFrameHits{0};
+    std::atomic<long long> crowdAltFrameHits{0};
+    std::atomic<long long> crowdMisses{0};
+    std::atomic<long long> crowdBypasses{0};
+    volatile uint8_t crowdSeen = 0;
 };
 
 static State g_p;
@@ -138,14 +200,46 @@ static inline bool patch_bytes_intact(const uint8_t* at, const uint8_t* bytes, u
     return memcmp(at, bytes, len) == 0;
 }
 
+static inline bool any_perceptual_on()
+{
+    return g_p.v28On.load(std::memory_order_relaxed) != 0 ||
+           g_p.csmOn.load(std::memory_order_relaxed) != 0 ||
+           g_p.refractOn.load(std::memory_order_relaxed) != 0 ||
+           g_p.crowdOn.load(std::memory_order_relaxed) != 0;
+}
+
 static inline bool v28_intact()
 {
     return g_p.v28Installed && patch_bytes_intact(g_p.v28PatchAt, g_p.v28PatchBytes, g_p.v28PatchLen);
 }
 
+static inline bool csm_intact()
+{
+    return g_p.csmInstalled && patch_bytes_intact(g_p.csmPatchAt, g_p.csmPatchBytes, g_p.csmPatchLen);
+}
+
 static inline void reset_v28_history()
 {
     g_p.v28ResetGen.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+static inline void reset_csm_history()
+{
+    g_p.csmResetGen.fetch_add(1u, std::memory_order_acq_rel);
+    g_p.csmGpuReadyGen[0].store(0u, std::memory_order_release);
+    g_p.csmGpuReadyGen[1].store(0u, std::memory_order_release);
+}
+
+static inline void reset_crowd_history()
+{
+    g_p.crowdResetGen.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+static inline void reset_all_perceptual_histories()
+{
+    reset_v28_history();
+    reset_csm_history();
+    reset_crowd_history();
 }
 
 static inline bool is_frame_before(uint32_t now, uint32_t until)
@@ -261,7 +355,7 @@ static uint32_t eval_bypass_mask(uint32_t curFrame)
     }
     ReleaseSRWLockExclusive(&g_p.resLock);
 
-    if (enteredBypass || resChanged) reset_v28_history();
+    if (enteredBypass || resChanged) reset_all_perceptual_histories();
     g_p.activeBypassMask.store(mask, std::memory_order_relaxed);
     return mask;
 }
@@ -285,7 +379,7 @@ static inline bool should_bypass(uint32_t curFrame)
 static void note_camera(const uint8_t* cullMgr)
 {
     if (!cullMgr) return;
-    if (!g_p.v28On.load(std::memory_order_relaxed)) return;
+    if (!any_perceptual_on()) return;
     const float* m = (const float*)(cullMgr + 0x25B0u);
     const float fx = m[3], fy = m[7], fz = m[11];
     const float c3w = m[15];
@@ -312,7 +406,7 @@ static void note_camera(const uint8_t* cullMgr)
         const uint32_t f = cur_frame();
         g_p.camBypassUntil.store(f + 4u, std::memory_order_relaxed);
         g_p.bypassCache.store(0ull, std::memory_order_release);
-        reset_v28_history();
+        reset_all_perceptual_histories();
     }
 }
 
@@ -436,6 +530,30 @@ static inline int poll_v28_activity()
     return v ? 1 : 0;
 }
 
+static inline int poll_csm_activity()
+{
+    if (!g_p.csmInstalled || !g_p.csmOn.load(std::memory_order_relaxed)) return -1;
+    const uint8_t v = g_p.csmSeen;
+    if (v) g_p.csmSeen = 0;
+    return v ? 1 : 0;
+}
+
+static inline int poll_refract_activity()
+{
+    if (!g_p.refractInstalled || !g_p.refractOn.load(std::memory_order_relaxed)) return -1;
+    const uint8_t v = g_p.refractSeen;
+    if (v) g_p.refractSeen = 0;
+    return v ? 1 : 0;
+}
+
+static inline int poll_crowd_activity()
+{
+    if (!g_p.crowdInstalled || !g_p.crowdOn.load(std::memory_order_relaxed)) return -1;
+    const uint8_t v = g_p.crowdSeen;
+    if (v) g_p.crowdSeen = 0;
+    return v ? 1 : 0;
+}
+
 static inline void set_moving_interval(int iv)
 {
     if (iv < 2) iv = 2;
@@ -455,6 +573,30 @@ static inline const char* v28_state_str()
     if (!g_p.v28Installed) return "STANDBY";
     if (!v28_intact()) return "OVERWRITTEN";
     return g_p.v28On.load(std::memory_order_relaxed) ? "ON" : "OFF";
+}
+
+static inline const char* csm_state_str()
+{
+    if (!g_p.csmResolved) return "SKIPPED";
+    if (!g_p.csmInstalled) return "STANDBY";
+    if (!csm_intact() || !gpu_exec_perceptual_intact()) return "OVERWRITTEN";
+    return g_p.csmOn.load(std::memory_order_relaxed) ? "ON" : "OFF";
+}
+
+static inline const char* refract_state_str()
+{
+    if (!g_p.refractResolved) return "SKIPPED";
+    if (!g_p.refractInstalled) return "STANDBY";
+    if (!gpu_exec_perceptual_intact()) return "OVERWRITTEN";
+    return g_p.refractOn.load(std::memory_order_relaxed) ? "ON" : "OFF";
+}
+
+static inline const char* crowd_state_str()
+{
+    if (!g_p.crowdResolved) return "SKIPPED";
+    if (!g_p.crowdInstalled) return "STANDBY";
+    if (!crowd_anim_host_ready()) return "OVERWRITTEN";
+    return g_p.crowdOn.load(std::memory_order_relaxed) ? "ON" : "OFF";
 }
 
 } // namespace gpu_perceptual
@@ -480,6 +622,42 @@ static bool gpu_perceptual_set_v28(bool on)
     return true;
 }
 
+static bool gpu_perceptual_set_csm(bool on)
+{
+    using namespace gpu_perceptual;
+    if (!g_p.csmInstalled || !g_p.csmSlot || !csm_intact()) return false;
+    reset_csm_history();
+    if (on) {
+        g_p.csmOn.store(1, std::memory_order_release);
+        InterlockedExchangePointer(g_p.csmSlot, g_p.csmDetour);
+    } else {
+        InterlockedExchangePointer(g_p.csmSlot, g_p.csmTramp);
+        g_p.csmOn.store(0, std::memory_order_release);
+        reset_csm_history();
+    }
+    gpu_exec_notify_perceptual(!on, true);
+    return true;
+}
+
+static bool gpu_perceptual_set_refract(bool on)
+{
+    using namespace gpu_perceptual;
+    if (!g_p.refractInstalled || !gpu_exec_perceptual_intact()) return false;
+    g_p.refractOn.store(on ? 1 : 0, std::memory_order_release);
+    gpu_exec_notify_perceptual(false, true);
+    return true;
+}
+
+static bool gpu_perceptual_set_crowd(bool on)
+{
+    using namespace gpu_perceptual;
+    if (!g_p.crowdInstalled || !crowd_anim_host_ready()) return false;
+    reset_crowd_history();
+    g_p.crowdOn.store(on ? 1 : 0, std::memory_order_release);
+    if (!on) reset_crowd_history();
+    return true;
+}
+
 static void gpu_perceptual_bind(const aob::Result& r)
 {
     using namespace gpu_perceptual;
@@ -492,6 +670,9 @@ static void gpu_perceptual_bind(const aob::Result& r)
 static void gpu_perceptual_install(uint8_t* base)
 {
     using namespace gpu_perceptual;
+    g_p.csmOn.store(0, std::memory_order_release);
+    g_p.refractOn.store(0, std::memory_order_release);
+    g_p.crowdOn.store(0, std::memory_order_release);
     g_p.autoBypass.store(g_cfg.gpuAutoBypass != 0 ? 1 : 0, std::memory_order_relaxed);
     set_moving_interval(g_cfg.gpuV28Interval);
     g_p.evFrameworkPtr = g_res.evBypassOk ? (uint8_t**)(base + g_res.evFrameworkPtr) : nullptr;

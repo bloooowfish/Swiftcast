@@ -1381,3 +1381,6 @@ static const FeatureOps kOps_GpuShadow = {
     , gpu_shadow_fstats
 #endif
 };
+
+static void gpu_exec_notify_perceptual(bool, bool) {}
+static bool gpu_exec_perceptual_intact() { return false; }
