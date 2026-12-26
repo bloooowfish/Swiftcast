@@ -1120,13 +1120,60 @@ int wmain(int argc, wchar_t** argv)
     SendMessageW(ui::g_win, WM_MOUSEMOVE, ui::kTestMouseTag, MAKELPARAM(1, 1));
     Sleep(200); redraw(); Sleep(150);
     check(ui::g_win && shot(dir, L"ui_info") && ui::g_paintErrors.load() == 0, "TAB_INFO (KO) rendered and captured");
-    // Extra Boost tab (KO): test all 4 opt-in cards, vertical fit (with & without banner),
-    // interval selection, INI round-trip, master isolation, format_diag telemetry, and Reset Defaults
+    // Extra Boost tab (KO): simulate real live in-game installed standby hooks so pills/dots reflect runtime behavior,
+    // then test all 4 opt-in cards, vertical fit (with & without banner), interval selection, INI round-trip,
+    // master isolation, format_diag telemetry, and Reset Defaults
     {
-        gpu_perceptual::g_p.v28Resolved = true;     gpu_perceptual::g_p.v28Installed = false;
-        gpu_perceptual::g_p.csmResolved = true;     gpu_perceptual::g_p.csmInstalled = false;
-        gpu_perceptual::g_p.refractResolved = true; gpu_perceptual::g_p.refractInstalled = false;
-        gpu_perceptual::g_p.crowdResolved = true;   gpu_perceptual::g_p.crowdInstalled = false;
+        static uint8_t fakeBoostJmp[16] = {0xE9, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
+        static void* volatile fakeV28Slot = (void*)&fakeBoostJmp;
+        static void* volatile fakeCsmSlot = (void*)&fakeBoostJmp;
+        static void* volatile fakeRtSlot  = (void*)&fakeBoostJmp;
+        static void* volatile fakeExSlot  = (void*)&fakeBoostJmp;
+
+        const bool svExecInst = g_gpuExecHooksInstalled;
+        uint8_t* svRtPatch = g_gpuRtPatchAt;
+        uint8_t* svExPatch = g_gpuExecPatchAt;
+        void* volatile* svRtSlot = g_gpuRtRelaySlot;
+        void* volatile* svExSlot = g_gpuExecRelaySlot;
+        const bool svSkinOn = g_skinLoopOn;
+        struct BoostSave {
+            bool v28Res, v28Inst, csmRes, csmInst, refRes, refInst, crdRes, crdInst;
+            void* volatile* v28Slot; void* v28Det; void* v28Tramp; uint8_t* v28At; uint8_t v28Len;
+            void* volatile* csmSlot; void* csmDet; void* csmTramp; uint8_t* csmAt; uint8_t csmLen;
+            uint8_t v28Bytes[16], csmBytes[16];
+        } svP = {
+            gpu_perceptual::g_p.v28Resolved, gpu_perceptual::g_p.v28Installed,
+            gpu_perceptual::g_p.csmResolved, gpu_perceptual::g_p.csmInstalled,
+            gpu_perceptual::g_p.refractResolved, gpu_perceptual::g_p.refractInstalled,
+            gpu_perceptual::g_p.crowdResolved, gpu_perceptual::g_p.crowdInstalled,
+            gpu_perceptual::g_p.v28Slot, gpu_perceptual::g_p.v28Detour, gpu_perceptual::g_p.v28Tramp,
+            gpu_perceptual::g_p.v28PatchAt, gpu_perceptual::g_p.v28PatchLen,
+            gpu_perceptual::g_p.csmSlot, gpu_perceptual::g_p.csmDetour, gpu_perceptual::g_p.csmTramp,
+            gpu_perceptual::g_p.csmPatchAt, gpu_perceptual::g_p.csmPatchLen,
+            {}, {}
+        };
+        memcpy(svP.v28Bytes, gpu_perceptual::g_p.v28PatchBytes, 16);
+        memcpy(svP.csmBytes, gpu_perceptual::g_p.csmPatchBytes, 16);
+
+        g_gpuExecHooksInstalled = true;
+        g_gpuRtPatchAt = fakeBoostJmp;
+        g_gpuExecPatchAt = fakeBoostJmp;
+        g_gpuRtRelaySlot = &fakeRtSlot;
+        g_gpuExecRelaySlot = &fakeExSlot;
+        g_skinLoopOn = true;
+
+        gpu_perceptual::g_p.v28Resolved = true;     gpu_perceptual::g_p.v28Installed = true;
+        gpu_perceptual::g_p.v28Slot = &fakeV28Slot; gpu_perceptual::g_p.v28Detour = (void*)&fakeBoostJmp; gpu_perceptual::g_p.v28Tramp = (void*)&fakeBoostJmp;
+        gpu_perceptual::g_p.v28PatchAt = fakeBoostJmp; gpu_perceptual::g_p.v28PatchLen = 5;
+        memcpy(gpu_perceptual::g_p.v28PatchBytes, fakeBoostJmp, 5);
+
+        gpu_perceptual::g_p.csmResolved = true;     gpu_perceptual::g_p.csmInstalled = true;
+        gpu_perceptual::g_p.csmSlot = &fakeCsmSlot; gpu_perceptual::g_p.csmDetour = (void*)&fakeBoostJmp; gpu_perceptual::g_p.csmTramp = (void*)&fakeBoostJmp;
+        gpu_perceptual::g_p.csmPatchAt = fakeBoostJmp; gpu_perceptual::g_p.csmPatchLen = 5;
+        memcpy(gpu_perceptual::g_p.csmPatchBytes, fakeBoostJmp, 5);
+
+        gpu_perceptual::g_p.refractResolved = true; gpu_perceptual::g_p.refractInstalled = true;
+        gpu_perceptual::g_p.crowdResolved = true;   gpu_perceptual::g_p.crowdInstalled = true;
         gpu_perceptual::g_p.activeBypassMask.store(0);
         ui::g_wantV28 = 0; ui::g_wantV28Iv = 2;
         ui::g_wantCsm = 0; ui::g_wantRefract = 0; ui::g_wantCrowd = 0;
@@ -1170,12 +1217,18 @@ int wmain(int argc, wchar_t** argv)
                                  wcschr(diagB, (wchar_t)0x00B7) == nullptr;
         check(diagBoostOk, "TAB_BOOST: format_diag includes v28/csm/refract/crowd telemetry and 0 U+00B7");
 
+        // Switch interval back to 2 (recommended) so footer shows msgBoostSaved and light up green activity dots
+        const bool iv2Ok = click(ui::H_BOOST_V28_IV, 0) && ui::g_wantV28Iv == 2;
         gpu_perceptual::g_p.v28Skips.store(1420);
         gpu_perceptual::g_p.bypassFrames.store(42);
+        gpu_perceptual::g_p.v28Seen = 1;
+        gpu_perceptual::g_p.csmSeen = 1;
+        gpu_perceptual::g_p.refractSeen = 1;
+        gpu_perceptual::g_p.crowdSeen = 1;
         Sleep(250); redraw(); Sleep(150);
-        check(v28OnOk && iv3Ok && csmOnOk && refractOnOk && crowdOnOk && iniSaved && isoOk &&
+        check(v28OnOk && iv3Ok && iv2Ok && csmOnOk && refractOnOk && crowdOnOk && iniSaved && isoOk &&
                   shot(dir, L"ui_boost") && ui::g_paintErrors.load() == 0,
-              "TAB_BOOST (KO): 4 toggles, interval=3, INI save, master isolation, screenshot ok");
+              "TAB_BOOST (KO): 4 toggles, interval=3->2, INI save, master isolation, screenshot ok");
 
         // Verify two-step Reset Defaults clears all 4 perceptual opt-ins back to 0 (and interval=2)
         click(ui::H_TAB, ui::TAB_INFO);
@@ -1188,6 +1241,28 @@ int wmain(int argc, wchar_t** argv)
                            GetPrivateProfileIntW(L"swiftcast", L"gpu_refract_coalesce", -1, ui::g_iniPath) == 0 &&
                            GetPrivateProfileIntW(L"swiftcast", L"cpu_crowd_anim_throttle", -1, ui::g_iniPath) == 0;
         check(rstOk, "TAB_BOOST: Reset Defaults resets all 4 perceptual opt-ins to 0 (interval=2)");
+
+        // Restore simulated globals
+        g_gpuExecHooksInstalled = svExecInst;
+        g_gpuRtPatchAt = svRtPatch;
+        g_gpuExecPatchAt = svExPatch;
+        g_gpuRtRelaySlot = svRtSlot;
+        g_gpuExecRelaySlot = svExSlot;
+        g_skinLoopOn = svSkinOn;
+        gpu_perceptual::g_p.v28Resolved = svP.v28Res; gpu_perceptual::g_p.v28Installed = svP.v28Inst;
+        gpu_perceptual::g_p.v28Slot = svP.v28Slot; gpu_perceptual::g_p.v28Detour = svP.v28Det; gpu_perceptual::g_p.v28Tramp = svP.v28Tramp;
+        gpu_perceptual::g_p.v28PatchAt = svP.v28At; gpu_perceptual::g_p.v28PatchLen = svP.v28Len;
+        gpu_perceptual::g_p.csmResolved = svP.csmRes; gpu_perceptual::g_p.csmInstalled = svP.csmInst;
+        gpu_perceptual::g_p.csmSlot = svP.csmSlot; gpu_perceptual::g_p.csmDetour = svP.csmDet; gpu_perceptual::g_p.csmTramp = svP.csmTramp;
+        gpu_perceptual::g_p.csmPatchAt = svP.csmAt; gpu_perceptual::g_p.csmPatchLen = svP.csmLen;
+        gpu_perceptual::g_p.refractResolved = svP.refRes; gpu_perceptual::g_p.refractInstalled = svP.refInst;
+        gpu_perceptual::g_p.crowdResolved = svP.crdRes; gpu_perceptual::g_p.crowdInstalled = svP.crdInst;
+        memcpy(gpu_perceptual::g_p.v28PatchBytes, svP.v28Bytes, 16);
+        memcpy(gpu_perceptual::g_p.csmPatchBytes, svP.csmBytes, 16);
+        gpu_perceptual::g_p.v28On.store(0, std::memory_order_release);
+        gpu_perceptual::g_p.csmOn.store(0, std::memory_order_release);
+        gpu_perceptual::g_p.refractOn.store(0, std::memory_order_release);
+        gpu_perceptual::g_p.crowdOn.store(0, std::memory_order_release);
     }
     // DLSS tab (KO): enabled with active 310.9.16 status + Custom mode + RCAS ON
     dlss_bridge::g_dlss.resolved.store(true);
