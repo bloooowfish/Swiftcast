@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/bloooowfish/Swiftcast/compare/v1.3.1...v1.4.0) (2026-12-26)
+
+
+### Features
+
+* **boost:** add non-menu Extra Boost suite and 5-card Boost tab ([#11](https://github.com/bloooowfish/Swiftcast/issues/11)) ([ed892d6](https://github.com/bloooowfish/Swiftcast/commit/ed892d6b68eb590eaea73f78aff006f68a04f47e))
+
 ## [1.3.1](https://github.com/bloooowfish/Swiftcast/compare/v1.3.0...v1.3.1) (2026-12-25)
 
 
